@@ -1,22 +1,34 @@
-//! Window availability and Activity visibility change independently on Android.
-
+//! Window work may complete after rotation, pause, or Activity teardown.
 #[derive(Default)]
-pub(crate) struct WindowState {
+pub struct WindowState {
+    pub generation: u64,
+    available: bool,
     resumed: bool,
-    pending_probe: bool,
+    dirty: bool,
 }
 
 impl WindowState {
+    pub fn set_window(&mut self, available: bool) {
+        self.generation += 1;
+        self.available = available;
+        self.dirty = available;
+    }
+
     pub fn set_resumed(&mut self, resumed: bool) {
         self.resumed = resumed;
+        if resumed {
+            self.redraw();
+        }
     }
 
-    pub fn set_window(&mut self, available: bool) {
-        self.pending_probe = available;
+    pub fn redraw(&mut self) {
+        self.dirty = true;
     }
-
-    pub fn take_probe(&mut self) -> bool {
-        self.resumed && std::mem::take(&mut self.pending_probe)
+    pub fn rendered(&mut self) {
+        self.dirty = false;
+    }
+    pub fn needs_frame(&self) -> bool {
+        self.resumed && self.available && self.dirty
     }
 }
 
@@ -26,34 +38,41 @@ mod tests {
 
     #[test]
     fn window_can_arrive_before_resume() {
-        let mut lifecycle = WindowState::default();
-        lifecycle.set_window(true);
-        assert!(!lifecycle.take_probe());
-        lifecycle.set_resumed(true);
-        assert!(lifecycle.take_probe());
-        assert!(!lifecycle.take_probe());
+        let mut state = WindowState::default();
+        state.set_window(true);
+        assert!(!state.needs_frame());
+        state.set_resumed(true);
+        assert!(state.needs_frame());
+        state.rendered();
+        assert!(!state.needs_frame());
     }
 
     #[test]
-    fn resume_can_arrive_before_window() {
-        let mut lifecycle = WindowState::default();
-        lifecycle.set_resumed(true);
-        assert!(!lifecycle.take_probe());
-        lifecycle.set_window(true);
-        assert!(lifecycle.take_probe());
-        lifecycle.set_resumed(false);
-        lifecycle.set_resumed(true);
-        assert!(!lifecycle.take_probe());
+    fn paused_output_redraws_once_after_resume() {
+        let mut state = WindowState::default();
+        state.set_resumed(true);
+        assert!(!state.needs_frame());
+        state.set_window(true);
+        state.rendered();
+        state.set_resumed(false);
+        state.redraw();
+        assert!(!state.needs_frame());
+        state.set_resumed(true);
+        assert!(state.needs_frame());
+        state.rendered();
+        assert!(!state.needs_frame());
     }
 
     #[test]
-    fn terminated_background_window_is_never_probed() {
-        let mut lifecycle = WindowState::default();
-        lifecycle.set_window(true);
-        lifecycle.set_window(false);
-        lifecycle.set_resumed(true);
-        assert!(!lifecycle.take_probe());
-        lifecycle.set_window(true);
-        assert!(lifecycle.take_probe());
+    fn a_revoked_window_invalidates_work_even_if_replaced_while_paused() {
+        let mut state = WindowState::default();
+        state.set_window(true);
+        let original = state.generation;
+        state.set_window(false);
+        state.set_resumed(true);
+        assert!(!state.needs_frame());
+        state.set_window(true);
+        assert_ne!(state.generation, original);
+        assert!(state.needs_frame());
     }
 }

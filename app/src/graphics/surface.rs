@@ -1,115 +1,206 @@
-//! Check the Android window against the renderer's requirements before device creation.
+use ash::{khr, vk};
+use std::sync::Arc;
 
-use std::ffi::CStr;
+use super::context::{Context, InstanceOwner, Result};
 
-use ash::{Entry, Instance, khr, vk};
-
-type Result<T> = std::result::Result<T, String>;
-
-fn has_extension(available: &[vk::ExtensionProperties], name: &CStr) -> bool {
-    available
-        .iter()
-        .any(|ext| ext.extension_name_as_c_str() == Ok(name))
+pub struct Surface {
+    pub owner: Arc<InstanceOwner>,
+    pub api: khr::surface::Instance,
+    pub handle: vk::SurfaceKHR,
 }
 
-/// The caller must own a live ANativeWindow for this entire call.
-pub unsafe fn probe(window: *mut vk::ANativeWindow) -> Result<String> {
-    let entry = unsafe { Entry::load() }.map_err(|err| err.to_string())?;
-    let version = unsafe { entry.try_enumerate_instance_version() }
-        .map_err(|err| err.to_string())?
-        .unwrap_or(vk::API_VERSION_1_0);
-    if version < vk::API_VERSION_1_3 {
-        return Err("loader requires Vulkan 1.3".into());
+impl Surface {
+    #[cfg(target_os = "android")]
+    pub fn android(window: &android_activity::ndk::native_window::NativeWindow) -> Result<Self> {
+        let owner = InstanceOwner::new(khr::android_surface::NAME)?;
+        let platform = khr::android_surface::Instance::new(&owner.entry, &owner.instance);
+        let info = vk::AndroidSurfaceCreateInfoKHR::default().window(window.ptr().as_ptr().cast());
+        // A successful creation acquires its own ANativeWindow reference until surface destruction.
+        let handle = unsafe { platform.create_android_surface(&info, None)? };
+        Ok(Self::new(owner, handle))
     }
-    let extensions = unsafe { entry.enumerate_instance_extension_properties(None) }
-        .map_err(|err| err.to_string())?;
-    let required = [khr::surface::NAME, khr::android_surface::NAME];
-    for name in required {
-        if !has_extension(&extensions, name) {
-            return Err(format!("missing {}", name.to_string_lossy()));
-        }
-    }
-    let names = required.map(CStr::as_ptr);
-    let app = vk::ApplicationInfo::default()
-        .application_name(c"RUSerBox")
-        .api_version(vk::API_VERSION_1_3);
-    let info = vk::InstanceCreateInfo::default()
-        .application_info(&app)
-        .enabled_extension_names(&names);
-    let instance = unsafe { entry.create_instance(&info, None) }.map_err(|err| err.to_string())?;
-    let android = khr::android_surface::Instance::new(&entry, &instance);
-    let surface_api = khr::surface::Instance::new(&entry, &instance);
-    let info = vk::AndroidSurfaceCreateInfoKHR::default().window(window);
-    let result = unsafe { android.create_android_surface(&info, None) }
-        .map_err(|err| err.to_string())
-        .and_then(|surface| {
-            let result = inspect(&instance, &surface_api, surface);
-            unsafe { surface_api.destroy_surface(surface, None) };
-            result
-        });
-    unsafe { instance.destroy_instance(None) };
-    result
-}
 
-fn inspect(
-    instance: &Instance,
-    api: &khr::surface::Instance,
-    surface: vk::SurfaceKHR,
-) -> Result<String> {
-    let devices =
-        unsafe { instance.enumerate_physical_devices() }.map_err(|err| err.to_string())?;
-    for device in devices {
-        let props = unsafe { instance.get_physical_device_properties(device) };
-        if props.api_version < vk::API_VERSION_1_3 {
-            continue;
-        }
-        let mut dynamic = vk::PhysicalDeviceDynamicRenderingFeatures::default();
-        let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut dynamic);
-        unsafe { instance.get_physical_device_features2(device, &mut features) };
-        let extensions = unsafe { instance.enumerate_device_extension_properties(device) }
-            .map_err(|err| err.to_string())?;
-        if dynamic.dynamic_rendering == vk::FALSE
-            || !has_extension(&extensions, khr::swapchain::NAME)
+    pub(super) fn new(owner: Arc<InstanceOwner>, handle: vk::SurfaceKHR) -> Self {
+        let api = khr::surface::Instance::new(&owner.entry, &owner.instance);
+        Self { owner, api, handle }
+    }
+
+    pub(super) fn settings(
+        &self,
+        physical: vk::PhysicalDevice,
+    ) -> Result<Option<(vk::SurfaceCapabilitiesKHR, vk::SurfaceFormatKHR)>> {
+        let caps = unsafe {
+            self.api
+                .get_physical_device_surface_capabilities(physical, self.handle)?
+        };
+        let formats = unsafe {
+            self.api
+                .get_physical_device_surface_formats(physical, self.handle)?
+        };
+        let modes = unsafe {
+            self.api
+                .get_physical_device_surface_present_modes(physical, self.handle)?
+        };
+        if !caps
+            .supported_usage_flags
+            .contains(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+            || !modes.contains(&vk::PresentModeKHR::FIFO)
         {
-            continue;
+            return Ok(None);
         }
-        let queues = unsafe { instance.get_physical_device_queue_family_properties(device) };
-        for (index, queue) in queues.iter().enumerate() {
-            if queue.queue_count == 0
-                || !queue
-                    .queue_flags
-                    .contains(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE)
-            {
-                continue;
+        let preferred = [
+            vk::Format::R8G8B8A8_SRGB,
+            vk::Format::B8G8R8A8_SRGB,
+            vk::Format::R8G8B8A8_UNORM,
+            vk::Format::B8G8R8A8_UNORM,
+        ];
+        for format in preferred {
+            if formats.iter().any(|f| {
+                f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
+                    && (f.format == format || f.format == vk::Format::UNDEFINED)
+            }) {
+                return Ok(Some((
+                    caps,
+                    vk::SurfaceFormatKHR {
+                        format,
+                        color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+                    },
+                )));
             }
-            let present =
-                unsafe { api.get_physical_device_surface_support(device, index as u32, surface) }
-                    .map_err(|err| err.to_string())?;
-            if !present {
-                continue;
+        }
+        Ok(None)
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe { self.api.destroy_surface(self.handle, None) }
+    }
+}
+
+pub(super) fn extent(
+    caps: &vk::SurfaceCapabilitiesKHR,
+    window: vk::Extent2D,
+) -> Option<vk::Extent2D> {
+    if window.width == 0 || window.height == 0 {
+        return None;
+    }
+    let size = if caps.current_extent.width == u32::MAX {
+        vk::Extent2D {
+            width: window
+                .width
+                .clamp(caps.min_image_extent.width, caps.max_image_extent.width),
+            height: window
+                .height
+                .clamp(caps.min_image_extent.height, caps.max_image_extent.height),
+        }
+    } else {
+        caps.current_extent
+    };
+    (size.width > 0 && size.height > 0).then_some(size)
+}
+
+pub struct Swapchain {
+    pub ctx: Arc<Context>,
+    pub api: khr::swapchain::Device,
+    pub handle: vk::SwapchainKHR,
+    pub images: Vec<vk::Image>,
+    pub views: Vec<vk::ImageView>,
+    // A frame fence only covers graphics submission. Reacquiring this image
+    // orders its next signal after the previous presentation wait.
+    pub present_ready: Vec<vk::Semaphore>,
+    pub size: vk::Extent2D,
+    pub format: vk::Format,
+}
+
+impl Swapchain {
+    pub fn new(ctx: Arc<Context>, surface: &Surface, window: vk::Extent2D) -> Result<Option<Self>> {
+        let (caps, format) = surface
+            .settings(ctx.physical)?
+            .ok_or("surface no longer has a compatible format or present mode")?;
+        let Some(size) = extent(&caps, window) else {
+            return Ok(None);
+        };
+        let mut count = caps.min_image_count.saturating_add(1);
+        if caps.max_image_count != 0 {
+            count = count.min(caps.max_image_count);
+        }
+        let alpha = [
+            vk::CompositeAlphaFlagsKHR::OPAQUE,
+            vk::CompositeAlphaFlagsKHR::INHERIT,
+            vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
+            vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED,
+        ]
+        .into_iter()
+        .find(|mode| caps.supported_composite_alpha.contains(*mode))
+        .ok_or("unsupported composite alpha")?;
+        let mut info = vk::SwapchainCreateInfoKHR::default()
+            .surface(surface.handle)
+            .min_image_count(count)
+            .image_format(format.format)
+            .image_color_space(format.color_space)
+            .image_extent(size)
+            .image_array_layers(1)
+            .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+            .pre_transform(caps.current_transform)
+            .composite_alpha(alpha)
+            .present_mode(vk::PresentModeKHR::FIFO)
+            .clipped(true);
+        if ctx.families[0] != ctx.families[1] {
+            info = info
+                .image_sharing_mode(vk::SharingMode::CONCURRENT)
+                .queue_family_indices(&ctx.families);
+        }
+        let api = khr::swapchain::Device::new(&ctx.instance.instance, &ctx.device);
+        let handle = unsafe { api.create_swapchain(&info, None)? };
+        let mut chain = Self {
+            ctx,
+            api,
+            handle,
+            images: Vec::new(),
+            views: Vec::new(),
+            present_ready: Vec::new(),
+            size,
+            format: format.format,
+        };
+        chain.images = unsafe { chain.api.get_swapchain_images(handle)? };
+        for image in &chain.images {
+            let info = vk::ImageViewCreateInfo::default()
+                .image(*image)
+                .view_type(vk::ImageViewType::TYPE_2D)
+                .format(format.format)
+                .subresource_range(color_range());
+            chain
+                .views
+                .push(unsafe { chain.ctx.device.create_image_view(&info, None)? });
+            chain.present_ready.push(unsafe {
+                chain
+                    .ctx
+                    .device
+                    .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?
+            });
+        }
+        Ok(Some(chain))
+    }
+}
+
+pub fn color_range() -> vk::ImageSubresourceRange {
+    vk::ImageSubresourceRange::default()
+        .aspect_mask(vk::ImageAspectFlags::COLOR)
+        .level_count(1)
+        .layer_count(1)
+}
+
+impl Drop for Swapchain {
+    fn drop(&mut self) {
+        unsafe {
+            for sem in self.present_ready.drain(..) {
+                self.ctx.device.destroy_semaphore(sem, None);
             }
-            let formats = unsafe { api.get_physical_device_surface_formats(device, surface) }
-                .map_err(|err| err.to_string())?;
-            let modes = unsafe { api.get_physical_device_surface_present_modes(device, surface) }
-                .map_err(|err| err.to_string())?;
-            let caps = unsafe { api.get_physical_device_surface_capabilities(device, surface) }
-                .map_err(|err| err.to_string())?;
-            if !formats.is_empty()
-                && modes.contains(&vk::PresentModeKHR::FIFO)
-                && caps
-                    .supported_usage_flags
-                    .contains(vk::ImageUsageFlags::COLOR_ATTACHMENT)
-            {
-                let name = props
-                    .device_name_as_c_str()
-                    .map_err(|err| err.to_string())?;
-                return Ok(format!(
-                    "{} (queue family {index}, {} surface formats)",
-                    name.to_string_lossy(),
-                    formats.len()
-                ));
+            for view in self.views.drain(..) {
+                self.ctx.device.destroy_image_view(view, None);
             }
+            self.api.destroy_swapchain(self.handle, None);
         }
     }
-    Err("no Vulkan 1.3 device with dynamic rendering, a presentable graphics/compute queue and a FIFO color attachment".into())
 }

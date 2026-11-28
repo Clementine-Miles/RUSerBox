@@ -75,3 +75,21 @@ The native target at `539efe7e` built with cargo-apk2 1.5.0, cargo-ndk 4.1.2 and
 | `flutter test --no-pub -r expanded test/migration/hive_release_migration_test.dart` | 45 passed across the 1466, 1480 and 1491 fixtures. These exercise the shipping Hive-to-SQLite migration. The native redb importer is pending. |
 
 ADB listed no attached device. Installation, runtime Vulkan support, physical input, IME composition, SAF, Keystore, accessibility, lifecycle behavior and power have no device results. The development APK does not complete P1 or P2.
+
+### Vulkan presentation checkpoint
+
+Live `main` at `fa87c3118ccb268e07b40f8af675cd5ae6c82f5a` was three commits and eleven changed paths ahead of the Flutter rollback point. The changes introduced the native window probe, its APK packaging and the audit evidence above. No shipping Dart, Kotlin, schema or fixture path changed in that range. A direct clone of Codeberg's foot 1.28.0 tag resolved to the same commit as the Debian export. The Conduit checkout also matched the pin.
+
+The Linux test uses the Android renderer's queue selection, swapchain, recording, legacy submission and present code. Xlib supplies a test window and reads the displayed pixels. The test explicitly enables Khronos core and synchronization validation and fails on a warning, error, pixel mismatch or progress timeout. An unobscured 24-bit X11 display, Vulkan 1.3 driver and Vulkan validation layers are required.
+
+```sh
+cargo test --locked -p ruserbox
+xvfb-run -s '-screen 0 640x480x24' cargo test --locked -p ruserbox present_readback_and_resize -- --ignored --nocapture
+cargo ndk -t arm64-v8a --platform 33 clippy --locked --manifest-path app/Cargo.toml -- -D warnings
+(cd app && cargo apk2 build --lib)
+python3 scripts/verify-native-apk.py target/debug/apk/ruserbox.apk
+```
+
+On Mesa llvmpipe 25.0.7 (LLVM 19.1.7), 24 frames passed pixel comparisons at the origin and the far corner over 80×64, 120×72 and 192×96 windows. The test then submitted 64 frames without intervening readback and retired the final swapchain with presentation fences enabled. Khronos validation 1.4.309 reported zero warnings or errors inside the capture. The four default app host tests, host and Android-target Clippy, and the signed versionCode 192703 APK verifier passed. The APK contains one 16 KiB-aligned arm64 library. The complete root Rust suite passed 1,346 tests with 14 ignored by default, including the separately executed WSI test. The backup/sync workspace passed 120 with one ignored.
+
+Android device acceptance remains open. Check `adb devices -l` before installing on a dedicated device. Collect the GPU/driver name, frame presentation after rotate, resume, and screen unlock, and Android validation logs. The Linux test does not exercise Android native-window ownership, split queue families on hardware, Android GPU loss, power or input latency. The phone's baseline and candidate measurements remain pending.

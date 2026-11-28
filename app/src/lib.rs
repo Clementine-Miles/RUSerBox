@@ -1,26 +1,39 @@
 #[cfg(any(target_os = "android", test))]
+mod theme;
+
+#[cfg(any(target_os = "android", test))]
 mod platform {
+    #[cfg(target_os = "android")]
+    pub mod display;
     pub mod window;
 }
 
-#[cfg(target_os = "android")]
-mod graphics {
-    pub mod surface;
-}
+#[cfg(any(target_os = "android", test))]
+mod graphics;
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 fn android_main(app: android_activity::AndroidApp) {
     use android_activity::{InputStatus, MainEvent, PollEvent};
-
-    let mut window_state = platform::window::WindowState::default();
+    let mut state = platform::window::WindowState::default();
+    let mut presentation = platform::display::Presentation::new(&app);
+    let mut timeout = None;
     let mut running = true;
     while running {
-        app.poll_events(None, |event| match event {
-            PollEvent::Main(MainEvent::InitWindow { .. }) => window_state.set_window(true),
-            PollEvent::Main(MainEvent::TerminateWindow { .. }) => window_state.set_window(false),
-            PollEvent::Main(MainEvent::Resume { .. }) => window_state.set_resumed(true),
-            PollEvent::Main(MainEvent::Pause | MainEvent::Stop) => window_state.set_resumed(false),
+        app.poll_events(timeout, |event| match event {
+            PollEvent::Main(MainEvent::InitWindow { .. }) => {
+                state.set_window(true);
+                presentation.new_window();
+            }
+            PollEvent::Main(MainEvent::TerminateWindow { .. }) => state.set_window(false),
+            PollEvent::Main(MainEvent::Resume { .. }) => state.set_resumed(true),
+            PollEvent::Main(MainEvent::Pause | MainEvent::Stop) => state.set_resumed(false),
+            PollEvent::Main(
+                MainEvent::WindowResized { .. }
+                | MainEvent::RedrawNeeded { .. }
+                | MainEvent::ContentRectChanged { .. }
+                | MainEvent::ConfigChanged { .. },
+            ) => state.redraw(),
             PollEvent::Main(MainEvent::InputAvailable) => {
                 if let Ok(mut events) = app.input_events_iter() {
                     while events.next(|_| InputStatus::Unhandled) {}
@@ -29,19 +42,8 @@ fn android_main(app: android_activity::AndroidApp) {
             PollEvent::Main(MainEvent::Destroy) => running = false,
             _ => {}
         });
-        // Return synchronously from Android's lifecycle callbacks before asking the driver.
-        if running
-            && window_state.take_probe()
-            && let Some(window) = app.native_window()
-        {
-            // The acquired window stays alive until the probe releases its surface.
-            let status = match unsafe { graphics::surface::probe(window.ptr().as_ptr().cast()) } {
-                Ok(adapter) => format!("Vulkan surface ready on {adapter}"),
-                Err(reason) => format!("Vulkan surface unavailable: {reason}"),
-            };
-            if let Err(err) = report_status(&app, &status) {
-                eprintln!("Could not report surface status: {err}");
-            }
+        if running {
+            timeout = presentation.step(&app, &mut state);
         }
     }
 }

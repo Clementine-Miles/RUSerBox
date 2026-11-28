@@ -13,6 +13,12 @@ android-activity = { version = "=0.6.1", features = ["native-activity"] }
 ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
 jni = "0.22.4"
 
+[dev-dependencies]
+ash = { version = "0.38", default-features = false, features = ["loaded", "std", "debug"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11-dl = "2.21"
+
 [package.metadata.android]
 package = "tech.lolli.toolbox"
 build_targets = ["aarch64-linux-android"]

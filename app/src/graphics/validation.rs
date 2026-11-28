@@ -1,0 +1,201 @@
+//! Host-only WSI fixture. The APK exclusively uses VK_KHR_android_surface.
+use super::{
+    context::InstanceOwner,
+    frame::{Outcome, Renderer},
+    surface::{Surface, extent},
+};
+use ash::{ext, khr, vk};
+use std::{
+    ffi::{CStr, c_void},
+    ptr,
+    sync::atomic::{AtomicUsize, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+use x11_dl::xlib;
+
+pub(super) fn create_instance(
+    entry: &ash::Entry,
+    info: vk::InstanceCreateInfo<'_>,
+    names: &[*const std::ffi::c_char],
+) -> Result<ash::Instance, vk::Result> {
+    let layers = [c"VK_LAYER_KHRONOS_validation".as_ptr()];
+    let mut extensions = names.to_vec();
+    extensions.extend([
+        ext::debug_utils::NAME.as_ptr(),
+        ext::validation_features::NAME.as_ptr(),
+    ]);
+    let enabled = [vk::ValidationFeatureEnableEXT::SYNCHRONIZATION_VALIDATION];
+    let mut validation = vk::ValidationFeaturesEXT::default().enabled_validation_features(&enabled);
+    let info = info
+        .enabled_layer_names(&layers)
+        .enabled_extension_names(&extensions)
+        .push_next(&mut validation);
+    unsafe { entry.create_instance(&info, None) }
+}
+
+#[test]
+fn swapchain_extent_respects_window_and_surface_bounds() {
+    let mut caps = vk::SurfaceCapabilitiesKHR::default()
+        .current_extent(size(u32::MAX, u32::MAX))
+        .min_image_extent(size(16, 32))
+        .max_image_extent(size(256, 128));
+    assert_eq!(extent(&caps, size(500, 2)), Some(size(256, 32)));
+    assert_eq!(extent(&caps, size(0, 100)), None);
+    caps.current_extent = size(100, 64);
+    assert_eq!(extent(&caps, size(192, 96)), Some(size(100, 64)));
+    caps.current_extent = size(0, 0);
+    assert_eq!(extent(&caps, size(192, 96)), None);
+}
+
+fn size(width: u32, height: u32) -> vk::Extent2D {
+    vk::Extent2D { width, height }
+}
+
+unsafe extern "system" fn message(
+    _: vk::DebugUtilsMessageSeverityFlagsEXT,
+    _: vk::DebugUtilsMessageTypeFlagsEXT,
+    data: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
+    user: *mut c_void,
+) -> vk::Bool32 {
+    unsafe {
+        (*user.cast::<AtomicUsize>()).fetch_add(1, Ordering::Relaxed);
+        eprintln!(
+            "Vulkan validation: {}",
+            CStr::from_ptr((*data).p_message).to_string_lossy()
+        );
+    }
+    vk::FALSE
+}
+
+struct TestWindow {
+    x: xlib::Xlib,
+    display: *mut xlib::Display,
+    id: xlib::Window,
+}
+
+impl TestWindow {
+    fn new() -> Self {
+        let x = xlib::Xlib::open().unwrap();
+        unsafe {
+            let display = (x.XOpenDisplay)(ptr::null());
+            assert!(
+                !display.is_null(),
+                "DISPLAY must refer to an X11 test server"
+            );
+            let root = (x.XDefaultRootWindow)(display);
+            let id = (x.XCreateSimpleWindow)(display, root, 0, 0, 80, 64, 0, 0, 0);
+            (x.XMapWindow)(display, id);
+            (x.XSync)(display, 0);
+            Self { x, display, id }
+        }
+    }
+
+    fn pixel(&self, x: i32, y: i32) -> u64 {
+        unsafe {
+            let img = (self.x.XGetImage)(self.display, self.id, x, y, 1, 1, !0, xlib::ZPixmap);
+            assert!(!img.is_null());
+            let pixel = (self.x.XGetPixel)(img, 0, 0);
+            (self.x.XDestroyImage)(img);
+            pixel
+        }
+    }
+}
+
+impl Drop for TestWindow {
+    fn drop(&mut self) {
+        unsafe {
+            (self.x.XDestroyWindow)(self.display, self.id);
+            (self.x.XCloseDisplay)(self.display);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires an unobscured 24-bit X11 test display, Vulkan 1.3 and Khronos validation layers"]
+fn present_readback_and_resize_with_sync_validation() {
+    let window = TestWindow::new();
+    let owner = InstanceOwner::new(khr::xlib_surface::NAME).unwrap();
+    let issues = AtomicUsize::new(0);
+    let debug = ext::debug_utils::Instance::new(&owner.entry, &owner.instance);
+    let info = vk::DebugUtilsMessengerCreateInfoEXT::default()
+        .message_severity(
+            vk::DebugUtilsMessageSeverityFlagsEXT::WARNING
+                | vk::DebugUtilsMessageSeverityFlagsEXT::ERROR,
+        )
+        .message_type(
+            vk::DebugUtilsMessageTypeFlagsEXT::GENERAL
+                | vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION
+                | vk::DebugUtilsMessageTypeFlagsEXT::PERFORMANCE,
+        )
+        .pfn_user_callback(Some(message))
+        .user_data((&raw const issues).cast_mut().cast());
+    let messenger = unsafe { debug.create_debug_utils_messenger(&info, None) }.unwrap();
+    let xlib = khr::xlib_surface::Instance::new(&owner.entry, &owner.instance);
+    let info = vk::XlibSurfaceCreateInfoKHR::default()
+        .dpy(window.display.cast())
+        .window(window.id);
+    let surface = Surface::new(
+        owner.clone(),
+        unsafe { xlib.create_xlib_surface(&info, None) }.unwrap(),
+    );
+    let mut renderer = Renderer::new(surface, size(80, 64)).unwrap();
+    eprintln!("WSI device: {}", renderer.ctx.name);
+    for (round, (w, h)) in [(80, 64), (120, 72), (192, 96)].into_iter().enumerate() {
+        if round > 0 {
+            unsafe {
+                (window.x.XResizeWindow)(window.display, window.id, w, h);
+                (window.x.XSync)(window.display, 0);
+            }
+            renderer.resize(size(w, h)).unwrap();
+        }
+        for n in 0..8 {
+            let color = if n == 0 {
+                crate::theme::DARK_SURFACE
+            } else {
+                [8 + n, 23 + round as u8, 180 + n]
+            };
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(
+                    Instant::now() < deadline,
+                    "acquire/present did not make progress"
+                );
+                match renderer.draw(color).unwrap() {
+                    Outcome::Presented => break,
+                    Outcome::Busy => thread::sleep(Duration::from_millis(1)),
+                    Outcome::Reconfigure => renderer.resize(size(w, h)).unwrap(),
+                    Outcome::ZeroExtent => panic!("unexpected zero extent"),
+                }
+            }
+            let expected = u32::from_be_bytes([0, color[0], color[1], color[2]]) as u64;
+            // Presentation can finish after graphics. Sample the X drawable,
+            // including the far edge of each new extent, until it is visible.
+            while [window.pixel(0, 0), window.pixel(w as i32 - 1, h as i32 - 1)] != [expected; 2] {
+                assert!(
+                    Instant::now() < deadline,
+                    "presented image did not contain {expected:#08x}"
+                );
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+    // Submit without pixel readback between frames, then immediately retire
+    // the last swapchain. No reacquire of its final presented image occurs.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut sent = 0;
+    while sent < 64 {
+        assert!(Instant::now() < deadline);
+        match renderer.draw([sent, 0, 0]).unwrap() {
+            Outcome::Presented => sent += 1,
+            Outcome::Busy => thread::sleep(Duration::from_millis(1)),
+            Outcome::Reconfigure => renderer.resize(size(192, 96)).unwrap(),
+            Outcome::ZeroExtent => panic!("unexpected zero extent"),
+        }
+    }
+    drop(renderer);
+    unsafe {
+        debug.destroy_debug_utils_messenger(messenger, None);
+    }
+    assert_eq!(issues.load(Ordering::Relaxed), 0);
+}
