@@ -150,10 +150,10 @@ fn present_readback_and_resize_with_sync_validation() {
             renderer.resize(size(w, h)).unwrap();
         }
         for n in 0..8 {
-            let color = if n == 0 {
-                crate::theme::DARK_SURFACE
-            } else {
-                [8 + n, 23 + round as u8, 180 + n]
+            let color = match n {
+                0 => crate::theme::DARK_SURFACE,
+                1 => crate::theme::LIGHT_SURFACE,
+                _ => [8 + n, 23 + round as u8, 180 + n],
             };
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {

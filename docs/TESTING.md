@@ -94,6 +94,8 @@ On Mesa llvmpipe 25.0.7 (LLVM 19.1.7), 24 frames passed pixel comparisons at the
 
 Android device acceptance remains open. Check `adb devices -l` before installing on a dedicated device. Collect the GPU/driver name, frame presentation after rotate, resume, and screen unlock, and Android validation logs. The Linux test does not exercise Android native-window ownership, split queue families on hardware, Android GPU loss, power or input latency. The phone's baseline and candidate measurements remain pending.
 
+For versionCode 192803 the pixel test presented the generated dark `#282828` and light `#FBF1C7` backgrounds consecutively at each of the three extents before exercising additional colors. The Mesa run passed with Khronos synchronization validation enabled. The APK signature and 16 KiB alignment checks passed. Delivery of Android's `uiMode` change and the resulting pixels on the phone require a physical-device run.
+
 ### Encrypted migration snapshot
 
 `flutter test --no-pub -r expanded test/unit/store/db_rescue_test.dart test/migration/hive_release_migration_test.dart test/widget/backup_password_mismatch_test.dart` passed 72 tests with Flutter 3.50.0. Each of the three read-only Hive fixture sets was imported into a real on-disk v44 database. The encrypted export reopened with the test password and matched every application schema object and every table's rows, including duplicates. The tests also checked SQLite integrity, references and version fields.

@@ -11,6 +11,7 @@ use crate::graphics::{
     surface::Surface,
 };
 use android_activity::AndroidApp;
+use android_activity::ndk::configuration::UiModeNight;
 use android_activity::ndk::native_window::NativeWindow;
 use ash::vk;
 
@@ -151,7 +152,11 @@ impl Presentation {
             self.schedule(state.generation, Job::Resize(old, size));
             return None;
         }
-        match display.renderer.draw(crate::theme::DARK_SURFACE) {
+        let background = match app.config().ui_mode_night() {
+            UiModeNight::No => crate::theme::LIGHT_SURFACE,
+            _ => crate::theme::DARK_SURFACE,
+        };
+        match display.renderer.draw(background) {
             Ok(Outcome::Presented) => {
                 if !display.reported {
                     status(
