@@ -158,6 +158,115 @@ struct OpenSsh {
     policy: ConnectionPolicy,
 }
 
+#[tokio::test]
+#[ignore = "requires Linux OpenSSH sshd, ssh-keygen, and a usable local account"]
+async fn openssh_two_jumps_confirm_each_endpoint_and_stop_on_a_bad_middle_certificate() {
+    let (mut a, mut b, mut dest) = (
+        OpenSsh::new().await,
+        OpenSsh::new().await,
+        OpenSsh::new().await,
+    );
+    for (f, id) in [
+        (&mut a, "bastion-a"),
+        (&mut b, "bastion-b"),
+        (&mut dest, "target"),
+    ] {
+        f.host = HostIdentity::new(id, "127.0.0.1", f.host.port()).unwrap();
+        f.certificate("127.0.0.1", "-1h:+1h", true, &[]);
+    }
+    a.permit_hop_to(&b);
+    b.permit_hop_to(&dest);
+    let store = Arc::new(
+        ClientStore::create(&a.keys.path().join("route.redb"), &TestDevice::default()).unwrap(),
+    );
+    let (factory, mut prompts) = super::connection_factory(store.clone());
+    let slot = SessionSlot::default();
+    let mut policy = ConnectionPolicy {
+        authorities: vec![],
+        ..a.policy.clone()
+    };
+    let route = ConnectionRoute {
+        proxy: None,
+        jumps: vec![a.login().await, b.login().await],
+    };
+    let target = dest.login().await;
+    let servers = [a.serve(), b.serve(), dest.serve()];
+    let (result, ()) = tokio::join!(factory.open_route(&slot, target, route, &policy), async {
+        for f in [&a, &b, &dest] {
+            let prompt = tokio::time::timeout(Duration::from_secs(10), prompts.next())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(prompt.scope.host, f.host);
+            let fp = Command::new("ssh-keygen")
+                .current_dir(f.keys.path())
+                .args(["-E", "sha256", "-lf", "host.pub"])
+                .output()
+                .unwrap();
+            assert!(fp.status.success());
+            let fp = String::from_utf8(fp.stdout).unwrap();
+            prompt
+                .confirm(fp.split_whitespace().nth(1).unwrap())
+                .unwrap();
+        }
+    });
+    let mut session = result.unwrap();
+    session.channel().exec(true, "fixture").await.unwrap();
+    let mut stdout = Vec::new();
+    while let Some(msg) = tokio::time::timeout(Duration::from_secs(10), session.channel().wait())
+        .await
+        .unwrap()
+    {
+        match msg {
+            ChannelMsg::Data { data } => stdout.extend_from_slice(&data),
+            ChannelMsg::Close => break,
+            _ => (),
+        }
+    }
+    assert_eq!(stdout, b"fixture-openssh");
+    tokio::time::timeout(Duration::from_secs(10), session.disconnect())
+        .await
+        .unwrap()
+        .unwrap();
+    for server in servers {
+        tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    for f in [&a, &b, &dest] {
+        assert_eq!(
+            store.host_key_algorithms(super::endpoint(&f.host)).unwrap(),
+            ["ssh-ed25519"]
+        );
+    }
+
+    // Force certificate trust at the second hop with a different authority.
+    let ca = fs::read_to_string(a.keys.path().join("ca.pub")).unwrap();
+    policy.authorities =
+        vec![HostAuthority::from_openssh(&format!("[127.0.0.1]:{}", b.host.port()), &ca).unwrap()];
+    drop(prompts);
+    let route = ConnectionRoute {
+        proxy: None,
+        jumps: vec![a.login().await, b.login().await],
+    };
+    let target = dest.login().await;
+    let servers = [a.serve(), b.serve()];
+    let failed = factory.open_route(&slot, target, route, &policy).await;
+    assert_eq!(failed.err(), Some(Error::HostCertificate));
+    for server in servers {
+        tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), dest.listener.accept())
+            .await
+            .is_err()
+    );
+}
+
 impl OpenSsh {
     async fn new() -> Self {
         let keys = tempfile::tempdir().unwrap();
@@ -211,20 +320,22 @@ impl OpenSsh {
 
     async fn login_key(&self, algorithm: &str) -> Credential {
         let dir = self.keys.path();
-        keygen(
-            dir,
-            &[
-                "-q",
-                "-t",
-                algorithm,
-                "-a",
-                "4",
-                "-N",
-                "test unlock",
-                "-f",
-                algorithm,
-            ],
-        );
+        if !dir.join(algorithm).exists() {
+            keygen(
+                dir,
+                &[
+                    "-q",
+                    "-t",
+                    algorithm,
+                    "-a",
+                    "4",
+                    "-N",
+                    "test unlock",
+                    "-f",
+                    algorithm,
+                ],
+            );
+        }
         fs::copy(
             dir.join(format!("{algorithm}.pub")),
             dir.join("authorized_keys"),
@@ -238,6 +349,25 @@ impl OpenSsh {
         Credential::decode_key(encoded, Some(Zeroizing::new("test unlock".into())))
             .await
             .unwrap()
+    }
+
+    fn permit_hop_to(&self, next: &Self) {
+        let text = fs::read_to_string(&self.config).unwrap().replace(
+            "DisableForwarding yes",
+            &format!(
+                "AllowTcpForwarding local\nPermitOpen 127.0.0.1:{}",
+                next.host.port()
+            ),
+        );
+        fs::write(&self.config, text).unwrap();
+    }
+
+    async fn login(&self) -> Login {
+        Login {
+            host: self.host.clone(),
+            user: self.user.clone(),
+            credential: self.login_key("ed25519").await,
+        }
     }
 
     fn serve(&self) -> tokio::task::JoinHandle<()> {

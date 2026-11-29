@@ -1,6 +1,7 @@
 //! Native SSH transport. All sessions run on the caller's Tokio runtime.
 mod attempt;
 mod auth;
+mod route;
 mod trust;
 
 use std::net::{IpAddr, Ipv6Addr};
@@ -9,11 +10,11 @@ use std::time::Duration;
 
 pub use russh::ChannelMsg;
 use russh::{Channel, client};
-use tokio::net::TcpStream;
 
 use attempt::{Attempt, Lease};
 pub use attempt::{AttemptId, Phase, SessionSlot, State};
 pub use auth::{Credential, KeyboardChallenge, KeyboardQuestion};
+pub use route::{ConnectionRoute, Login, ProxyLogin, Socks5Proxy};
 use trust::Verifier;
 pub use trust::{HostAuthority, HostKeyPrompt, HostKeyPrompts, KnownHosts, PinScope};
 
@@ -21,6 +22,10 @@ pub use trust::{HostAuthority, HostKeyPrompt, HostKeyPrompts, KnownHosts, PinSco
 pub enum Error {
     #[error("invalid SSH profile")]
     InvalidProfile,
+    #[error("SSH jump route contains a repeated profile or endpoint")]
+    JumpCycle,
+    #[error("SOCKS5 proxy authentication failed")]
+    ProxyAuthentication,
     #[error("SSH network connection failed")]
     Network,
     #[error("SSH protocol failure")]
@@ -71,15 +76,18 @@ impl From<russh::Error> for Error {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HostIdentity {
     profile_id: String,
+    endpoint: Endpoint,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Endpoint {
     address: String,
     port: u16,
 }
 
-impl HostIdentity {
-    pub fn new(id: &str, address: &str, port: u16) -> Result<Self, Error> {
-        if id.is_empty()
-            || id.len() > 4096
-            || port == 0
+impl Endpoint {
+    fn new(address: &str, port: u16) -> Result<Self, Error> {
+        if port == 0
             || address.is_empty()
             || address.len() > 255
             || address.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -110,21 +118,28 @@ impl HostIdentity {
         } else {
             address.to_ascii_lowercase()
         };
+        Ok(Self { address, port })
+    }
+}
+
+impl HostIdentity {
+    pub fn new(id: &str, address: &str, port: u16) -> Result<Self, Error> {
+        if id.is_empty() || id.len() > 4096 {
+            return Err(Error::InvalidProfile);
+        }
         Ok(Self {
             profile_id: id.to_owned(),
-            address,
-            port,
+            endpoint: Endpoint::new(address, port)?,
         })
     }
-
     pub fn profile_id(&self) -> &str {
         &self.profile_id
     }
     pub fn address(&self) -> &str {
-        &self.address
+        &self.endpoint.address
     }
     pub fn port(&self) -> u16 {
-        self.port
+        self.endpoint.port
     }
 }
 
@@ -148,6 +163,12 @@ impl Default for ConnectionPolicy {
 pub struct ConnectionFactory {
     pins: Arc<dyn KnownHosts>,
     prompts: trust::PromptSender,
+}
+
+struct Connected {
+    handle: client::Handle<Verifier>,
+    parents: Vec<client::Handle<Verifier>>,
+    channel: Channel<client::Msg>,
 }
 
 /// A confirmed SSH session channel. The application service consumes its
@@ -188,14 +209,34 @@ impl ConnectionFactory {
         credential: Credential,
         policy: &ConnectionPolicy,
     ) -> Result<Session, Error> {
+        let target = Login {
+            host: host.clone(),
+            user: user.to_owned(),
+            credential,
+        };
+        self.open_route(slot, target, ConnectionRoute::default(), policy)
+            .await
+    }
+
+    pub async fn open_route(
+        &self,
+        slot: &SessionSlot,
+        target: Login,
+        route: ConnectionRoute,
+        policy: &ConnectionPolicy,
+    ) -> Result<Session, Error> {
         let lease = slot.begin();
         let attempt = &lease.0;
         let result = tokio::select! {
             biased;
             _ = attempt.cancel.cancelled() => Err(Error::Cancelled),
-            result = tokio::time::timeout(policy.timeout, self.establish(attempt, host, user, credential, policy)) => result.unwrap_or(Err(Error::Timeout)),
+            result = tokio::time::timeout(policy.timeout, self.establish(attempt, target, route, policy)) => result.unwrap_or(Err(Error::Timeout)),
         };
-        let (handle, channel) = match result {
+        let Connected {
+            handle,
+            parents,
+            channel,
+        } = match result {
             Ok(connection) => connection,
             Err(error) => {
                 return Err(if attempt.finish(Phase::Failed(error)) {
@@ -213,6 +254,9 @@ impl ConnectionFactory {
                 Err(error) => Phase::Failed(error),
             };
             completed.finish(phase);
+            for parent in parents.into_iter().rev() {
+                let _ = parent.await;
+            }
         });
         Ok(Session {
             lease,
@@ -224,21 +268,48 @@ impl ConnectionFactory {
     async fn establish(
         &self,
         attempt: &Attempt,
-        host: &HostIdentity,
-        user: &str,
-        credential: Credential,
+        target: Login,
+        route: ConnectionRoute,
         policy: &ConnectionPolicy,
-    ) -> Result<(client::Handle<Verifier>, Channel<client::Msg>), Error> {
-        if user.is_empty() || policy.keepalive.is_some_and(|d| d.is_zero()) {
+    ) -> Result<Connected, Error> {
+        if policy.keepalive.is_some_and(|d| d.is_zero()) {
             return Err(Error::InvalidProfile);
         }
-        let socket = TcpStream::connect((host.address(), host.port()))
-            .await
-            .map_err(|_| Error::Network)?;
-        socket.set_nodelay(true).map_err(|_| Error::Network)?;
-        let socket = socket.into_std().map_err(|_| Error::Network)?;
-        attempt.watch_socket(&socket)?;
-        let socket = TcpStream::from_std(socket).map_err(|_| Error::Network)?;
+        route.validate(&target)?;
+        let first = route.jumps.first().unwrap_or(&target);
+        let mut stream: Box<dyn route::Transport> =
+            Box::new(route.connect_first(attempt, &first.host.endpoint).await?);
+        let mut parents = Vec::new();
+        let mut jumps = route.jumps.into_iter().peekable();
+        while let Some(jump) = jumps.next() {
+            let handle = self.login(attempt, stream, jump, policy).await?;
+            attempt.phase(Phase::OpeningChannel)?;
+            let next = &jumps.peek().unwrap_or(&target).host;
+            let tunnel = handle
+                .channel_open_direct_tcpip(next.address(), next.port().into(), "127.0.0.1", 0)
+                .await?;
+            stream = Box::new(tunnel.into_stream());
+            parents.push(handle);
+        }
+        let handle = self.login(attempt, stream, target, policy).await?;
+        attempt.phase(Phase::OpeningChannel)?;
+        let channel = handle.channel_open_session().await?;
+        Ok(Connected {
+            handle,
+            parents,
+            channel,
+        })
+    }
+
+    async fn login(
+        &self,
+        attempt: &Attempt,
+        stream: Box<dyn route::Transport>,
+        login: Login,
+        policy: &ConnectionPolicy,
+    ) -> Result<client::Handle<Verifier>, Error> {
+        attempt.phase(Phase::Connecting)?;
+        let host = &login.host;
         let authorities: Vec<_> = policy
             .authorities
             .iter()
@@ -279,11 +350,9 @@ impl ConnectionFactory {
             pins: self.pins.clone(),
             prompts: self.prompts.clone(),
         };
-        let mut handle = client::connect_stream(Arc::new(config), socket, verifier).await?;
+        let mut handle = client::connect_stream(Arc::new(config), stream, verifier).await?;
         attempt.phase(Phase::Authenticating)?;
-        auth::authenticate(&mut handle, attempt, user, credential).await?;
-        attempt.phase(Phase::OpeningChannel)?;
-        let channel = handle.channel_open_session().await?;
-        Ok((handle, channel))
+        auth::authenticate(&mut handle, attempt, &login.user, login.credential).await?;
+        Ok(handle)
     }
 }

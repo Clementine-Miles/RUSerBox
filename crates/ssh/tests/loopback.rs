@@ -21,6 +21,142 @@ fn password() -> Credential {
     Credential::Password(Zeroizing::new("fixture password".to_owned()))
 }
 
+#[tokio::test]
+async fn repeated_host_ids_and_canonical_endpoints_fail_before_dial() {
+    let f = Fixture::new().await;
+    let target = || Login {
+        host: HostIdentity::new("first", "2001:db8::1", 22).unwrap(),
+        user: "fixture".into(),
+        credential: password(),
+    };
+    for (id, addr) in [
+        ("first", "different.invalid"),
+        ("other", "[2001:0db8:0:0:0:0:0:1]"),
+    ] {
+        let jump = Login {
+            host: HostIdentity::new(id, addr, 22).unwrap(),
+            user: "fixture".into(),
+            credential: password(),
+        };
+        let route = ConnectionRoute {
+            proxy: None,
+            jumps: vec![jump],
+        };
+        assert_eq!(
+            within(f.factory.open_route(&f.slot, target(), route, &f.policy))
+                .await
+                .err(),
+            Some(Error::JumpCycle)
+        );
+    }
+}
+
+#[tokio::test]
+async fn socks5_resolves_names_at_the_proxy_and_preserves_a_coalesced_ssh_banner() {
+    for use_password in [false, true] {
+        let mut f = Fixture::new().await;
+        let port = f.host.port();
+        f.host = HostIdentity::new("proxied", "only-at-proxy.invalid", port).unwrap();
+        f.pin(1);
+        let server = f.peer(1, Peer::default());
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = proxy.local_addr().unwrap().port();
+        let tunnel = tokio::spawn(async move {
+            let (mut client, _) = proxy.accept().await.unwrap();
+            let mut greeting = [0; 3];
+            client.read_exact(&mut greeting).await.unwrap();
+            assert_eq!(greeting, [5, 1, if use_password { 2 } else { 0 }]);
+            client.write_all(&[5, greeting[2]]).await.unwrap();
+            if use_password {
+                let mut login = [0; 9];
+                client.read_exact(&mut login).await.unwrap();
+                assert_eq!(&login, b"\x01\x03abc\x03def");
+                client.write_all(&[1, 0]).await.unwrap();
+            }
+            let mut header = [0; 5];
+            client.read_exact(&mut header).await.unwrap();
+            assert_eq!(header[..4], [5, 1, 0, 3]);
+            let mut name = vec![0; usize::from(header[4])];
+            client.read_exact(&mut name).await.unwrap();
+            assert_eq!(name, b"only-at-proxy.invalid");
+            assert_eq!(client.read_u16().await.unwrap(), port);
+            let mut peer = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let mut reply = vec![5, 0, 0, 3, 3, b'b', b'n', b'd', 0, 1];
+            while reply.last() != Some(&b'\n') {
+                reply.push(peer.read_u8().await.unwrap());
+            }
+            client.write_all(&reply).await.unwrap();
+            let _ = tokio::io::copy_bidirectional(&mut client, &mut peer).await;
+        });
+        let auth = use_password.then(|| ProxyLogin {
+            username: "abc".into(),
+            password: Zeroizing::new("def".into()),
+        });
+        let route = ConnectionRoute {
+            proxy: Some(Socks5Proxy::new("127.0.0.1", proxy_port, auth).unwrap()),
+            jumps: vec![],
+        };
+        let target = Login {
+            host: f.host.clone(),
+            user: "fixture".into(),
+            credential: password(),
+        };
+        let session = within(f.factory.open_route(&f.slot, target, route, &f.policy))
+            .await
+            .unwrap();
+        within(session.disconnect()).await.unwrap();
+        within(tunnel).await.unwrap();
+        within(server).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn socks5_refuses_an_unoffered_auth_method_without_disclosing_credentials() {
+    let f = Fixture::new().await;
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = proxy.local_addr().unwrap().port();
+    let peer = tokio::spawn(async move {
+        let (mut c, _) = proxy.accept().await.unwrap();
+        let mut hello = [0; 3];
+        c.read_exact(&mut hello).await.unwrap();
+        assert_eq!(hello, [5, 1, 2]);
+        c.write_all(&[5, 0]).await.unwrap();
+        let mut rest = Vec::new();
+        c.read_to_end(&mut rest).await.unwrap();
+        assert!(rest.is_empty());
+    });
+    let proxy = Socks5Proxy::new(
+        "127.0.0.1",
+        port,
+        Some(ProxyLogin {
+            username: "abc".into(),
+            password: Zeroizing::new("def".into()),
+        }),
+    )
+    .unwrap();
+    let target = Login {
+        host: f.host.clone(),
+        user: "fixture".into(),
+        credential: password(),
+    };
+    let result = f
+        .factory
+        .open_route(
+            &f.slot,
+            target,
+            ConnectionRoute {
+                proxy: Some(proxy),
+                jumps: vec![],
+            },
+            &f.policy,
+        )
+        .await;
+    assert_eq!(result.err(), Some(Error::ProxyAuthentication));
+    within(peer).await.unwrap();
+}
+
 async fn within<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(10), future)
         .await
