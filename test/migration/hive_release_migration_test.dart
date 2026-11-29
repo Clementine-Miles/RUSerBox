@@ -7,6 +7,7 @@ import 'package:fl_lib/fl_lib.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
+import 'package:server_box/core/utils/db_rescue.dart';
 import 'package:server_box/data/model/container/type.dart';
 import 'package:server_box/data/model/server/port_forward.dart';
 import 'package:server_box/data/model/server/pve_config.dart';
@@ -16,6 +17,7 @@ import 'package:server_box/data/store/schema.dart';
 import 'package:server_box/data/store/stores.dart';
 import 'package:server_box/hive/legacy_adapters.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqlite3/sqlite3.dart';
 
 /// The upgrade path from every released build, against bytes those builds
 /// wrote.
@@ -119,6 +121,52 @@ void main() {
           reason: 'the server name must not be readable in the file',
         );
       });
+
+      test(
+        'encrypted v44 migration snapshot preserves all SQL rows and schema objects',
+        () async {
+          await SqliteDb.close();
+          await SqliteDb.open(tempDir.path);
+          await Stores.init();
+          await SchemaVersion.migrate(kSchemaMigrations);
+          final live = SqliteDb.instance;
+          final dst = tempDir.path.joinPath('transfer.db');
+          await DbRescue.exportTo(dst, password: 'fixture export password');
+          final copy = sqlite3.open(dst, mode: OpenMode.readOnly);
+          try {
+            copy.execute("PRAGMA key = 'fixture export password';");
+            const schema =
+                'SELECT type, name, tbl_name, sql FROM sqlite_master '
+                "WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name;";
+            final objects = live.select(schema);
+            expect(copy.select(schema).rows, equals(objects.rows));
+            for (final object in objects.where(
+              (row) => row['type'] == 'table',
+            )) {
+              final name = object['name'] as String;
+              final quoted = '"${name.replaceAll('"', '""')}"';
+              expect(
+                copy.select('SELECT * FROM $quoted;').rows,
+                unorderedMatches(live.select('SELECT * FROM $quoted;').rows.map(equals).toList()),
+                reason: name,
+              );
+            }
+            expect(copy.select('PRAGMA foreign_key_check;'), isEmpty);
+            expect(
+              copy.select('PRAGMA integrity_check;').single.values.single,
+              'ok',
+            );
+            for (final pragma in ['user_version', 'application_id']) {
+              expect(
+                copy.select('PRAGMA $pragma;').single[pragma],
+                live.select('PRAGMA $pragma;').single[pragma],
+              );
+            }
+          } finally {
+            copy.close();
+          }
+        },
+      );
 
       /// The whole upgrade, not half of it: `HiveImport` leaves the records as
       /// rows in `kv`, and `KvToTablesMigration` is what turns them into the

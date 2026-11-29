@@ -1,4 +1,5 @@
 {
+  "exportMigrationDatabase": "Exporter la base de données chiffrée pour la migration",
   "@@locale": "fr",
   "crashCollect": "Données de diagnostic",
   "crashCollectIntro": "ServerBox enregistre des informations pendant son fonctionnement pour nous aider à diagnostiquer et résoudre les problèmes.",

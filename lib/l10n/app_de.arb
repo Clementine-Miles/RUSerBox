@@ -1,4 +1,5 @@
 {
+  "exportMigrationDatabase": "Verschlüsselte Datenbank für die Migration exportieren",
   "@@locale": "de",
   "crashCollect": "Diagnosedaten",
   "crashCollectIntro": "ServerBox zeichnet Laufzeitinformationen auf, damit wir Probleme untersuchen und beheben können.",

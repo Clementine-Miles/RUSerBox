@@ -9,6 +9,10 @@ class AppLocalizationsDe extends AppLocalizations {
   AppLocalizationsDe([String locale = 'de']) : super(locale);
 
   @override
+  String get exportMigrationDatabase =>
+      'Verschlüsselte Datenbank für die Migration exportieren';
+
+  @override
   String get crashCollect => 'Diagnosedaten';
 
   @override

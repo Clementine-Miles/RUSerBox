@@ -4,7 +4,7 @@
 
 | Tool | Version |
 | --- | --- |
-| Flutter / Dart | 3.50.1 / 3.14.0 (`.github/actions/setup-flutter`) |
+| Flutter / Dart | 3.50.0 / 3.14.0 (`.github/actions/setup-flutter`) |
 | JDK running Gradle | Temurin 27 (JDK 25 LTS also works); Java/Kotlin bytecode target 17 |
 | Gradle / AGP / Kotlin | 9.8.0 / 9.4.1 / 2.3.21 |
 | Android SDK | compile 36, build-tools 36.1.0, minSdk 24 (Flutter default) |

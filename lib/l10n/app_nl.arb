@@ -1,4 +1,5 @@
 {
+  "exportMigrationDatabase": "Versleutelde database exporteren voor migratie",
   "@@locale": "nl",
   "crashCollect": "Diagnostische gegevens",
   "crashCollectIntro": "ServerBox registreert informatie over het gebruik om problemen te onderzoeken en op te lossen.",

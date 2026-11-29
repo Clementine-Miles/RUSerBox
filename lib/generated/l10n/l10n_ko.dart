@@ -9,6 +9,9 @@ class AppLocalizationsKo extends AppLocalizations {
   AppLocalizationsKo([String locale = 'ko']) : super(locale);
 
   @override
+  String get exportMigrationDatabase => '마이그레이션용 암호화된 데이터베이스 내보내기';
+
+  @override
   String get crashCollect => '진단 데이터';
 
   @override

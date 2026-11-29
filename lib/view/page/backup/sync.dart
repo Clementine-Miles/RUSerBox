@@ -132,6 +132,17 @@ extension _SyncWidgets on _BackupPageState {
             action: libL10n.export,
             onAction: () => BackupService.backup(context, FileBackupSource()),
           ),
+          ListTile(
+            leading: const Icon(Icons.lock_outline),
+            title: Text(l10n.exportMigrationDatabase),
+            trailing: _exportingDatabase
+                ? const SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : null,
+            onTap: _exportingDatabase ? null : _exportMigrationDatabase,
+          ),
           _manualRow(
             Icons.content_paste,
             libL10n.clipboard,

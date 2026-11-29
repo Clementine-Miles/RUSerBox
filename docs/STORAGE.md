@@ -67,3 +67,9 @@ The step is irreversible and `olderBuildsRead` is false: a build older than
 v44 refuses the migrated database instead of reading it half-way. The
 supported upgrade path is every released ServerBox Android build, including
 Hive-era installs (`HiveImport`, kept).
+
+## Encrypted migration snapshot from the Flutter client
+
+In Backup, open Manual and choose **Export encrypted database for migration**. Enter an export password, then choose an Android share destination that saves the file. Preserve the password separately. The versioned filename identifies the source storage schema. This path copies the complete SQLite database, including device-local SQL rows and sync metadata. The existing age backups and WebDAV exchanges retain their own formats.
+
+The exporter attaches a fresh SQLite3MultipleCiphers database with the ChaCha20 cipher and copies schema objects, rows and SQLite header version fields in one transaction. A separate connection holds a consistent source snapshot, including committed WAL pages. It stages beside the destination and renames only after the copy closes. It rejects the live file, journal paths and an empty encryption password. Platform Keystore entries, SharedPreferences and files outside SQLite have separate migration requirements. The encrypted SQLite file currently serves as migration input. Native redb restore and an accepted cross-signature upgrade remain pending.

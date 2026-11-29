@@ -9,6 +9,10 @@ class AppLocalizationsTr extends AppLocalizations {
   AppLocalizationsTr([String locale = 'tr']) : super(locale);
 
   @override
+  String get exportMigrationDatabase =>
+      'Taşıma için şifrelenmiş veritabanını dışa aktar';
+
+  @override
   String get crashCollect => 'Tanılama verileri';
 
   @override

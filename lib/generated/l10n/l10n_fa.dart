@@ -9,6 +9,10 @@ class AppLocalizationsFa extends AppLocalizations {
   AppLocalizationsFa([String locale = 'fa']) : super(locale);
 
   @override
+  String get exportMigrationDatabase =>
+      'صدور پایگاه دادهٔ رمزگذاری‌شده برای انتقال';
+
+  @override
   String get crashCollect => 'داده‌های عیب‌یابی';
 
   @override

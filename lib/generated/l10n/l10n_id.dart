@@ -9,6 +9,10 @@ class AppLocalizationsId extends AppLocalizations {
   AppLocalizationsId([String locale = 'id']) : super(locale);
 
   @override
+  String get exportMigrationDatabase =>
+      'Ekspor basis data terenkripsi untuk migrasi';
+
+  @override
   String get crashCollect => 'Data diagnostik';
 
   @override

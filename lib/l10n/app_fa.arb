@@ -1,4 +1,5 @@
 {
+  "exportMigrationDatabase": "صدور پایگاه دادهٔ رمزگذاری‌شده برای انتقال",
   "@@locale": "fa",
   "crashCollect": "داده‌های عیب‌یابی",
   "crashCollectIntro": "ServerBox هنگام اجرا اطلاعاتی را ثبت می‌کند تا بتوانیم مشکلات را بررسی و رفع کنیم.",

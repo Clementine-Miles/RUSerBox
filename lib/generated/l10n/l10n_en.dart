@@ -9,6 +9,10 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get exportMigrationDatabase =>
+      'Export encrypted database for migration';
+
+  @override
   String get crashCollect => 'Diagnostic data';
 
   @override

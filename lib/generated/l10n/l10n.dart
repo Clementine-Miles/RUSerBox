@@ -127,6 +127,12 @@ abstract class AppLocalizations {
     Locale('zh', 'TW'),
   ];
 
+  /// No description provided for @exportMigrationDatabase.
+  ///
+  /// In en, this message translates to:
+  /// **'Export encrypted database for migration'**
+  String get exportMigrationDatabase;
+
   /// User-facing label or message for crash collect.
   ///
   /// In en, this message translates to:

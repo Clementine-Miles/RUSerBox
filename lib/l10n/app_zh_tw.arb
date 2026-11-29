@@ -1,4 +1,5 @@
 {
+  "exportMigrationDatabase": "匯出加密資料庫以供移轉",
   "@@locale": "zh_TW",
   "crashCollect": "診斷資料",
   "crashCollectIntro": "ServerBox 會記錄執行期間的資訊，幫助我們診斷和修正問題。",

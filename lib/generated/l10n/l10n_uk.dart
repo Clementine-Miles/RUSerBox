@@ -9,6 +9,10 @@ class AppLocalizationsUk extends AppLocalizations {
   AppLocalizationsUk([String locale = 'uk']) : super(locale);
 
   @override
+  String get exportMigrationDatabase =>
+      'Експортувати зашифровану базу даних для перенесення';
+
+  @override
   String get crashCollect => 'Діагностичні дані';
 
   @override

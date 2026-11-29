@@ -1,4 +1,5 @@
 {
+  "exportMigrationDatabase": "Köçürmə üçün şifrələnmiş verilənlər bazasını ixrac et",
   "@@locale": "az",
   "crashCollect": "Diaqnostika məlumatları",
   "crashCollectIntro": "ServerBox işlədiyi müddətdəki məlumatları problemləri araşdırıb həll etməyimizə kömək etmək üçün qeydə alır.",

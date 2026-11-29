@@ -1,4 +1,5 @@
 {
+  "exportMigrationDatabase": "Taşıma için şifrelenmiş veritabanını dışa aktar",
   "@@locale": "tr",
   "crashCollect": "Tanılama verileri",
   "crashCollectIntro": "ServerBox, sorunları araştırıp çözmeye yardımcı olmak için çalışma sırasında bilgi kaydeder.",

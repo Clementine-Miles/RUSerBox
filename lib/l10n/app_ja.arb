@@ -1,4 +1,5 @@
 {
+  "exportMigrationDatabase": "移行用に暗号化したデータベースをエクスポート",
   "@@locale": "ja",
   "crashCollect": "診断データ",
   "crashCollectIntro": "ServerBox は実行中の情報を記録し、問題の調査と修正に役立てます。",

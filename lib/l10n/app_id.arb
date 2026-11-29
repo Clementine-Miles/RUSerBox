@@ -1,4 +1,5 @@
 {
+  "exportMigrationDatabase": "Ekspor basis data terenkripsi untuk migrasi",
   "@@locale": "id",
   "crashCollect": "Data diagnostik",
   "crashCollectIntro": "ServerBox mencatat informasi saat berjalan agar kami dapat menelusuri dan memperbaiki masalah.",

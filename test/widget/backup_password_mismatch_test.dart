@@ -59,6 +59,22 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
   }
 
+  testWidgets('cancelling a migration export returns to Backup without sharing', (tester) async {
+    await pumpPage(tester);
+    final action = find.text(AppLocalizationsEn().exportMigrationDatabase);
+    await tester.ensureVisible(action);
+    await tester.tap(action);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    final edit = find.byType(EditableText);
+    expect(tester.widget<EditableText>(edit).obscureText, isTrue);
+    Navigator.of(tester.element(edit)).pop();
+    await tester.pumpAndSettle();
+    expect(find.text(libL10n.fail), findsNothing);
+    expect(tester.widget<ListTile>(find.ancestor(of: action, matching: find.byType(ListTile))).onTap, isNotNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets("a password the remote's key does not open is said, and goes when it does", (tester) async {
     await pumpPage(tester);
     final said = find.text(AppLocalizationsEn().syncPasswordMismatch);

@@ -176,9 +176,7 @@ void main() {
   });
 
   test('rows still only in the WAL are in the copy', () async {
-    // The second connection reads the file. `SqliteDb` opens WAL, so without a
-    // checkpoint first the newest writes would sit in a log the copy never
-    // looked at — a backup missing exactly what the user did last.
+    // The reader must see committed WAL pages even without a checkpoint.
     seedFutureSchema();
     SqliteDb.instance.execute(
       "INSERT INTO plugin_install VALUES ('p3', 'written last', NULL);",
@@ -284,6 +282,8 @@ void main() {
     final db = SqliteDb.instance;
     db.execute('CREATE TABLE src(body TEXT);');
     db.execute("INSERT INTO src VALUES ('x');");
+    await DbRescue.exportTo(out('virt.db'), password: 'fixture export password');
+    final previous = File(out('virt.db')).readAsBytesSync();
     try {
       db.execute('CREATE VIRTUAL TABLE vt USING fts5(body);');
     } catch (_) {
@@ -294,6 +294,7 @@ void main() {
       DbRescue.exportTo(out('virt.db')),
       throwsA(isA<UnsupportedError>()),
     );
+    expect(File(out('virt.db')).readAsBytesSync(), orderedEquals(previous));
     // And the source is untouched: one virtual table, not two.
     expect(
       db
@@ -303,7 +304,71 @@ void main() {
     );
   });
 
+  test(
+    'a commit between table copies cannot split the exported snapshot',
+    () async {
+      final writer = SqliteDb.instance;
+      for (final name in ['parent_stamp', 'child_stamp']) {
+        writer.execute(
+          'CREATE TABLE $name(id INTEGER PRIMARY KEY, rev INTEGER);',
+        );
+        writer.execute('INSERT INTO $name VALUES (1, 1);');
+      }
+      final source = sqlite3.open(SqliteDb.path!);
+      addTearDown(source.close);
+      final b64 = (await SecureStoreProps.hivePwd.read())!;
+      final key = base64Url
+          .decode(b64)
+          .map((b) => b.toRadixString(16).padLeft(2, '0'))
+          .join();
+      source.execute('PRAGMA key = "x\'$key\'";');
+      var committed = false;
+      final sub = source.updatesSync.listen((event) {
+        if (committed || event.tableName != 'parent_stamp') return;
+        writer.execute('BEGIN;');
+        writer.execute('UPDATE parent_stamp SET rev = 2;');
+        writer.execute('UPDATE child_stamp SET rev = 2;');
+        writer.execute('COMMIT;');
+        committed = true;
+      });
+      addTearDown(sub.cancel);
+      DbRescue.writeSnapshot(
+        source,
+        out('consistent.db'),
+        password: 'fixture password',
+      );
+      expect(committed, isTrue);
+      final copy = sqlite3.open(out('consistent.db'), mode: OpenMode.readOnly);
+      addTearDown(copy.close);
+      copy.execute("PRAGMA key = 'fixture password';");
+      for (final name in ['parent_stamp', 'child_stamp']) {
+        expect(writer.select('SELECT rev FROM $name;').single['rev'], 2);
+        expect(copy.select('SELECT rev FROM $name;').single['rev'], 1);
+      }
+    },
+  );
+
+  test('refuses the live file and its journal paths before staging', () async {
+    seedFutureSchema();
+    for (final suffix in ['', '-wal', '-shm', '-journal']) {
+      await expectLater(
+        DbRescue.exportTo('${SqliteDb.path}$suffix'),
+        throwsStateError,
+      );
+    }
+    expect(
+      SqliteDb.instance.select('SELECT * FROM plugin_install;'),
+      hasLength(2),
+    );
+  });
+
   group('an encrypted export', () {
+    test('rejects an empty password without creating a plain file', () async {
+      final destination = out('empty-password.db');
+      await expectLater(DbRescue.exportTo(destination, password: ''), throwsArgumentError);
+      expect(File(destination).existsSync(), isFalse);
+    });
+
     test('needs its password, and refuses another', () async {
       seedFutureSchema();
 

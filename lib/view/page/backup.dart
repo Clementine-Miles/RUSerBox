@@ -17,6 +17,7 @@ import 'package:server_box/core/sync/lkc_log.dart';
 import 'package:server_box/core/sync/lkc_prefs.dart';
 import 'package:server_box/core/sync/remotes.dart';
 import 'package:server_box/core/sync/sync.dart';
+import 'package:server_box/core/utils/db_rescue.dart';
 import 'package:server_box/core/utils/pending_ops.dart';
 import 'package:server_box/data/model/app/bak/backup2.dart';
 import 'package:server_box/data/model/app/bak/backup_reader.dart';
@@ -78,6 +79,40 @@ final class _BackupPageState extends ConsumerState<BackupPage>
 
   /// A channel being switched to.
   bool _selectingDest = false;
+  bool _exportingDatabase = false;
+
+  Future<void> _exportMigrationDatabase() async {
+    if (_exportingDatabase) return;
+    setState(() => _exportingDatabase = true);
+    Directory? staging;
+    try {
+      final password = await context.showPwdSheet(title: l10n.backupPassword, remember: false);
+      if (password == null || password.isEmpty || !mounted) return;
+      final dir = await Directory.systemTemp.createTemp('serverbox-migration-');
+      staging = dir;
+      final at = DateTime.now().toUtc().microsecondsSinceEpoch;
+      final path = dir.path.joinPath('serverbox-v${SchemaVersion.stored}-$at.db');
+      await DbRescue.exportTo(path, password: password);
+      if (mounted) await Pfs.sharePaths(paths: [path], title: l10n.exportMigrationDatabase);
+    } catch (error) {
+      // SQLite and platform exception messages may include bound arguments or paths.
+      if (mounted) {
+        await context.showSheet(
+          title: libL10n.fail,
+          child: Text('${l10n.exportMigrationDatabase} (${error.runtimeType})'),
+          actions: Btnx.oks,
+        );
+      }
+    } finally {
+      try {
+        if (staging != null) await staging.delete(recursive: true);
+      } on FileSystemException {
+        Loggers.app.warning('Could not remove encrypted migration staging file');
+      } finally {
+        if (mounted) setState(() => _exportingDatabase = false);
+      }
+    }
+  }
 
   @override
   void dispose() {

@@ -9,6 +9,10 @@ class AppLocalizationsFr extends AppLocalizations {
   AppLocalizationsFr([String locale = 'fr']) : super(locale);
 
   @override
+  String get exportMigrationDatabase =>
+      'Exporter la base de données chiffrée pour la migration';
+
+  @override
   String get crashCollect => 'Données de diagnostic';
 
   @override

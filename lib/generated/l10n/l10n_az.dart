@@ -9,6 +9,10 @@ class AppLocalizationsAz extends AppLocalizations {
   AppLocalizationsAz([String locale = 'az']) : super(locale);
 
   @override
+  String get exportMigrationDatabase =>
+      'Köçürmə üçün şifrələnmiş verilənlər bazasını ixrac et';
+
+  @override
   String get crashCollect => 'Diaqnostika məlumatları';
 
   @override

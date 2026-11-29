@@ -5,14 +5,13 @@ import 'dart:typed_data';
 
 import 'package:fl_lib/fl_lib.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
+import 'package:path/path.dart' as path;
 import 'package:server_box/data/store/tables.dart';
 import 'package:sqlite3/sqlite3.dart';
 
-/// Getting a user's data out of, or off, a database this build cannot read.
-///
-/// The one case that needs this is a downgrade: the data was written by a newer
-/// build, `SchemaVersion.migrate` refuses it, and the app stops before it has a
-/// UI. See `SchemaTooNewPage`, which is the whole of the audience.
+/// SQL-level exports for migration and for the downgrade rescue screen.
+/// Healthy installations can export a password-protected snapshot from Backup.
+/// The rescue screen also supports a separately confirmed plain copy and wipe.
 ///
 /// **Nothing here goes through a model.** `BackupV2.loadFromStore` reads the
 /// stores with this build's classes, so a table or a column the newer build
@@ -45,12 +44,8 @@ abstract final class DbRescue {
       throw StateError('The database is not open');
     }
 
-    // The second connection reads the file, and the newest pages may still be
-    // in the write-ahead log. SQLite would let it read them, but only through
-    // the `-shm` file and only while this connection keeps that consistent —
-    // folding them back first makes the copy depend on the file alone.
-    SqliteDb.instance.execute('PRAGMA wal_checkpoint(TRUNCATE);');
-
+    // The WAL belongs to the live connection. The exporter opens a second
+    // connection and holds one read snapshot across every table.
     // Read here, not there: it comes from the keychain through a platform
     // channel, and a background isolate has no messenger to ask over.
     final keyB64 = await SecureStoreProps.hivePwd.read();
@@ -58,26 +53,45 @@ abstract final class DbRescue {
       throw StateError('No store encryption key');
     }
 
-    // A leftover from an interrupted attempt would be attached and appended
-    // to, leaving a file holding two copies of every table. Sidecars included:
-    // the attached database is in rollback-journal mode, so a process killed
-    // mid-copy leaves `-journal` behind, and SQLite would replay that hot
-    // journal into the unrelated file the next attach creates.
-    _deleteWithSidecars(outPath);
-
+    final dest = File(outPath);
+    final canonicalDest = path.join(
+      dest.parent.resolveSymbolicLinksSync(),
+      path.basename(outPath),
+    );
+    final canonicalDb = File(dbPath).resolveSymbolicLinksSync();
+    for (final suffix in _sidecars) {
+      if (canonicalDest == '$canonicalDb$suffix') {
+        throw StateError('The export destination belongs to the live database');
+      }
+      final source = File('$dbPath$suffix');
+      if (source.existsSync() &&
+          dest.existsSync() &&
+          FileSystemEntity.identicalSync(source.path, dest.path)) {
+        throw StateError('The export destination belongs to the live database');
+      }
+    }
+    // The destination is normally a private staging path. A hot journal or WAL
+    // there could be replayed against a replacement database.
+    if (_sidecars
+        .skip(1)
+        .any((suffix) => File('$outPath$suffix').existsSync())) {
+      throw StateError('The export destination has active SQLite sidecars');
+    }
+    final stage = await dest.parent.createTemp('.serverbox-export-');
     try {
+      final copy = File(stage.path.joinPath('snapshot.db'));
       await Isolate.run(
         () => _exportSync(
           dbPath: dbPath,
           keyB64: keyB64,
-          outPath: outPath,
+          outPath: copy.path,
           password: password,
         ),
       );
-    } catch (_) {
-      // A half-written copy is worse than none: it looks like a backup.
-      _deleteWithSidecars(outPath);
-      rethrow;
+      // Same filesystem. The prior completed export survives a failed copy.
+      await copy.rename(outPath);
+    } finally {
+      await stage.delete(recursive: true);
     }
   }
 
@@ -111,56 +125,77 @@ abstract final class DbRescue {
       // on a wrong key — same reason `SqliteDb.open` does this.
       db.select('SELECT count(*) FROM sqlite_master;');
 
-      // Off across the whole copy, and this is not optional. `sqlite_master` is
-      // in creation order, and a create-copy-drop-rename migration moves the
-      // table it rebuilds to the *end* — so `server`, the parent of six
-      // `ON DELETE CASCADE` tables, comes after its own children. Inserting
-      // `server_tag` before `server` exists then fails the foreign key, which is
-      // what a real v23 database did on the first device this ran on. Ordering
-      // the copy by dependency would be the alternative, and it would have to
-      // parse the newer build's DDL to find the dependencies.
-      //
-      // Outside a transaction, because the pragma is a no-op inside one — and
-      // there is no transaction here for that reason.
-      //
-      // Nothing is lost by it: the source satisfies its own constraints, so a
-      // faithful copy does too. They are still declared in the copy, since the
-      // DDL comes over verbatim.
-      db.execute('PRAGMA foreign_keys = OFF;');
+      writeSnapshot(db, outPath, password: password);
+    } finally {
+      db.close();
+    }
+  }
 
-      // `KEY ''` means no encryption in sqlite3mc, which is what makes the
-      // plain export plain.
-      //
-      // An encrypted one names its cipher, and that is not the same decision as
-      // the read above. Reading may leave it out because the file says what it
-      // was written with; *writing* without it takes whatever sqlite3mc has as
-      // its default that month, so a bump could hand a user a backup readable
-      // only by a build nobody can identify from the file. fl_lib pins the
-      // store's cipher for the same reason. This is a format choice for the
-      // exported file, not a restatement of what `SqliteDb` uses — the two can
-      // differ without anything breaking.
-      //
-      // On the connection, before the attach: `PRAGMA <schema>.cipher` needs
-      // the schema to exist, and after the attach the file has already been
-      // created with a cipher. `main` is open and keyed by now, so changing the
-      // default cannot affect reading it.
-      if (password != null) {
-        db.execute("PRAGMA cipher = '$_exportCipher';");
-      }
-      db.execute(
-        'ATTACH DATABASE ? AS $_alias KEY ?;',
-        [outPath, password ?? ''],
-      );
+  /// Copies a keyed source on a dedicated connection into a fresh private
+  /// staging file. The caller owns the connection and publishes the file only
+  /// after this returns. Independent connections can keep writing in WAL mode.
+  static void writeSnapshot(Database db, String outPath, {String? password}) {
+    if (password != null && password.isEmpty) {
+      throw ArgumentError('An encrypted copy needs a nonempty password');
+    }
+    if (File(outPath).existsSync()) {
+      throw StateError('A snapshot needs a fresh staging file');
+    }
+    // Off across the whole copy, and this is not optional. `sqlite_master` is
+    // in creation order, and a create-copy-drop-rename migration moves the
+    // table it rebuilds to the *end* — so `server`, the parent of six
+    // `ON DELETE CASCADE` tables, comes after its own children. Inserting
+    // `server_tag` before `server` exists then fails the foreign key, which is
+    // what a real v23 database did on the first device this ran on. Ordering
+    // the copy by dependency would be the alternative, and it would have to
+    // parse the newer build's DDL to find the dependencies.
+    //
+    // Set this before the copy transaction. SQLite ignores a foreign_keys
+    // change inside a transaction.
+    //
+    // Nothing is lost by it: the source satisfies its own constraints, so a
+    // faithful copy does too. They are still declared in the copy, since the
+    // DDL comes over verbatim.
+    db.execute('PRAGMA foreign_keys = OFF;');
+
+    // `KEY ''` means no encryption in sqlite3mc, which is what makes the
+    // plain export plain.
+    //
+    // An encrypted one names its cipher, and that is not the same decision as
+    // the read above. Reading may leave it out because the file says what it
+    // was written with; *writing* without it takes whatever sqlite3mc has as
+    // its default that month, so a bump could hand a user a backup readable
+    // only by a build nobody can identify from the file. fl_lib pins the
+    // store's cipher for the same reason. This is a format choice for the
+    // exported file, not a restatement of what `SqliteDb` uses — the two can
+    // differ without anything breaking.
+    //
+    // On the connection, before the attach: `PRAGMA <schema>.cipher` needs
+    // the schema to exist, and after the attach the file has already been
+    // created with a cipher. `main` is open and keyed by now, so changing the
+    // default cannot affect reading it.
+    if (password != null) {
+      db.execute("PRAGMA cipher = '$_exportCipher';");
+    }
+    db.execute('ATTACH DATABASE ? AS $_alias KEY ?;', [
+      outPath,
+      password ?? '',
+    ]);
+    try {
+      db.execute('BEGIN;');
       try {
         _copySchemaAndRows(db);
-      } finally {
-        db.execute('DETACH DATABASE $_alias;');
+        for (final field in ['user_version', 'application_id']) {
+          final value = db.select('PRAGMA main.$field;').single[field] as int;
+          db.execute('PRAGMA $_alias.$field = $value;');
+        }
+        db.execute('COMMIT;');
+      } catch (_) {
+        if (!db.autocommit) db.execute('ROLLBACK;');
+        rethrow;
       }
     } finally {
-      // This connection is this isolate's and goes with it, so the pragma does
-      // not have to be put back — but the handle does have to be closed, or the
-      // file keeps a lock the app's own connection can trip over.
-      db.close();
+      db.execute('DETACH DATABASE $_alias;');
     }
   }
 
@@ -185,7 +220,7 @@ abstract final class DbRescue {
   static void _copySchemaAndRows(Database db) {
     final objects = db.select(
       'SELECT type, name, sql FROM main.sqlite_master '
-      "WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' "
+      "WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' "
       // Tables first: an index or a trigger cannot be created before the thing
       // it is on, and `sqlite_master` is in creation order, not dependency
       // order, once a table has been dropped and remade — which every
