@@ -131,6 +131,20 @@ void main() {
           await SchemaVersion.migrate(kSchemaMigrations);
           final live = SqliteDb.instance;
           final dst = tempDir.path.joinPath('transfer.db');
+          final expectedSettings =
+              live
+                      .select(
+                        "SELECT count(*) AS n FROM kv WHERE store='setting'",
+                      )
+                      .single['n']
+                  as int;
+          expect(expectedSettings, greaterThan(0));
+          // A stale key restored after v44 must stay out of the new store.
+          // Modify only this disposable, migrated copy of the release fixture.
+          live.execute(
+            'INSERT INTO kv(store,key,value,updated_at) VALUES(?,?,?,?)',
+            ['setting', 'askAi', '"retired fixture value"', 123],
+          );
           await DbRescue.exportTo(dst, password: 'fixture export password');
           final copy = sqlite3.open(dst, mode: OpenMode.readOnly);
           try {
@@ -147,7 +161,13 @@ void main() {
               final quoted = '"${name.replaceAll('"', '""')}"';
               expect(
                 copy.select('SELECT * FROM $quoted;').rows,
-                unorderedMatches(live.select('SELECT * FROM $quoted;').rows.map(equals).toList()),
+                unorderedMatches(
+                  live
+                      .select('SELECT * FROM $quoted;')
+                      .rows
+                      .map(equals)
+                      .toList(),
+                ),
                 reason: name,
               );
             }
@@ -164,6 +184,31 @@ void main() {
             }
           } finally {
             copy.close();
+          }
+          // Opt-in cross-language gate against this exact, detached export.
+          final checker = Platform.environment['RUSERBOX_V44_CHECKER'];
+          if (checker != null) {
+            final before = File(dst).readAsBytesSync();
+            Future<(int, String)> check(String password) async {
+              final process = await Process.start(checker, [dst]);
+              final stdout = process.stdout.transform(utf8.decoder).join();
+              final stderr = process.stderr.transform(utf8.decoder).join();
+              process.stdin.add(utf8.encode(password));
+              await process.stdin.close();
+              return (await process.exitCode, '${await stdout}${await stderr}');
+            }
+
+            final (rejected, failure) = await check('wrong fixture password');
+            expect(rejected, isNot(0));
+            expect(failure, contains('wrong password or unreadable snapshot'));
+            final (code, report) = await check('fixture export password');
+            expect(code, 0, reason: report);
+            expect(
+              report.trim(),
+              'Verified $expectedSettings v44 settings and '
+              'timestamps in a reopened redb staging database (1 excluded as retired).',
+            );
+            expect(File(dst).readAsBytesSync(), orderedEquals(before));
           }
         },
       );

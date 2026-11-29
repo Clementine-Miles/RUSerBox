@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "ruserbox-check-v44"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+[dependencies]
+ruserbox-storage = {path = "../../crates/storage"}
+rusqlite = {version = "=0.43.0", default-features = false, features = ["limits"]}
+ring = "0.17"
+tempfile = "3"
+zeroize = "1"

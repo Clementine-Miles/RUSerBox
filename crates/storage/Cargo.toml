@@ -1,0 +1,16 @@
+[package]
+name = "ruserbox-storage"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+redb = "=5.0.0"
+ring = "0.17"
+rkyv = { version = "=0.8.18", default-features = false, features = ["std", "bytecheck", "little_endian", "aligned", "pointer_width_32"] }
+serde = "1"
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+zeroize = "1"

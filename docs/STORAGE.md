@@ -73,3 +73,25 @@ Hive-era installs (`HiveImport`, kept).
 In Backup, open Manual and choose **Export encrypted database for migration**. Enter an export password, then choose an Android share destination that saves the file. Preserve the password separately. The versioned filename identifies the source storage schema. This path copies the complete SQLite database, including device-local SQL rows and sync metadata. The existing age backups and WebDAV exchanges retain their own formats.
 
 The exporter attaches a fresh SQLite3MultipleCiphers database with the ChaCha20 cipher and copies schema objects, rows and SQLite header version fields in one transaction. A separate connection holds a consistent source snapshot, including committed WAL pages. It stages beside the destination and renames only after the copy closes. It rejects the live file, journal paths and an empty encryption password. Platform Keystore entries, SharedPreferences and files outside SQLite have separate migration requirements. The encrypted SQLite file currently serves as migration input. Native redb restore and an accepted cross-signature upgrade remain pending.
+
+## Native client settings format, version 1
+
+`crates/storage` has two redb tables. `schema_metadata` holds the schema marker, a random 16-byte database ID, the active key ID and a wrapped 32-byte master key. `settings` maps the original UTF-8 setting name to an authenticated record. The archive contains the exact v44 JSON string and the signed 64-bit modification timestamp in milliseconds. The JSON is validated without reserializing it. This preserves the distinction between a missing row, JSON null and an empty list.
+
+| Byte offsets | Contents |
+| --- | --- |
+| 0–3 | ASCII `RBXC` |
+| 4, 5 | Envelope version 1, flags 0 |
+| 6–7, 8–11 | Archive version 1 (u16), key ID (u32) |
+| 12–43 | Random 256-bit writer salt |
+| 44–55 | AES-GCM nonce, four zero bytes followed by a u64 sequence |
+| 56–59 | Ciphertext byte length (u32), at most 16 MiB |
+| 60 onward | Ciphertext followed by the 16-byte GCM tag |
+
+Header integers are big-endian. HKDF-SHA256 extracts the master key with the writer salt and expands a 32-byte AES-256-GCM key. The expansion info concatenates the ASCII purpose `RUSerBox/client/settings/v1`, database ID and big-endian key ID. AAD concatenates that purpose, the database ID, the big-endian u32 byte length of the setting name, its UTF-8 bytes, and the entire 60-byte header. Changing the record name invalidates authentication.
+
+Each writable open generates a fresh salt from the system random source. Concurrent writes within that open reserve independent counter values and refuse overflow. Restarting from a copied or restored file creates another derived key with a fresh counter. Separation across opens depends on the random salt. The reader checks versions and bounds, verifies the tag, then copies the authenticated plaintext into a 16-byte-aligned buffer for rkyv bytecheck and deserialization. The archive uses little-endian fields and 32-bit relative offsets. The Rust repository returns an owned setting after the read transaction has ended.
+
+Table names, setting names, record lengths and database activity remain visible. A valid older record can be replayed at its original key, the database can be rolled back, and whole records can be deleted. The Android hardware wrapping provider, multi-key rotation, crash/restore tests on devices and the remaining entity repositories have separate acceptance gates. The client currently has one active key. Provisioning stages and reopens a new file before publishing it with a same-filesystem, no-replace hard link. An ordinary open propagates key-provider errors.
+
+The isolated host checker accepts the encrypted Flutter export and round-trips settings through a disposable redb file. The original file remains the source of all host, credential and sync records. A successful check produces no installed database. See [the build and fixture instructions](../tools/migration/README.md).
