@@ -1,0 +1,13 @@
+[package]
+name = "ruserbox-ssh"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+russh = { version = "=0.65.4", default-features = false, features = ["ring", "rsa"] }
+thiserror = "2"
+tokio = { version = "1", features = ["net", "sync", "time", "rt", "io-util", "macros"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+zeroize = "1"

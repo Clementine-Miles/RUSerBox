@@ -5,7 +5,7 @@
 # - crates/sbm_ffi:    flutter_rust_bridge binding layer
 [workspace]
 resolver = "2"
-members = ["app", "crates/storage", "crates/sbm_parser", "crates/sbm_redfish", "crates/sbm_virt", "crates/sbm_ffi"]
+members = ["app", "crates/ssh", "crates/storage", "crates/sbm_parser", "crates/sbm_redfish", "crates/sbm_virt", "crates/sbm_ffi"]
 exclude = [".pub-cache", "tools/migration"]
 
 [profile.release]

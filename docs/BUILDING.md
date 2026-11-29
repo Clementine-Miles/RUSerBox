@@ -77,6 +77,6 @@ cargo ndk -t arm64-v8a --platform 33 build --locked --manifest-path app/Cargo.to
 python3 scripts/verify-native-apk.py target/debug/apk/ruserbox.apk
 ```
 
-The debug APK uses the local Android debug key. Its manifest specifies the existing application ID and versionCode 192803, above the previous native frame build (192703) and shipping Flutter client (192503). Release upgrade testing requires the existing release signing lineage and a recoverable copy of the old data. A device with an unrelated signing identity needs the export/import path before switching installations.
+The debug APK uses the local Android debug key. Its manifest specifies the existing application ID and versionCode 192903, above the system-brightness build (192803) and shipping Flutter client (192503). It declares Android's Internet permission for the SSH service. Release upgrade testing requires the existing release signing lineage and a recoverable copy of the old data. A device with an unrelated signing identity needs the export/import path before switching installations.
 
 On a dedicated compatible test device, install the debug APK with `adb -s SERIAL install -r target/debug/apk/ruserbox.apk` and launch with `adb -s SERIAL shell am start -n tech.lolli.toolbox/.NativeClientActivity`. Check `adb -s SERIAL logcat -s RUSerBox` through rotation, background and resume. See [the migration gates](TESTING.md) for the scope of these checks.

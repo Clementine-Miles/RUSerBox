@@ -1,0 +1,289 @@
+//! Native SSH transport. All sessions run on the caller's Tokio runtime.
+mod attempt;
+mod auth;
+mod trust;
+
+use std::net::{IpAddr, Ipv6Addr};
+use std::sync::Arc;
+use std::time::Duration;
+
+pub use russh::ChannelMsg;
+use russh::{Channel, client};
+use tokio::net::TcpStream;
+
+use attempt::{Attempt, Lease};
+pub use attempt::{AttemptId, Phase, SessionSlot, State};
+pub use auth::{Credential, KeyboardChallenge, KeyboardQuestion};
+use trust::Verifier;
+pub use trust::{HostAuthority, HostKeyPrompt, HostKeyPrompts, KnownHosts, PinScope};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error("invalid SSH profile")]
+    InvalidProfile,
+    #[error("SSH network connection failed")]
+    Network,
+    #[error("SSH protocol failure")]
+    Protocol,
+    #[error("SSH host key differs from its pin")]
+    HostKeyMismatch,
+    #[error("SSH host key was not approved")]
+    HostKeyRejected,
+    #[error("SSH host certificate verification failed")]
+    HostCertificate,
+    #[error("could not read or persist SSH host trust")]
+    TrustStorage,
+    #[error("SSH authentication failed")]
+    Authentication,
+    #[error("could not decode or unlock private key")]
+    InvalidKey,
+    #[error("SSH session channel was refused")]
+    ChannelRejected,
+    #[error("SSH connection attempt was cancelled")]
+    Cancelled,
+    #[error("SSH connection attempt timed out")]
+    Timeout,
+}
+
+impl From<russh::Error> for Error {
+    fn from(error: russh::Error) -> Self {
+        use russh::Error as Source;
+        match error {
+            Source::IO(_)
+            | Source::Disconnect
+            | Source::HUP
+            | Source::RecvError
+            | Source::SendError => Self::Network,
+            Source::ConnectionTimeout
+            | Source::KeepaliveTimeout
+            | Source::InactivityTimeout
+            | Source::Elapsed(_) => Self::Timeout,
+            Source::ChannelOpenFailure(_) => Self::ChannelRejected,
+            Source::NoAuthMethod | Source::NotAuthenticated | Source::UnsupportedAuthMethod => {
+                Self::Authentication
+            }
+            Source::UnknownKey => Self::HostKeyRejected,
+            _ => Self::Protocol,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct HostIdentity {
+    profile_id: String,
+    address: String,
+    port: u16,
+}
+
+impl HostIdentity {
+    pub fn new(id: &str, address: &str, port: u16) -> Result<Self, Error> {
+        if id.is_empty()
+            || id.len() > 4096
+            || port == 0
+            || address.is_empty()
+            || address.len() > 255
+            || address.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(Error::InvalidProfile);
+        }
+        let address = if address.starts_with('[') || address.ends_with(']') {
+            address
+                .strip_prefix('[')
+                .and_then(|a| a.strip_suffix(']'))
+                .filter(|a| a.contains(':'))
+                .ok_or(Error::InvalidProfile)?
+        } else {
+            address
+        };
+        let address = if let Some((ip, zone)) = address.split_once('%') {
+            if zone.is_empty() {
+                return Err(Error::InvalidProfile);
+            }
+            format!(
+                "{}%{zone}",
+                ip.parse::<Ipv6Addr>().map_err(|_| Error::InvalidProfile)?
+            )
+        } else if let Ok(ip) = address.parse::<IpAddr>() {
+            ip.to_string()
+        } else if address.is_empty() || address.contains([':', '[', ']']) {
+            return Err(Error::InvalidProfile);
+        } else {
+            address.to_ascii_lowercase()
+        };
+        Ok(Self {
+            profile_id: id.to_owned(),
+            address,
+            port,
+        })
+    }
+
+    pub fn profile_id(&self) -> &str {
+        &self.profile_id
+    }
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+}
+
+#[derive(Clone)]
+pub struct ConnectionPolicy {
+    pub timeout: Duration,
+    pub keepalive: Option<Duration>,
+    pub authorities: Vec<HostAuthority>,
+}
+
+impl Default for ConnectionPolicy {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(30),
+            keepalive: None,
+            authorities: Vec::new(),
+        }
+    }
+}
+
+pub struct ConnectionFactory {
+    pins: Arc<dyn KnownHosts>,
+    prompts: trust::PromptSender,
+}
+
+/// A confirmed SSH session channel. The application service consumes its
+/// ordered messages and owns terminal input, output and backpressure.
+pub struct Session {
+    lease: Lease,
+    channel: Channel<client::Msg>,
+    observer: tokio::task::JoinHandle<()>,
+}
+
+impl Session {
+    pub fn attempt_id(&self) -> AttemptId {
+        self.lease.0.id
+    }
+    pub fn channel(&mut self) -> &mut Channel<client::Msg> {
+        &mut self.channel
+    }
+    /// Close the transport and wait until the SSH driver releases its resources.
+    pub async fn disconnect(self) -> Result<(), Error> {
+        self.lease.0.finish(Phase::Disconnected);
+        self.observer.await.map_err(|_| Error::Protocol)
+    }
+}
+
+impl ConnectionFactory {
+    pub fn new(pins: Arc<dyn KnownHosts>) -> (Self, HostKeyPrompts) {
+        let (prompts, receiver) = trust::PromptSender::new();
+        (Self { pins, prompts }, receiver)
+    }
+
+    /// Opens a fresh connection and user session. No command or credential
+    /// is sent again when an attempt is superseded or fails.
+    pub async fn open(
+        &self,
+        slot: &SessionSlot,
+        host: &HostIdentity,
+        user: &str,
+        credential: Credential,
+        policy: &ConnectionPolicy,
+    ) -> Result<Session, Error> {
+        let lease = slot.begin();
+        let attempt = &lease.0;
+        let result = tokio::select! {
+            biased;
+            _ = attempt.cancel.cancelled() => Err(Error::Cancelled),
+            result = tokio::time::timeout(policy.timeout, self.establish(attempt, host, user, credential, policy)) => result.unwrap_or(Err(Error::Timeout)),
+        };
+        let (handle, channel) = match result {
+            Ok(connection) => connection,
+            Err(error) => {
+                return Err(if attempt.finish(Phase::Failed(error)) {
+                    error
+                } else {
+                    Error::Cancelled
+                });
+            }
+        };
+        attempt.phase(Phase::Connected)?;
+        let completed = attempt.clone();
+        let observer = tokio::spawn(async move {
+            let phase = match handle.await {
+                Ok(()) => Phase::Disconnected,
+                Err(error) => Phase::Failed(error),
+            };
+            completed.finish(phase);
+        });
+        Ok(Session {
+            lease,
+            channel,
+            observer,
+        })
+    }
+
+    async fn establish(
+        &self,
+        attempt: &Attempt,
+        host: &HostIdentity,
+        user: &str,
+        credential: Credential,
+        policy: &ConnectionPolicy,
+    ) -> Result<(client::Handle<Verifier>, Channel<client::Msg>), Error> {
+        if user.is_empty() || policy.keepalive.is_some_and(|d| d.is_zero()) {
+            return Err(Error::InvalidProfile);
+        }
+        let socket = TcpStream::connect((host.address(), host.port()))
+            .await
+            .map_err(|_| Error::Network)?;
+        socket.set_nodelay(true).map_err(|_| Error::Network)?;
+        let socket = socket.into_std().map_err(|_| Error::Network)?;
+        attempt.watch_socket(&socket)?;
+        let socket = TcpStream::from_std(socket).map_err(|_| Error::Network)?;
+        let authorities: Vec<_> = policy
+            .authorities
+            .iter()
+            .filter(|ca| ca.matches(host))
+            .cloned()
+            .collect();
+        let mut config = client::Config {
+            keepalive_interval: policy.keepalive,
+            ..Default::default()
+        };
+        // russh 0.65 also advertises the legacy ssh-rsa signature by
+        // default. The shipping client's default policy requires RSA/SHA-2.
+        config
+            .preferred
+            .key
+            .to_mut()
+            .retain(|alg| !matches!(alg, russh::keys::Algorithm::Rsa { hash: None }));
+        if !authorities.is_empty() {
+            config.preferred.host_key_certificates = config.preferred.key.clone();
+        } else {
+            let (pins, scope) = (self.pins.clone(), host.clone());
+            let pinned = tokio::task::spawn_blocking(move || pins.algorithms(&scope))
+                .await
+                .map_err(|_| Error::TrustStorage)??;
+            config.preferred.key.to_mut().sort_by_key(|algorithm| {
+                let key_type = if matches!(algorithm, russh::keys::Algorithm::Rsa { .. }) {
+                    "ssh-rsa"
+                } else {
+                    algorithm.as_str()
+                };
+                !pinned.iter().any(|p| p == key_type)
+            });
+        }
+        let verifier = Verifier {
+            attempt: attempt.clone(),
+            host: host.clone(),
+            authorities,
+            pins: self.pins.clone(),
+            prompts: self.prompts.clone(),
+        };
+        let mut handle = client::connect_stream(Arc::new(config), socket, verifier).await?;
+        attempt.phase(Phase::Authenticating)?;
+        auth::authenticate(&mut handle, attempt, user, credential).await?;
+        attempt.phase(Phase::OpeningChannel)?;
+        let channel = handle.channel_open_session().await?;
+        Ok((handle, channel))
+    }
+}

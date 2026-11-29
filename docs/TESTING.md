@@ -107,3 +107,15 @@ A second connection committed a parent and child revision while the exporter was
 The same 72 Flutter tests passed with `RUSERBOX_V44_CHECKER` pointing to the isolated Linux checker statically linked against SQLite3MultipleCiphers 2.6.1. For releases 1466, 1480 and 1491 the tests supplied a wrong password, then the correct one. They checked the exact retained setting count against the source SQL, inserted one retired key into the disposable migrated copy to exercise exclusion, and compared the encrypted input bytes before and after. The checker compared exact JSON and timestamps after closing and reopening redb. Build instructions and the pinned amalgamation checksum are in [tools/migration](../tools/migration/README.md).
 
 `cargo test --locked -p ruserbox-storage` passed five host tests. They exercise failed provisioning, wrong wrapping keys, altered or truncated envelopes, records moved between keys and databases, an authenticated malformed archive, concurrent writes, and reopening a copied database. `cargo test --locked --workspace --no-fail-fast` passed 1,351 tests with 14 ignored at this revision. The storage library also compiled for `aarch64-linux-android` at API 33. The device Keystore, crash recovery during activation and full client migration remain open.
+
+### Direct native SSH and durable trust
+
+```sh
+cargo test --locked -p ruserbox-ssh -p ruserbox-storage -p ruserbox
+cargo test --locked -p ruserbox openssh -- --ignored --nocapture
+cargo ndk -t arm64-v8a --platform 33 clippy --locked -p ruserbox -- -D warnings
+```
+
+The direct-connection checkpoint passed eight loopback SSH tests, seven storage tests and four default app tests. The fixtures check ordered bytes and exit status, persistence before auth, conflicting keys, failed writes, password and keyboard-interactive auth, channel refusal, stale attempts and disposal of a displayed trust prompt. A peer that stalls after receiving the SSH key-exchange packet observes EOF on timeout and on cancellation. The storage race leaves one winning pin across a close and reopen.
+
+Three additional Linux tests ran against OpenSSH 10.0p2 using one-shot servers bound to accepted loopback connections, disposable keys and an isolated authorized-keys file. The native application service authenticated with encrypted Ed25519, RSA and ECDSA OpenSSH keys, verified the host CA and read the expected output and exit status. It rejected a wrong principal, expired certificate, wrong issuer and bare-key downgrade. The first-use test compared the displayed fingerprint with `ssh-keygen`, closed the client store, reopened it with the test device-key provider, connected with the prompt receiver disposed, and rejected a replacement server key. Tests for Android Keystore and the real-device connection UI remain open. Use `RUSERBOX_SSHD` to specify an alternative absolute path to OpenSSH's server executable.

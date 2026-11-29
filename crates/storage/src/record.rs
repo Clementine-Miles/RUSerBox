@@ -1,4 +1,4 @@
-//! Version 1 client setting envelope. The v44 setting JSON remains an exchange value.
+//! Version 1 client record envelopes. Each table has a distinct AEAD purpose.
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ring::{
@@ -17,7 +17,20 @@ const ARCHIVE: u16 = 1;
 const TAG: usize = 16;
 const MAX_ARCHIVE: usize = 16 * 1024 * 1024;
 pub(super) const MAX_RECORD: usize = HEADER + MAX_ARCHIVE + TAG;
-const PURPOSE: &[u8] = b"RUSerBox/client/settings/v1";
+#[derive(Clone, Copy)]
+struct RecordType {
+    purpose: &'static [u8],
+    max_archive: usize,
+}
+const SETTING: RecordType = RecordType {
+    purpose: b"RUSerBox/client/settings/v1",
+    max_archive: MAX_ARCHIVE,
+};
+const HOST_KEY: RecordType = RecordType {
+    purpose: b"RUSerBox/client/known_hosts/v1",
+    max_archive: 64 * 1024,
+};
+pub(super) const MAX_PIN_RECORD: usize = HEADER + HOST_KEY.max_archive + TAG;
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 struct SettingArchive {
@@ -38,7 +51,6 @@ pub(super) struct Cipher {
     pub(super) key_id: u32,
     master: Zeroizing<[u8; 32]>,
     writer_salt: [u8; 32],
-    writer_key: aead::LessSafeKey,
     sequence: AtomicU64,
 }
 
@@ -49,13 +61,11 @@ impl Cipher {
         master: Zeroizing<[u8; 32]>,
     ) -> Result<Self, Error> {
         let writer_salt = random()?;
-        let writer_key = derive(&database_id, key_id, &master, &writer_salt)?;
         Ok(Self {
             database_id,
             key_id,
             master,
             writer_salt,
-            writer_key,
             sequence: AtomicU64::new(0),
         })
     }
@@ -72,9 +82,25 @@ impl Cipher {
         };
         let bytes = rkyv::to_bytes::<ArchiveError>(&archived);
         archived.json.zeroize();
-        let mut bytes = bytes.map_err(|_| Error::Archive)?;
+        self.seal_archive(SETTING, name.as_bytes(), bytes.map_err(|_| Error::Archive)?)
+    }
+
+    pub(super) fn seal_pin(&self, identity: &[u8], wire: &[u8]) -> Result<Vec<u8>, Error> {
+        if wire.is_empty() || wire.len() > HOST_KEY.max_archive - 32 {
+            return Err(Error::Bounds);
+        }
+        let bytes = rkyv::to_bytes::<ArchiveError>(&wire.to_vec()).map_err(|_| Error::Archive)?;
+        self.seal_archive(HOST_KEY, identity, bytes)
+    }
+
+    fn seal_archive(
+        &self,
+        kind: RecordType,
+        identity: &[u8],
+        mut bytes: AlignedVec,
+    ) -> Result<Vec<u8>, Error> {
         let len = bytes.len();
-        if len > MAX_ARCHIVE {
+        if len > kind.max_archive {
             bytes.as_mut_slice().zeroize();
             return Err(Error::Bounds);
         }
@@ -94,9 +120,15 @@ impl Cipher {
         record.extend_from_slice(&self.writer_salt);
         record.extend_from_slice(&nonce);
         record.extend_from_slice(&(len as u32).to_be_bytes());
-        let aad = associated(&self.database_id, name, &record);
-        let tag = self
-            .writer_key
+        let aad = associated(kind, &self.database_id, identity, &record);
+        let key = derive(
+            kind,
+            &self.database_id,
+            self.key_id,
+            &self.master,
+            &self.writer_salt,
+        )?;
+        let tag = key
             .seal_in_place_separate_tag(
                 aead::Nonce::assume_unique_for_key(nonce),
                 aead::Aad::from(aad),
@@ -110,6 +142,35 @@ impl Cipher {
 
     pub(super) fn open(&self, name: &str, record: &[u8]) -> Result<Setting, Error> {
         validate_name(name)?;
+        self.read_archive(SETTING, name.as_bytes(), record, |aligned| {
+            let archived = rkyv::from_bytes::<SettingArchive, ArchiveError>(aligned)
+                .map_err(|_| Error::Archive)?;
+            validate_json(&archived.json)?;
+            Ok(Setting {
+                json: archived.json,
+                updated_at: archived.updated_at,
+            })
+        })
+    }
+
+    pub(super) fn open_pin(&self, identity: &[u8], record: &[u8]) -> Result<Vec<u8>, Error> {
+        self.read_archive(HOST_KEY, identity, record, |aligned| {
+            let wire =
+                rkyv::from_bytes::<Vec<u8>, ArchiveError>(aligned).map_err(|_| Error::Archive)?;
+            if wire.is_empty() {
+                return Err(Error::Archive);
+            }
+            Ok(wire)
+        })
+    }
+
+    fn read_archive<T>(
+        &self,
+        kind: RecordType,
+        identity: &[u8],
+        record: &[u8],
+        decode: impl FnOnce(&[u8]) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let header = record.get(..HEADER).ok_or(Error::Bounds)?;
         if &header[..4] != MAGIC {
             return Err(Error::Envelope);
@@ -122,31 +183,27 @@ impl Cipher {
             return Err(Error::KeyId(key_id));
         }
         let len = u32::from_be_bytes(header[56..60].try_into().unwrap()) as usize;
-        if len > MAX_ARCHIVE || record.len() != HEADER + len + TAG {
+        if len > kind.max_archive || record.len() != HEADER + len + TAG {
             return Err(Error::Bounds);
         }
         let key = derive(
+            kind,
             &self.database_id,
             key_id,
             &self.master,
             header[12..44].try_into().unwrap(),
         )?;
         let nonce = aead::Nonce::assume_unique_for_key(header[44..56].try_into().unwrap());
-        let aad = associated(&self.database_id, name, header);
+        let aad = associated(kind, &self.database_id, identity, header);
         let mut ciphertext = Zeroizing::new(record[HEADER..].to_vec());
         let verified = key
             .open_in_place(nonce, aead::Aad::from(aad), &mut ciphertext)
             .map_err(|_| Error::Authentication)?;
         let mut aligned = AlignedVec::<16>::with_capacity(verified.len());
         aligned.extend_from_slice(verified);
-        let result = rkyv::from_bytes::<SettingArchive, ArchiveError>(&aligned);
+        let result = decode(&aligned);
         aligned.as_mut_slice().zeroize();
-        let archived = result.map_err(|_| Error::Archive)?;
-        validate_json(&archived.json)?;
-        Ok(Setting {
-            json: archived.json,
-            updated_at: archived.updated_at,
-        })
+        result
     }
 }
 
@@ -165,17 +222,18 @@ fn validate_json(json: &str) -> Result<(), Error> {
         .map_err(|_| Error::Json)
 }
 
-fn associated(id: &[u8; 16], name: &str, header: &[u8]) -> Vec<u8> {
-    let mut aad = Vec::with_capacity(PURPOSE.len() + 16 + 4 + name.len() + HEADER);
-    aad.extend_from_slice(PURPOSE);
+fn associated(kind: RecordType, id: &[u8; 16], identity: &[u8], header: &[u8]) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(kind.purpose.len() + 16 + 4 + identity.len() + HEADER);
+    aad.extend_from_slice(kind.purpose);
     aad.extend_from_slice(id);
-    aad.extend_from_slice(&(name.len() as u32).to_be_bytes());
-    aad.extend_from_slice(name.as_bytes());
+    aad.extend_from_slice(&(identity.len() as u32).to_be_bytes());
+    aad.extend_from_slice(identity);
     aad.extend_from_slice(header);
     aad
 }
 
 fn derive(
+    kind: RecordType,
     database_id: &[u8; 16],
     key_id: u32,
     master: &[u8; 32],
@@ -183,7 +241,7 @@ fn derive(
 ) -> Result<aead::LessSafeKey, Error> {
     let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, salt).extract(master);
     let key_id = key_id.to_be_bytes();
-    let info = [PURPOSE, database_id, &key_id];
+    let info = [kind.purpose, database_id, &key_id];
     let material = prk
         .expand(&info, &aead::AES_256_GCM)
         .map_err(|_| Error::Random)?;
@@ -197,6 +255,24 @@ fn derive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_keys_require_their_original_table_and_record_identity() {
+        let cipher = Cipher::new([4; 16], 1, Zeroizing::new([5; 32])).unwrap();
+        let sealed = cipher.seal_pin(b"first", b"fixture public key").unwrap();
+        assert!(matches!(
+            cipher.open("first", &sealed),
+            Err(Error::Authentication)
+        ));
+        assert!(matches!(
+            cipher.open_pin(b"other", &sealed),
+            Err(Error::Authentication)
+        ));
+        assert_eq!(
+            cipher.open_pin(b"first", &sealed).unwrap(),
+            b"fixture public key"
+        );
+    }
 
     #[test]
     fn authenticated_but_invalid_archive_reaches_bytecheck() {
@@ -213,16 +289,22 @@ mod tests {
         record.truncate(HEADER);
         record[44..56].copy_from_slice(&[1; 12]); // unused by the test writer
         record[56..60].copy_from_slice(&1u32.to_be_bytes());
-        let aad = associated(&cipher.database_id, "pref", &record);
+        let aad = associated(SETTING, &cipher.database_id, b"pref", &record);
         let mut invalid = vec![0xff];
-        cipher
-            .writer_key
-            .seal_in_place_append_tag(
-                aead::Nonce::assume_unique_for_key([1; 12]),
-                aead::Aad::from(aad),
-                &mut invalid,
-            )
-            .unwrap();
+        derive(
+            SETTING,
+            &cipher.database_id,
+            cipher.key_id,
+            &cipher.master,
+            &cipher.writer_salt,
+        )
+        .unwrap()
+        .seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key([1; 12]),
+            aead::Aad::from(aad),
+            &mut invalid,
+        )
+        .unwrap();
         record.extend_from_slice(&invalid);
         assert!(matches!(cipher.open("pref", &record), Err(Error::Archive)));
     }

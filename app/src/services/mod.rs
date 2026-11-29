@@ -1,0 +1,43 @@
+use std::sync::Arc;
+
+use ruserbox_ssh::{ConnectionFactory, Error, HostIdentity, HostKeyPrompts, KnownHosts, PinScope};
+use ruserbox_storage::{ClientStore, KnownHostEndpoint};
+
+struct StoredHostKeys(Arc<ClientStore>);
+
+fn endpoint(host: &HostIdentity) -> KnownHostEndpoint<'_> {
+    KnownHostEndpoint {
+        profile_id: host.profile_id(),
+        address: host.address(),
+        port: host.port(),
+    }
+}
+
+impl KnownHosts for StoredHostKeys {
+    fn algorithms(&self, host: &HostIdentity) -> Result<Vec<String>, Error> {
+        self.0
+            .host_key_algorithms(endpoint(host))
+            .map_err(|_| Error::TrustStorage)
+    }
+    fn lookup(&self, scope: &PinScope) -> Result<Option<Vec<u8>>, Error> {
+        self.0
+            .host_key(endpoint(&scope.host), &scope.algorithm)
+            .map_err(|_| Error::TrustStorage)
+    }
+    fn remember(&self, scope: &PinScope, wire_key: &[u8]) -> Result<(), Error> {
+        self.0
+            .remember_host_key(endpoint(&scope.host), &scope.algorithm, wire_key)
+            .map_err(|err| match err {
+                ruserbox_storage::Error::HostKeyMismatch => Error::HostKeyMismatch,
+                _ => Error::TrustStorage,
+            })
+    }
+}
+
+/// Construct the client factory only after the application unlocks its store.
+pub fn connection_factory(store: Arc<ClientStore>) -> (ConnectionFactory, HostKeyPrompts) {
+    ConnectionFactory::new(Arc::new(StoredHostKeys(store)))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod openssh_tests;

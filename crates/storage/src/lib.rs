@@ -1,5 +1,7 @@
 //! Native client settings. redb transactions and archived values stay inside this crate.
+mod known_hosts;
 mod record;
+pub use known_hosts::KnownHostEndpoint;
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -66,6 +68,8 @@ pub enum Error {
     Archive,
     #[error("invalid setting JSON")]
     Json,
+    #[error("a different SSH host key is already pinned")]
+    HostKeyMismatch,
     #[error("key generation failed")]
     Random,
     #[error("writer nonce space exhausted")]
@@ -361,6 +365,70 @@ mod tests {
             let bytes = table.get("setting-0").unwrap().unwrap();
             assert!(nonces.insert(bytes.value()[12..56].to_vec()));
         }
+    }
+
+    #[test]
+    fn concurrent_first_use_confirmations_cannot_replace_a_pinned_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.redb");
+        let key = HostProvider([8; 32]);
+        let db = ClientStore::create(&path, &key).unwrap();
+        let endpoint = KnownHostEndpoint {
+            profile_id: "id",
+            address: "host.test",
+            port: 22,
+        };
+        assert!(db.host_key_algorithms(endpoint).unwrap().is_empty());
+        let barrier = std::sync::Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            let writers = [b"wire-a", b"wire-b"].map(|wire| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    db.remember_host_key(endpoint, "ssh-ed25519", wire)
+                })
+            });
+            writers.map(|j| j.join().unwrap())
+        });
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| matches!(r, Err(Error::HostKeyMismatch)))
+                .count(),
+            1
+        );
+        drop(db);
+        let db = ClientStore::open(&path, &key).unwrap();
+        let wire = db.host_key(endpoint, "ssh-ed25519").unwrap().unwrap();
+        assert_eq!(
+            wire,
+            if results[0].is_ok() {
+                b"wire-a"
+            } else {
+                b"wire-b"
+            }
+        );
+        db.remember_host_key(endpoint, "ssh-ed25519", &wire)
+            .unwrap();
+        assert_eq!(db.host_key_algorithms(endpoint).unwrap(), ["ssh-ed25519"]);
+        for other in [
+            KnownHostEndpoint {
+                profile_id: "another",
+                ..endpoint
+            },
+            KnownHostEndpoint {
+                address: "alias.test",
+                ..endpoint
+            },
+            KnownHostEndpoint {
+                port: 2222,
+                ..endpoint
+            },
+        ] {
+            assert!(db.host_key(other, "ssh-ed25519").unwrap().is_none());
+            assert!(db.host_key_algorithms(other).unwrap().is_empty());
+        }
+        assert!(db.host_key(endpoint, "ssh-rsa").unwrap().is_none());
     }
 
     #[test]
