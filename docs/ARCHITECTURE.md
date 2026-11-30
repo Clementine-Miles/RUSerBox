@@ -69,14 +69,15 @@ The released client uses a single encrypted SQLite3MultipleCiphers file, Drift
 DDL, synchronous SQL, stable IDs, named enums and age-encrypted backups.
 [Storage and migrations](STORAGE.md)
 
-## Rust migration status
+## Native development status
 
-| Area | Flutter release | V9 development |
+| Area | Flutter release | V10 checkpoint |
 | --- | --- | --- |
-| SSH and SFTP | dartssh2 with native record and signature crypto | russh with host trust, jump routes, SOCKS5 and agent authentication. SFTP and remaining compatibility gates are open. [Networking](NETWORKING.md) |
-| Terminal | xterm.dart | A foot-derived Rust core and GPU glyph pipeline are planned. [Graphics](GRAPHICS.md) |
+| SSH and SFTP | dartssh2 with native record and signature crypto | Verified routed login, remote PTY, and read-only SFTP listing and download. SFTP uploads, SAF, connection reuse, forwarding and workspace controls are open. [Networking](NETWORKING.md) |
+| Terminal | xterm.dart | The Rust core handles bounded VT state, input and scrollback. An application service connects it to a verified PTY. Android viewport rendering, reflow, selection, search and Zellij are open. [Graphics](GRAPHICS.md) |
 | Local shell and PTY | C and PRoot in `fl_tty` | Retire after migration acceptance. Preserve remote PTY and SAF. |
-| Monitor | HTTP/WebSocket via dio | The planned client port will reuse `sbm_parser::protocol` and preserve the wire contract. Independent server work has a separate scope. [Monitor API](monitor-api.md) |
-| Storage | SQLite3MultipleCiphers with Hive import | redb settings and host trust, plus an isolated v44 checker. Full import and Android Keystore remain open. [Storage](STORAGE.md) |
+| Graphics and fonts | Flutter plus xterm font rendering | Lifecycle-aware Vulkan surface and window replacement, NDK font adapter, HarfRust/Fontations font core and a Linux GPU SDF test. The production atlas, egui and direct terminal rendering are open. [Graphics](GRAPHICS.md) |
+| Monitor | HTTP/WebSocket via dio | Recovered Linux local collection and redb/rkyv stretch history. The server executable, auth, wire compatibility and full legacy data migration are open. [Monitor API](monitor-api.md) |
+| Storage | SQLite3MultipleCiphers with Hive import | redb settings, host trust and encrypted private keys, plus an isolated v44 checker and cross-built Keystore adapter. Native import activation, device key handling and sync are open. [Storage](STORAGE.md) |
 
 [Native acceptance and regression inventory](TESTING.md)

@@ -76,8 +76,10 @@ for the manifest and Java compilation. Set `JAVA_HOME`, `ANDROID_HOME` and
 rustup target add --toolchain 1.98.1 aarch64-linux-android
 cargo install --locked --version '=1.5.0' cargo-apk2
 cargo install --locked --version '=4.1.2' cargo-ndk
+cargo fetch --locked
 cargo ndk -t arm64-v8a --platform 33 build --locked --manifest-path app/Cargo.toml
-(cd app && cargo apk2 build --lib)
+(cd app && CARGO_NET_OFFLINE=true cargo apk2 build --lib)
+git diff --exit-code -- Cargo.lock
 python3 scripts/verify-native-apk.py target/debug/apk/ruserbox.apk
 ```
 

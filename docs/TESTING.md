@@ -15,23 +15,23 @@ The audited Flutter baseline is `bb15c850b1400ae0c4948e06920fb83750dea02c`, veri
 
 ## Retained behavior inventory
 
-| Behavior to preserve | Evidence or device check |
-| --- | --- |
-| SSH trust, Host CA, password and key auth, encrypted keys, SSH agent, identity isolation | `test/unit/ssh/{host_key_verify,host_cert_authority,ssh_combined_auth,ssh_agent,ssh_key_unlock}_test.dart`. Exercise host-key changes and rejected prompts on each hop. |
-| Jump/failover, SOCKS5, ProxyCommand, local and remote forwarding | `test/unit/ssh/{jump_chain,jump_failover,socks5,proxy_command,port_forward_provider,ssh_local_tunnel}_test.dart`. Existing ProxyCommand profiles need a visible migration boundary when local execution retires. |
-| Dual transport, capability checks, SSH shell, Monitor PTY and TCP relay | `docs/ARCHITECTURE.md`, `docs/monitor-api.md`, `test/unit/ssh/{server_exec,server_tcp}_test.dart`, `test/unit/terminal/monitor_terminal_ws_test.dart`. Exercise SSH-only, agent-only and fallback paths separately. |
-| Linux glibc, musl/BusyBox and BSD monitoring | `crates/sbm_parser/tests/{alpine_e2e,field_output,disk_sources,proc_compat}.rs` and their fixtures. Keep the unsupported Windows profile and its credentials. |
-| CPU, memory, swap, disks, SMART, I/O, interfaces, GPU, battery, sensors, history, retention and alerts | `docs/monitor-api.md`, `test/unit/server/{disk_smart,status_history}_test.dart`, `test/e2e/monitor_overview_test.dart`. Distinguish missing device detail from a measured zero. |
-| Remote terminal, independent tabs, resize, keyboard modifiers and Zellij | `test/unit/terminal/{session_manager,zellij,virt_key_semantics}_test.dart`, `test/unit/ssh/terminal_session_resize_test.dart`. Verify attach/detach, Unicode IME and reconnect without command replay on a device. |
-| SFTP/SCP, replacement and privileged operations | `test/unit/file/{sftp_replace,sftp_file_backend,sftp_sudo,scp_protocol,scp_close}_test.dart`. Test SAF cancellation and interrupted large transfers before replacing the backend. |
-| Docker/Podman, processes, systemd, users, firewall, storage, shares, cron and snippets | `test/unit/server/container_test.dart`, `crates/sbm_parser/tests/{proc_compat,service_compat,user_compat,firewall_change,cron_compat,snippet_compat}.rs` and the tests in `crates/sbm_parser/src/{storage,shares}.rs`. |
-| Wake-on-LAN, YABS, iperf | Preserve configured MAC, destination and optional SecureOn password. Confirm receipt on a test LAN. Use `crates/sbm_parser/tests/bench_script.rs` and `crates/sbm_parser/src/iperf.rs` for benchmark launch, cancellation and results. |
-| BMC/Redfish, libvirt/PVE management and text consoles | `crates/{sbm_redfish,sbm_virt}/tests/`, `test/unit/virt/{pve_termproxy,virt_text_consoles}_test.dart` and `test/e2e/virt_real_test.dart`. |
-| Gruvbox families, Light/Dark/System, contrast, accents and both terminal fonts | `test/unit/app/gruvbox_test.dart`, `lib/data/res/gruvbox_palettes.g.dart` and `assets/fonts/`. Compare real-device captures at small sizes and check keyboard, chart and terminal colours. |
-| Encrypted DB, biometric lock, historical import and unsupported data | `docs/STORAGE.md`, `test/widget/bio_auth_lock_test.dart`, `test/migration/hive_release_migration_test.dart`, `test/fixtures/hive_v{1466,1480,1491}/`. Verify key cancellation, invalidation and interrupted import against preserved originals. |
-| age export/import, WebDAV, revisions, tombstones, categories and pass-through | `packages/fl_lib/rust`, `test/unit/store/{backup_v2,tombstone,segment_sync}_test.dart`, `test/e2e/{backup_sync,segment_sync}_test.dart`. Preserve IDs, child records, enum names and device-local timestamps. Test against an old peer. |
+| Behavior to preserve | Evidence or device check | V10 native status |
+| --- | --- | --- |
+| SSH trust, Host CA, password and key auth, encrypted keys, SSH agent, identity isolation | `test/unit/ssh/{host_key_verify,host_cert_authority,ssh_combined_auth,ssh_agent,ssh_key_unlock}_test.dart`. Exercise host-key changes and rejected prompts on each hop. | Host verified. Android trust and credential screens are open. |
+| Jump/failover, SOCKS5, ProxyCommand, local and remote forwarding | `test/unit/ssh/{jump_chain,jump_failover,socks5,proxy_command,port_forward_provider,ssh_local_tunnel}_test.dart`. Existing ProxyCommand profiles need a visible migration boundary when local execution retires. | Jump chains and SOCKS5 are host verified. Forwarding, alternate routes and ProxyCommand migration are open. |
+| Dual transport, capability checks, SSH shell, Monitor PTY and TCP relay | `docs/ARCHITECTURE.md`, `docs/monitor-api.md`, `test/unit/ssh/{server_exec,server_tcp}_test.dart`, `test/unit/terminal/monitor_terminal_ws_test.dart`. Exercise SSH-only, agent-only and fallback paths separately. | SSH PTY is host verified. Monitor transport and capability fallback are open. |
+| Linux glibc, musl/BusyBox and BSD monitoring | `crates/sbm_parser/tests/{alpine_e2e,field_output,disk_sources,proc_compat}.rs` and their fixtures. Keep the unsupported Windows profile and its credentials. | Shared parser regressions and Debian native collection ran. The full remote interoperability matrix and native Windows profile import are open. |
+| CPU, memory, swap, disks, SMART, I/O, interfaces, GPU, battery, sensors, history, retention and alerts | `docs/monitor-api.md`, `test/unit/server/{disk_smart,status_history}_test.dart`, `test/e2e/monitor_overview_test.dart`. Distinguish missing device detail from a measured zero. | Linux basic collection and Monitor detail history are host verified. Full collection, alerts, API and Android display are open. |
+| Remote terminal, independent tabs, resize, keyboard modifiers and Zellij | `test/unit/terminal/{session_manager,zellij,virt_key_semantics}_test.dart`, `test/unit/ssh/terminal_session_resize_test.dart`. Verify attach/detach, Unicode IME and reconnect without command replay on a device. | Standalone core and one app PTY task are host verified. Android workspace, reflow, Zellij and reconnection are open. |
+| SFTP/SCP, replacement and privileged operations | `test/unit/file/{sftp_replace,sftp_file_backend,sftp_sudo,scp_protocol,scp_close}_test.dart`. Test SAF cancellation and interrupted large transfers before replacing the backend. | SFTP listing and download are host verified. Upload, replacement, SCP, SAF and privileged operations are open. |
+| Docker/Podman, processes, systemd, users, firewall, storage, shares, cron and snippets | `test/unit/server/container_test.dart`, `crates/sbm_parser/tests/{proc_compat,service_compat,user_compat,firewall_change,cron_compat,snippet_compat}.rs` and the tests in `crates/sbm_parser/src/{storage,shares}.rs`. | Shared Rust regressions ran. Native administration workflows and their target coverage are open. |
+| Wake-on-LAN, YABS, iperf | Preserve configured MAC, destination and optional SecureOn password. Confirm receipt on a test LAN. Use `crates/sbm_parser/tests/bench_script.rs` and `crates/sbm_parser/src/iperf.rs` for benchmark launch, cancellation and results. | Benchmark script regressions ran. Native workflows and a Wake-on-LAN device test are open. |
+| BMC/Redfish, libvirt/PVE management and text consoles | `crates/{sbm_redfish,sbm_virt}/tests/`, `test/unit/virt/{pve_termproxy,virt_text_consoles}_test.dart` and `test/e2e/virt_real_test.dart`. | Library regressions ran. Native workflows and real-device integration are open. |
+| Gruvbox families, Light/Dark/System, contrast, accents and both terminal fonts | `test/unit/app/gruvbox_test.dart`, `lib/data/res/gruvbox_palettes.g.dart` and `assets/fonts/`. Compare real-device captures at small sizes and check keyboard, chart and terminal colours. | Font CPU tests and a Vulkan background probe passed on the host. Palette controls, egui, atlas and physical-device quality are open. |
+| Encrypted DB, biometric lock, historical import and unsupported data | `docs/STORAGE.md`, `test/widget/bio_auth_lock_test.dart`, `test/migration/hive_release_migration_test.dart`, `test/fixtures/hive_v{1466,1480,1491}/`. Verify key cancellation, invalidation and interrupted import against preserved originals. | Host tests cover a subset of v44 entities and Android includes the wrapping adapter. Full activation, device Keystore and upgrade recovery are open. |
+| age export/import, WebDAV, revisions, tombstones, categories and pass-through | `packages/fl_lib/rust`, `test/unit/store/{backup_v2,tombstone,segment_sync}_test.dart`, `test/e2e/{backup_sync,segment_sync}_test.dart`. Preserve IDs, child records, enum names and device-local timestamps. Test against an old peer. | Legacy backup/sync Rust and fixture tests ran. Native restore and peer synchronization are open. |
 
-The rollback build includes local shell, PTY and PRoot. V9 retires those on-device features. It preserves remote PTY, BusyBox compatibility, SSH Agent and SAF. Historical migrations and their fixtures remain regression inputs.
+The rollback build includes local shell, PTY and PRoot. V10 retires those on-device features after acceptance. It preserves remote PTY, BusyBox compatibility, SSH Agent and SAF. Historical migrations and their fixtures remain regression inputs.
 
 ## Upstream references
 
@@ -60,6 +60,12 @@ tini -s -- cargo test --locked --workspace --manifest-path packages/fl_lib/rust/
 cargo test --locked -p ruserbox-ssh -p ruserbox-storage -p ruserbox
 cargo test --locked -p ruserbox openssh -- --ignored --nocapture
 xvfb-run -a -s '-screen 0 640x480x24' cargo test --locked -p ruserbox present_readback_and_resize -- --ignored --nocapture
+RUSERBOX_GLSLC=/path/to/glslc RUSERBOX_SPIRV_VAL=/path/to/spirv-val \
+  xvfb-run -a -s '-screen 0 640x480x24' cargo test --locked -p ruserbox \
+  --features sdf-validation present_readback_and_resize -- --ignored --nocapture
+RUSERBOX_FOOT_ARCHIVE=/path/to/foot_1.28.0.orig.tar.xz \
+  cargo test --locked -p ruserbox-terminal --test foot_parser -- --ignored --nocapture
+cargo test --locked -p sbm_native -p server_box_monitor
 cargo clippy --locked -p ruserbox -p ruserbox-ssh -p ruserbox-storage --all-targets -- -D warnings
 cargo ndk -t arm64-v8a --platform 33 clippy --locked --manifest-path app/Cargo.toml -- -D warnings
 flutter analyze --no-pub lib test integration_test
@@ -84,6 +90,31 @@ Build and verify the APK using the commands in the build guide. For the fixture 
 The direct SSH checkpoint passed eight loopback, seven storage and four app tests. Coverage includes password and keyboard-interactive auth, ordered output and exit status, channel refusal, stale attempts, disposed prompts and conflicting pin writes. A stalled peer observed EOF after timeout or cancellation. OpenSSH 10.0p2 tests cover encrypted Ed25519/RSA/ECDSA keys, CA checks, pin persistence and key changes, two verified jump hosts, a destination-constrained agent key and the explicit legacy agent mode. SOCKS5 fixtures verify banner preservation and refusal of auth downgrades before sending credentials or a destination. Route tests reject repeated IDs and equivalent endpoints. A wrong middle-hop CA stopped the two-jump test before the destination received a connection.
 
 For imported trust, a real key identified by `ssh-keygen` required endpoint confirmation. A changed key, an abbreviated historical fingerprint or a pin removed during the prompt blocked authentication. After confirmation and a database reopen, the original endpoint connected without a new prompt.
+
+## V10 verification checkpoint
+
+Implementation commit `a9470fc8b95aeb3f19295d2d30f0a4dd88178a31` was built from a clean checkout based on GitHub `main` at `61b0251358a0ecb0dcb6a9f333f8c28467094b3c`. Both legacy submodule pins were resolved. The earlier checkpoints and Flutter rollback remain in Git history. The live `main` baseline and PR #2 were checked independently. PR #2 is closed and unmerged.
+
+| Verification | Observed result |
+| --- | --- |
+| Rust host workspace | Debian 13 x86-64, Rust 1.98.1, `tini -s -- cargo test --locked --workspace --no-fail-fast`. 1,429 passed, zero failed, 24 ignored in the default run. The same command on the `main` baseline passed 1,365 with 20 ignored. |
+| Clippy | Locked workspace, Vulkan SDF feature and legacy backup/sync checks passed with `-D warnings`. Cargo reported a future-compatibility warning for the legacy `proc-macro-error2` dependency. |
+| OpenSSH interoperability | Nine separate cases passed on OpenSSH 10.0p2. These include acknowledged PTY and resize, the app terminal task with a wide cell, synchronized cursor reply, paste and committed UTF-8, and SFTP paging, binary filename, byte limits and cancellation of a blocked sink. |
+| Foot parser | One opt-in test passed against VT transitions compiled from the checksum-verified foot 1.28.0 source. The harness compares parser events with action shims. Full terminal behavior, resize/reflow and interactive application compatibility remain open. |
+| Linux graphics | One combined Khronos synchronization-validation test passed on Mesa llvmpipe 25.0.7 with LLVM 19.1.7. It checked presentation retirement, pixel readback after resize and window replacement, and ten analytical GPU SDF distances on a 32×32 RGBA8 image. |
+| Legacy fixtures | Flutter 3.50.0 analysis found no issues. The three Flutter backup, restore and genuine Hive suites passed all 72 tests with the SQLite3MultipleCiphers 2.6.1 checker. The checker includes exact v44 private-key bytes, names, identifiers, timestamps and revisions through redb reopen. The separate legacy Rust backup/sync workspace passed 120 tests with one ignored. |
+| Monitor components | Twelve collector tests and five history repository tests passed in the host run. The Monitor library also built offline with `cargo build --locked --release --manifest-path monitor/Cargo.toml`. The current Android native and Monitor library dependency trees contain no SQLite or Flutter runtime packages. |
+| Android cross-build | API 33 ARM64 Clippy passed with `-D warnings`. The offline debug build used Rust 1.98.1, NDK 28.2.13676358, SDK 35/36, build-tools 36.1.0, Temurin 25.0.5.1, cargo-apk2 1.5.0 and cargo-ndk 4.1.2. |
+| Android package | `tech.lolli.toolbox`, versionCode `193203`, min API 33, target API 36, `arm64-v8a`. The verifier passed manifest, DEX, native entry points, signature and 16 KiB ELF and ZIP alignment for the one library. Two offline builds in the same clean checkout with the same key were byte-identical. |
+| Physical Android | `adb devices -l` returned an empty device list. Installation, real GPU behavior, lifecycle, IME, SAF, Keystore, accessibility, power and upgrade remain unverified. |
+
+The signed development APK SHA-256 is `b231bc3e139916ef8ae987a4d1e1cdaba8bc5db1a09d4e5099056a781c595bc8`. Its Android Debug certificate SHA-256 is `20f52a6d36926ec3b089641ea3f482663c52c76f91dc298aad8c3760c03461d5`.
+
+The offline build in a second clean checkout also passed the APK verifier. Its SHA-256 was `dd2dd206f3274c841b3048ffd094c0e2f0eab7c6eaaeba0b8bce9b51623d5b44`. The manifest, resources and DEX matched exactly. The native library differed in debug data, symbols and 84 bytes of `.text`. Disassembly located those instructions in three `android-activity` Java API initializers. `jni-macros` 0.22.4 emits the type-mapping checks in hash-table iteration order. Independent release reproducibility remains open. [JNI macro source](https://docs.rs/crate/jni-macros/0.22.4/source/src/types.rs)
+
+An isolated prototype sorted the emitted checks with `type_checks.sort_by_cached_key(ToString::to_string)` before code generation returned its tokens. With `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_DEV_STRIP=symbols` and the same debug key, two fresh offline builds from different paths passed the APK verifier and produced the same SHA-256 `87c8236ddf0ebfa70177678d4a9825aa01afc8316423845c3873bfa6497e41e3`. The stock dependency remains the checkpoint pin. Production verification still requires a reproducible dependency fix and the release signing lineage.
+
+The Monitor checkpoint contains a Linux collector and a separately buildable redb/rkyv history library. Deployment, single-account auth, wire endpoints, automated retention, legacy SQLite migration and restart of the complete service remain open. The native Android terminal service passes the host PTY round trip. Its Android viewport, egui composition, GPU atlas and MSDF, remote Zellij, complete client migration, backup recovery and retained administration regressions remain open. Source rollback is available at `bb15c850`. Database rollback depends on a preserved original or a verified encrypted restore.
 
 ## Remaining device checks
 

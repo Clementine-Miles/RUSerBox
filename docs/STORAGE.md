@@ -96,6 +96,12 @@ Table names, setting names, record lengths and database activity remain visible.
 
 The isolated host checker accepts the encrypted Flutter export and round-trips settings and private-key rows through a disposable redb file. Keep the original export as the recovery source for those rows and the other host, credential and sync records. A successful check completes the staging verification only. See [the build and fixture instructions](../tools/migration/README.md).
 
+### Android wrapping provider
+
+The native adapter wraps a generated client master key with an Android Keystore AES-256-GCM key. The envelope carries the wrapping format version and provider-generated IV. Authentication binds the envelope to the database identity and key ID. Calls use a versioned alias and a scoped JNI attachment on the caller's storage worker. An unwrap propagates missing, invalidated and unauthenticated keys so an open failure can be surfaced without replacing the database.
+
+The development APK packages the adapter. Native storage activation, biometric prompts and hardware behavior remain open. Auto Backup stays disabled while database recovery depends on an independent encrypted export.
+
 ### SSH private keys
 
 `private_keys` maps the v44 stable ID to an authenticated archive containing the exact name, key text, nullable comment, modification time and revision. The version 1 envelope uses the purpose `RUSerBox/client/private_keys/v1` and authenticates the stable ID. Its archive limit is 1 MiB. The optional tables are created together on first write, so existing native stores can open without a rewrite.

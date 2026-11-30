@@ -3,7 +3,7 @@ Built-in Gruvbox themes
 Palettes and role derivation integrated from Clementine-Miles/ServerBox_Gruvbox_Theme
 at revision d5089d64e7341d76fc538e57590d1b1adcea8ab4 (tools/gen_gruvbox.py).
 
-The repository MIT license applies to the original adaptation and tools; upstream palettes retain their licenses.
+The theme adaptation and its tools carry their own MIT license. Upstream palettes retain their licenses.
 
 ## Gruvbox Original
 
@@ -83,3 +83,23 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Native terminal and fonts
+
+- The VT parser, terminal state and legacy input encoder use foot 1.28.0 at
+  `ab33c9a19d626f8d0ac0bd1adfdba21946ada948` as a behavior reference.
+  Copyright (c) 2019 Daniel Eklöf. [MIT notice](crates/terminal/LICENSE-foot) · [Source](https://codeberg.org/dnkl/foot/src/commit/ab33c9a19d626f8d0ac0bd1adfdba21946ada948)
+- The terminal takes grapheme and width tables from the locked Rust Unicode
+  crates. Their distributions carry the MIT and Apache-2.0 notices.
+  [unicode-segmentation](https://crates.io/crates/unicode-segmentation/1.13.3) · [unicode-width](https://crates.io/crates/unicode-width/0.2.3)
+- HarfRust 0.16.2 carries the MIT notice for the HarfBuzz developers and
+  Yevhenii Reizner, plus a separate Unicode data notice.
+  [MIT notice](third_party/licenses/harfrust/LICENSE) · [Unicode notice](third_party/licenses/harfrust/LICENSE-UNICODE)
+- Fontations supplies `skrifa` and `read-fonts` under MIT or Apache-2.0.
+  Cantarell test data and the bundled Hack and JetBrains Mono Nerd Fonts
+  retain their own licenses. [Fontations licenses](third_party/licenses/fontations/) · [Cantarell fixture](crates/fonts/tests/fixtures/) · [Bundled fonts](assets/fonts/)
+
+## SFTP
+
+`russh-sftp` 4.0.0 carries the Apache License, Version 2.0.
+[License](third_party/licenses/russh-sftp/LICENSE) · [Source](https://github.com/AspectUnk/russh-sftp)

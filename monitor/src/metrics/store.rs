@@ -155,7 +155,8 @@ impl MetricsStore {
                 longest = longest.max(stretch.end_ms - stretch.start_ms);
             }
             if longest > previous_longest {
-                meta.insert("longest_stretch_ms", longest as u64).map_err(db)?;
+                meta.insert("longest_stretch_ms", longest as u64)
+                    .map_err(db)?;
             }
         }
         tx.commit().map_err(db)

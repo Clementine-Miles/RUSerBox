@@ -1,6 +1,6 @@
 # Native Android presentation
 
-The development APK uses Vulkan 1.3 dynamic rendering to clear the acquired attachment on initial display, resize, redraw and resume. Rendering pauses with the Activity. A `uiMode` change redraws the existing surface with the shared Gruvbox Material Medium palette. Unspecified system brightness uses dark. The terminal pipeline, glyph atlas, gpu-allocator, egui and theme controls remain pending.
+The development APK uses Vulkan 1.3 dynamic rendering to clear the acquired attachment on initial display, resize, redraw and resume. Rendering pauses with the Activity. A `uiMode` change redraws the existing surface with the shared Gruvbox Material Medium palette. Unspecified system brightness uses dark. Android terminal rendering, the glyph atlas, egui composition and theme controls remain open.
 
 The instance enables the platform surface extensions. Adapter selection checks the physical device version, dynamic rendering, swapchain support, surface usage, formats, FIFO and queue support after surface creation. It prefers a combined graphics/compute/present family. A split graphics and presentation pair uses concurrent image sharing. The format chooser supports RGBA8 and BGRA8 with the nonlinear sRGB color space. It converts display colors to linear values when clearing an sRGB attachment.
 
@@ -13,3 +13,9 @@ Creation, swapchain rebuilds and destruction run on a maintenance thread with ex
 The development rendering path negotiates `VK_EXT_swapchain_maintenance1` or its KHR alias, the corresponding surface extensions and the actual `swapchainMaintenance1` feature. These extensions attach an ordinary fence to presentation. They use the legacy synchronization path. On a device satisfying the original probe but lacking these fences, the app reports the adapter and the missing capability before creating a swapchain.
 
 Release support for devices without the extension remains open. Core Vulkan 1.3 and `VK_KHR_swapchain` provide per-image semaphore reuse after reacquisition. Final teardown still requires proof that presentation has consumed those semaphores, because no subsequent acquire may occur. Queue and device idle waits offer insufficient guarantees. [Khronos swapchain semaphore reuse](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html) · [Recorded tests](TESTING.md#recorded-results)
+
+## Font and compute tests
+
+The font crate uses HarfRust and Fontations over the same `read-fonts` face. Tests cover collection indexes, variation coordinates, cluster fallback, metrics and bounded line, quadratic and cubic contours. The Android NDK adapter resolves system faces and hands their collection index and axes to the font crate. A renderer still needs to cache font files and resolved faces before using this adapter for repeated lookups.
+
+The Linux `sdf-validation` feature builds `sdf.comp` for Vulkan 1.3 with `glslc` and checks it with `spirv-val`. It uses `gpu-allocator` to allocate an RGBA8 storage image, dispatches a signed-distance field for a synthetic outline and compares GPU bytes against analytical distances after legacy barriers. The opt-in validation uses the same graphics context as the presentation test. Build-time shader validation and this readback are separate from production atlas, MSDF, blending and Android GPU acceptance. [Test commands](TESTING.md#test-commands)

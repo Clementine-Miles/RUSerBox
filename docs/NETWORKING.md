@@ -8,6 +8,12 @@ The native development client opens verified SSH channels through an application
 
 russh spawns its network driver before returning its handle. The attempt retains a duplicate descriptor for the same socket. Cancellation shuts down that socket, wakes outstanding reads and rejects pending prompts. Dropping a connecting future also releases the transport. Once the server confirms the channel, the application service receives its ordered messages. `disconnect` waits for the driver to finish. The connection deadline includes name resolution, user interaction and channel confirmation. Keepalive is separately configurable.
 
+## Remote applications
+
+The same connection factory starts a remote shell and an SFTP subsystem. PTY allocation and shell startup must be acknowledged within the connection deadline. The terminal task owns the channel and grid, keeps ordered input and replies in a bounded queue, and exposes an on-demand viewport snapshot and coalesced status updates. The caller chooses the terminal type. The OpenSSH fixture uses `vt100` for its narrow exchange.
+
+SFTP v3 runs on its own verified connection so transfer activity does not share the terminal's SSH channel. The raw `russh-sftp` API bounds incoming packets, reads one directory page at a time and streams downloads in 32 KiB requests. `raw-string` preserves filenames and handles byte for byte. Callers can stop a listing early and supply a download byte limit and a staging sink. Cancelling the attempt releases its transport and the remote handle. Upload, overwrite, privileged operations, SCP and SAF need their own implementation and tests.
+
 ## Trust and authentication
 
 First-use prompts identify the profile, endpoint, port, SSH algorithm and SHA256 fingerprint. Authentication follows explicit confirmation and a durable pin. Reconnects prefer pinned algorithms. A mismatch, store error or disposed prompt ends the attempt. Imported v44 fingerprints require endpoint confirmation before becoming wire-key pins. [Stored pins and import](STORAGE.md#ssh-host-pins)
@@ -24,4 +30,4 @@ The Unix agent credential takes an explicit absolute socket path that the applic
 
 SOCKS5 supports IPv4, IPv6 and proxy-resolved hostnames. A username/password configuration offers only that method. The client reads exactly the bind-address reply and leaves the SSH identification bytes in the stream. RFC 1929 transmits the proxy password on the connection to the proxy. Link-local IPv6 scope identifiers have no representation in a SOCKS5 IP address.
 
-Connection reuse, multiple authentication methods per login, opt-in agent forwarding, local and remote forwarding listeners, SFTP/SAF, trust replacement UI and Monitor fallback have separate gates. Migration of alternate jump candidates and local-process ProxyCommand profiles also remains open.
+Connection reuse, multiple authentication methods per login, forwarding listeners, trust replacement UI and Monitor fallback have separate gates. Migration of alternate jump candidates and local-process ProxyCommand profiles also remains open.
