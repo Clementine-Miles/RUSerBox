@@ -2,9 +2,14 @@
 mod imported_trust;
 mod known_hosts;
 mod private_keys;
+mod profiles;
 mod record;
 pub use known_hosts::KnownHostEndpoint;
 pub use private_keys::PrivateKey;
+pub use profiles::{
+    Credential, CredentialKind, HostProfile, MAX_HOST_FIELD_BYTES, MAX_HOST_TAGS, MonitorSettings,
+    SshSettings,
+};
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -81,6 +86,16 @@ pub enum Error {
     DuplicatePrivateKeyName,
     #[error("private-key name index is inconsistent")]
     PrivateKeyIndex,
+    #[error("host profile has no configured transport")]
+    HostTransport,
+    #[error("host profile has an invalid SSH port")]
+    HostPort,
+    #[error("host profile contains duplicate tags")]
+    HostTags,
+    #[error("host profile references a missing or incompatible credential")]
+    CredentialReference,
+    #[error("the kind of an existing credential cannot change")]
+    CredentialKind,
     #[error("key generation failed")]
     Random,
     #[error("writer nonce space exhausted")]

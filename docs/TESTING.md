@@ -132,6 +132,12 @@ Ten separately executed OpenSSH cases passed, including a 150,000-byte streaming
 
 The independent locked release binary passed a TLS login and capability query with an explicitly trusted fixture certificate. The TCP listener refused plaintext off loopback, and the test client rejected the untrusted certificate. The Linux production dependency tree excluded SQLite and Android client dependencies. History storage remains independently exercised. Feeding durable history from collection, HTTP history and retention, managed credentials, legacy SQLite import and WebSocket management are open.
 
+## Client host profile staging checkpoint
+
+The storage suite passed 11 tests on Linux. The new repository test exercised reimport of the same stable ID, sharing a password between two hosts, rejection of missing keys and a credential-kind change, and exact values after reopen. Host and API 33 ARM64 Clippy passed.
+
+Using the isolated SQLite3MultipleCiphers 2.6.1 checker, 73 Flutter backup and migration tests passed. All three genuine Hive release fixtures produced encrypted v44 exports that retained settings, private keys, SSH and Monitor configuration, host tags, passwords, revisions and the private-key references. The checker rejected an incorrect export password and each source file remained byte-identical. This records temporary staging behavior. Android activation and the remaining data graph require separate acceptance.
+
 ## Remaining device checks
 
 The recorded runs had no Android device attached. Check installation and upgrade with the release signing lineage, Vulkan features and synchronization logs, rotation/background/resume, `uiMode`, physical keys and Chinese IME, accessibility, SAF, Android Keystore, cross-signature import and power-loss recovery. Release Vulkan support for devices without presentation fences remains open. [Graphics](GRAPHICS.md#presentation-completion)

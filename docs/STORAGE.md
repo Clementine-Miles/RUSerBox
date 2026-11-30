@@ -94,7 +94,7 @@ Each writable open generates a fresh salt from the system random source. Concurr
 
 Table names, setting names, record lengths and database activity remain visible. A valid older record can be replayed at its original key, the database can be rolled back, and whole records can be deleted. The Android hardware wrapping provider, multi-key rotation, crash/restore tests on devices and the remaining entity repositories have separate acceptance gates. The client currently has one active key. Provisioning stages and reopens a new file before publishing it with a same-filesystem, no-replace hard link. An ordinary open propagates key-provider errors.
 
-The isolated host checker accepts the encrypted Flutter export and round-trips settings and private-key rows through a disposable redb file. Keep the original export as the recovery source for those rows and the other host, credential and sync records. A successful check completes the staging verification only. See [the build and fixture instructions](../tools/migration/README.md).
+The isolated host checker round-trips settings, private keys, transport configuration, tags and transport passwords through a disposable redb file. Keep the original encrypted export as the recovery source. A successful check completes the staging verification. [Checker build and fixtures](../tools/migration/README.md)
 
 ### Android wrapping provider
 
@@ -107,6 +107,12 @@ The development APK packages the adapter. Native storage activation, biometric p
 `private_keys` maps the v44 stable ID to an authenticated archive containing the exact name, key text, nullable comment, modification time and revision. The version 1 envelope uses the purpose `RUSerBox/client/private_keys/v1` and authenticates the stable ID. Its archive limit is 1 MiB. The optional tables are created together on first write, so existing native stores can open without a rewrite.
 
 `private_key_names` indexes exact UTF-8 name bytes using HMAC-SHA256. HKDF derives a per-database index key from the master key using the database ID as salt, the separate purpose `RUSerBox/client/private_key_names/v1` and the active key ID. The repository rechecks the authenticated name on lookup and updates the record and index in one write transaction. The index exposes stable IDs, entry counts and repeated tokens in copies of the same database. Rotating the active key will require rebuilding the index.
+
+### Host profiles and transport passwords
+
+`host_profiles` and `credentials` use independent version 1 purposes and stable IDs in HKDF and AAD. Profiles store both configured transports, their enabled flags, metadata and tags. Multiple profiles can reference a password of the same transport kind. Writes check password kinds and private-key references in the same transaction as the host. Imported v44 passwords receive IDs derived from the stable host ID and transport, with the source host timestamp and revision. The stored SSH options and device-local or Windows profile flags carry historical values for review during activation.
+
+The archive bounds are 256 KiB and 1,024 tags per host and 64 KiB per password record. The checker exercises the generated encrypted export and verifies profile and credential counts after reopen. Jump routes, other child records, separate passphrases, BMC/PVE, synchronization and atomic activation of a complete imported database remain open.
 
 ### SSH host pins
 

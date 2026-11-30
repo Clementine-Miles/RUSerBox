@@ -18,9 +18,9 @@ const TAG: usize = 16;
 const MAX_ARCHIVE: usize = 16 * 1024 * 1024;
 pub(super) const MAX_RECORD: usize = HEADER + MAX_ARCHIVE + TAG;
 #[derive(Clone, Copy)]
-struct RecordType {
-    purpose: &'static [u8],
-    max_archive: usize,
+pub(super) struct RecordType {
+    pub(super) purpose: &'static [u8],
+    pub(super) max_archive: usize,
 }
 const SETTING: RecordType = RecordType {
     purpose: b"RUSerBox/client/settings/v1",
@@ -162,7 +162,7 @@ impl Cipher {
         })
     }
 
-    fn seal_archive(
+    pub(super) fn seal_archive(
         &self,
         kind: RecordType,
         identity: &[u8],
@@ -233,7 +233,7 @@ impl Cipher {
         })
     }
 
-    fn read_archive<T>(
+    pub(super) fn read_archive<T>(
         &self,
         kind: RecordType,
         identity: &[u8],

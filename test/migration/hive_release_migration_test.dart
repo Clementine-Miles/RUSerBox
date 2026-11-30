@@ -143,6 +143,21 @@ void main() {
               live.select('SELECT count(*) AS n FROM private_key').single['n']
                   as int;
           expect(expectedKeys, greaterThan(0));
+          final expectedHosts =
+              live.select('SELECT count(*) AS n FROM server').single['n']
+                  as int;
+          expect(expectedHosts, greaterThan(0));
+          final expectedTags =
+              live.select('SELECT count(*) AS n FROM server_tag').single['n']
+                  as int;
+          final expectedPasswords =
+              live
+                      .select(
+                        'SELECT count(ssh_pwd) + count(monitor_pwd) AS n FROM server',
+                      )
+                      .single['n']
+                  as int;
+          expect(expectedPasswords, greaterThan(0));
           // A stale key restored after v44 must stay out of the new store.
           // Modify only this disposable, migrated copy of the release fixture.
           live.execute(
@@ -211,7 +226,9 @@ void main() {
               report.trim(),
               'Verified $expectedSettings v44 settings and '
               'timestamps in a reopened redb staging database (1 excluded as retired).\n'
-              'Verified $expectedKeys v44 private keys, including stable IDs and sync metadata.',
+              'Verified $expectedKeys v44 private keys, including stable IDs and sync metadata.\n'
+              'Verified $expectedHosts v44 host profiles, $expectedTags tags and '
+              '$expectedPasswords password records, including SSH key references and sync metadata.',
             );
             expect(File(dst).readAsBytesSync(), orderedEquals(before));
           }

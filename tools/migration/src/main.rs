@@ -1,4 +1,6 @@
 //! Run on a private v44 encrypted export. Only this host executable links SQLite3MC.
+mod profiles;
+
 use std::{
     ffi::c_void,
     fs,
@@ -265,6 +267,7 @@ fn check(path: &Path, password: &[u8]) -> Result<(), &'static str> {
             .put_private_key(&key)
             .map_err(|_| "could not archive private key")
     })?;
+    let hosts = profiles::copy(&source, &store)?;
     drop(store);
     let store = ClientStore::open(&client, &provider).map_err(|_| "cannot reopen trial store")?;
     settings(&source, |key, value| {
@@ -299,10 +302,15 @@ fn check(path: &Path, password: &[u8]) -> Result<(), &'static str> {
         }
         Ok(())
     })?;
+    profiles::verify(&source, &store, hosts)?;
     println!(
         "Verified {count} v44 settings and timestamps in a reopened redb staging database ({skipped} excluded as retired)."
     );
     println!("Verified {key_count} v44 private keys, including stable IDs and sync metadata.");
+    println!(
+        "Verified {} v44 host profiles, {} tags and {} password records, including SSH key references and sync metadata.",
+        hosts.hosts, hosts.tags, hosts.passwords
+    );
     Ok(())
 }
 
