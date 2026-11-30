@@ -74,7 +74,7 @@ DDL, synchronous SQL, stable IDs, named enums and age-encrypted backups.
 | Area | Flutter release | V10 checkpoint |
 | --- | --- | --- |
 | SSH and SFTP | dartssh2 with native record and signature crypto | Verified routed login, remote PTY, and read-only SFTP listing and download. SFTP uploads, SAF, connection reuse, forwarding and workspace controls are open. [Networking](NETWORKING.md) |
-| Terminal | xterm.dart | The Rust core handles bounded VT state, input and scrollback. An application service connects it to a verified PTY. Android viewport rendering, reflow, selection, search and Zellij are open. [Graphics](GRAPHICS.md) |
+| Terminal | xterm.dart | The Rust core handles bounded VT state, input, scrollback, reflow, selection and exact text search. An application service connects it to a verified PTY. Android viewport rendering and Zellij integration remain open. [Graphics](GRAPHICS.md) |
 | Local shell and PTY | C and PRoot in `fl_tty` | Retire after migration acceptance. Preserve remote PTY and SAF. |
 | Graphics and fonts | Flutter plus xterm font rendering | Lifecycle-aware Vulkan surface and window replacement, NDK font adapter, HarfRust/Fontations font core and a Linux GPU SDF test. The production atlas, egui and direct terminal rendering are open. [Graphics](GRAPHICS.md) |
 | Monitor | HTTP/WebSocket via dio | Recovered Linux local collection and redb/rkyv stretch history. The server executable, auth, wire compatibility and full legacy data migration are open. [Monitor API](monitor-api.md) |

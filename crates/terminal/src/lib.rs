@@ -14,5 +14,6 @@ pub use input::{
     WheelDirection,
 };
 pub use rendition::{Color, Rendition, Underline};
+pub use screen::text::{GridPoint, MAX_SEARCH_BYTES, SearchResults, SearchTooLong, TextRange};
 pub use screen::{Cell, Cursor, Dimensions, Screen};
 pub use terminal::{Modes, Terminal, TerminalEvent};

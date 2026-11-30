@@ -6,6 +6,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::{Color, Rendition};
 
 mod resize;
+pub(super) mod text;
 
 const MAX_DIMENSION: usize = 512;
 const MAX_VISIBLE_CELLS: usize = 128 * 1024;
@@ -151,8 +152,11 @@ impl Screen {
     }
 
     pub(crate) fn clear_scrollback(&mut self) {
-        if let Some(history) = &mut self.history {
+        if let Some(history) = &mut self.history
+            && !history.is_empty()
+        {
             history.clear();
+            self.invalidate();
         }
     }
 

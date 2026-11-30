@@ -138,6 +138,14 @@ The storage suite passed 11 tests on Linux. The new repository test exercised re
 
 Using the isolated SQLite3MultipleCiphers 2.6.1 checker, 73 Flutter backup and migration tests passed. All three genuine Hive release fixtures produced encrypted v44 exports that retained settings, private keys, SSH and Monitor configuration, host tags, passwords, revisions and the private-key references. The checker rejected an incorrect export password and each source file remained byte-identical. This records temporary staging behavior. Android activation and the remaining data graph require separate acceptance.
 
+## Terminal text and Android package checkpoint
+
+The terminal's selection and exact search use physical row and cell coordinates across scrollback and the active grid. They keep graphemes whole, discard wrap padding and cap a search at 1,024 query bytes and 256 matches. The session checks the snapshot revision before extracting text. Clearing scrollback advances that revision.
+
+Linux passed 38 terminal tests, five app tests and ten separate OpenSSH cases. The app PTY case checked copying and finding a wide character and rejecting its old revision after resize. Host and API 33 ARM64 Clippy passed. The Linux llvmpipe Dynamic Rendering and synchronization check passed, including SDF compute readback.
+
+The offline native development APK has application ID `tech.lolli.toolbox`, versionCode `193204`, min API 33, target API 36 and one `arm64-v8a` library. The package verifier checked the manifest, DEX, native entry points, debug signature and 16 KiB ELF and ZIP alignment. APK SHA-256 `c9d60bf5c7d147c19ab5a709f7994e6c912c23bf1fc2c7ab378dde99a3af2db3`. Debug certificate SHA-256 `20f52a6d36926ec3b089641ea3f482663c52c76f91dc298aad8c3760c03461d5`.
+
 ## Remaining device checks
 
 The recorded runs had no Android device attached. Check installation and upgrade with the release signing lineage, Vulkan features and synchronization logs, rotation/background/resume, `uiMode`, physical keys and Chinese IME, accessibility, SAF, Android Keystore, cross-signature import and power-loss recovery. Release Vulkan support for devices without presentation fences remains open. [Graphics](GRAPHICS.md#presentation-completion)

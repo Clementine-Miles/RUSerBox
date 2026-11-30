@@ -11,7 +11,8 @@ use ruserbox_ssh::{
     PtyRequest, PtySession, PtySize, SessionSlot,
 };
 use ruserbox_terminal::{
-    Cell, Cursor, Dimensions, Key, Modes, Modifiers, MouseEvent, Terminal, TerminalEvent,
+    Cell, Cursor, Dimensions, Key, MAX_SEARCH_BYTES, Modes, Modifiers, MouseEvent, SearchResults,
+    Terminal, TerminalEvent, TextRange,
 };
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -58,13 +59,17 @@ pub enum InteractionError {
     InvalidSize,
     UnsupportedInput,
     TextTooLarge,
+    InvalidSelection,
+    StaleView,
 }
 
 pub struct Snapshot {
+    pub revision: u64,
     pub dimensions: Dimensions,
     pub cursor: Cursor,
     pub modes: Modes,
     pub alternate_screen: bool,
+    pub scrollback_rows: usize,
     /// Visible cells in row-major order. Wide cell continuations have width zero.
     pub cells: Vec<Cell>,
 }
@@ -79,6 +84,16 @@ enum Input {
 enum Action {
     Input(Input, oneshot::Sender<Result<(), InteractionError>>),
     Snapshot(oneshot::Sender<Option<Arc<Snapshot>>>),
+    Copy(
+        u64,
+        TextRange,
+        oneshot::Sender<Result<String, InteractionError>>,
+    ),
+    Find(
+        u64,
+        String,
+        oneshot::Sender<Result<SearchResults, InteractionError>>,
+    ),
 }
 
 pub struct TerminalControl {
@@ -91,6 +106,30 @@ pub struct TerminalControl {
 impl TerminalControl {
     pub fn subscribe(&self) -> watch::Receiver<Status> {
         self.status.clone()
+    }
+
+    /// Read a text range from the revision used to position the selection.
+    pub async fn copy_text(
+        &self,
+        revision: u64,
+        range: TextRange,
+    ) -> Result<String, InteractionError> {
+        let (reply, result) = oneshot::channel();
+        self.enqueue(Action::Copy(revision, range, reply))?;
+        result.await.map_err(|_| InteractionError::Closed)?
+    }
+
+    pub async fn find_text(
+        &self,
+        revision: u64,
+        query: String,
+    ) -> Result<SearchResults, InteractionError> {
+        if query.len() > MAX_SEARCH_BYTES {
+            return Err(InteractionError::TextTooLarge);
+        }
+        let (reply, result) = oneshot::channel();
+        self.enqueue(Action::Find(revision, query, reply))?;
+        result.await.map_err(|_| InteractionError::Closed)?
     }
 
     /// Schedule the latest viewport size. A newer size replaces a queued one.
@@ -231,13 +270,16 @@ impl TerminalTask {
             failure = write_terminal(write, bytes, resizes, self.initial_size) => Err(failure),
         };
         self.terminal.finish(|_| {});
-        let _ = self.final_view.set(Arc::new(snapshot(&self.terminal)));
+        let revision = self.status.borrow().revision.wrapping_add(1);
+        let _ = self
+            .final_view
+            .set(Arc::new(snapshot(&self.terminal, revision)));
         drop(self.requests);
         drop(self.sizes);
         let close = self.pty.disconnect().await.map_err(Failure::Ssh);
         let outcome = outcome.and_then(|exit| close.map(|()| exit));
         self.status.send_modify(|status| {
-            status.revision = status.revision.wrapping_add(1);
+            status.revision = revision;
             status.phase = match outcome {
                 Ok(exit) => Phase::Finished(exit),
                 Err(error) => Phase::Failed(error),
@@ -291,6 +333,7 @@ async fn update_terminal(
 ) -> Result<Exit, Failure> {
     let mut clock = Instant::now();
     let mut exit_status = None;
+    publish_damage(terminal, status);
     loop {
         let remaining = terminal.synchronized_update_remaining();
         let wake = tokio::select! {
@@ -302,6 +345,9 @@ async fn update_terminal(
         let now = Instant::now();
         terminal.advance_time(now - clock);
         clock = now;
+        if remaining.is_some() && terminal.synchronized_update_remaining().is_none() {
+            publish_damage(terminal, status);
+        }
         match wake {
             Wake::Remote(Some(
                 ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. },
@@ -324,8 +370,30 @@ async fn update_terminal(
                     let frame = terminal
                         .synchronized_update_remaining()
                         .is_none()
-                        .then(|| Arc::new(snapshot(terminal)));
+                        .then(|| Arc::new(snapshot(terminal, status.borrow().revision)));
                     let _ = reply.send(frame);
+                }
+            }
+            Wake::Request(Some(Action::Copy(revision, range, reply))) => {
+                if !reply.is_closed() {
+                    let value = verify_revision(terminal, status, revision).and_then(|()| {
+                        terminal
+                            .screen()
+                            .selected_text(range)
+                            .ok_or(InteractionError::InvalidSelection)
+                    });
+                    let _ = reply.send(value);
+                }
+            }
+            Wake::Request(Some(Action::Find(revision, query, reply))) => {
+                if !reply.is_closed() {
+                    let value = verify_revision(terminal, status, revision).and_then(|()| {
+                        terminal
+                            .screen()
+                            .find_text(&query)
+                            .map_err(|_| InteractionError::TextTooLarge)
+                    });
+                    let _ = reply.send(value);
                 }
             }
             Wake::Resize(size) => {
@@ -335,9 +403,25 @@ async fn update_terminal(
             }
             Wake::Remote(Some(_)) | Wake::Timer => {}
         }
-        if !terminal.take_damage().is_empty() {
-            status.send_modify(|view| view.revision = view.revision.wrapping_add(1));
-        }
+        publish_damage(terminal, status);
+    }
+}
+
+fn publish_damage(terminal: &mut Terminal, status: &watch::Sender<Status>) {
+    if !terminal.take_damage().is_empty() {
+        status.send_modify(|view| view.revision = view.revision.wrapping_add(1));
+    }
+}
+
+fn verify_revision(
+    terminal: &Terminal,
+    status: &watch::Sender<Status>,
+    revision: u64,
+) -> Result<(), InteractionError> {
+    if terminal.synchronized_update_remaining().is_some() || status.borrow().revision != revision {
+        Err(InteractionError::StaleView)
+    } else {
+        Ok(())
     }
 }
 
@@ -437,7 +521,7 @@ fn queue_input(
     })
 }
 
-fn snapshot(terminal: &Terminal) -> Snapshot {
+fn snapshot(terminal: &Terminal, revision: u64) -> Snapshot {
     let screen = terminal.screen();
     let dimensions = screen.dimensions();
     let mut cells = Vec::with_capacity(dimensions.rows() * dimensions.columns());
@@ -445,10 +529,12 @@ fn snapshot(terminal: &Terminal) -> Snapshot {
         cells.extend_from_slice(screen.row(index).expect("visible row exists"));
     }
     Snapshot {
+        revision,
         dimensions,
         cursor: screen.cursor(),
         modes: terminal.modes(),
         alternate_screen: terminal.alternate_screen(),
+        scrollback_rows: screen.scrollback_rows(),
         cells,
     }
 }

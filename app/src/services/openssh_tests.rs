@@ -833,7 +833,7 @@ async fn openssh_pty_shell_transports_terminal_type_resize_and_input() {
 #[ignore = "requires Linux OpenSSH sshd, ssh-keygen, and a usable local account"]
 async fn openssh_pty_terminal_round_trip_uses_live_terminal_modes() {
     use super::terminal::{Exit, InteractionError, Phase, TerminalTask};
-    use ruserbox_terminal::Color;
+    use ruserbox_terminal::{Color, GridPoint, TextRange};
 
     let f = OpenSsh::new().await;
     f.certificate("127.0.0.1", "-1h:+1h", true, &[]);
@@ -910,6 +910,28 @@ printf '\r\nok'
     assert!(current.alternate_screen && current.modes.bracketed_paste);
     assert_eq!((current.cells[0].width(), current.cells[1].width()), (2, 0));
     assert_eq!(current.cells[0].rendition().foreground, Color::Rgb(1, 2, 3));
+    let selected = TextRange {
+        start: GridPoint {
+            row: current.scrollback_rows,
+            column: 0,
+        },
+        end: GridPoint {
+            row: current.scrollback_rows,
+            column: 2,
+        },
+    };
+    let found = control
+        .find_text(current.revision, "中".into())
+        .await
+        .unwrap();
+    assert_eq!(found.matches, [selected]);
+    assert_eq!(
+        control
+            .copy_text(current.revision, selected)
+            .await
+            .as_deref(),
+        Ok("中")
+    );
     let size = PtySize {
         columns: 60,
         rows: 12,
@@ -936,6 +958,10 @@ printf '\r\nok'
         (12, 60)
     );
     assert_eq!(resized.cells[0].text(), "中");
+    assert_eq!(
+        control.copy_text(current.revision, selected).await,
+        Err(InteractionError::StaleView),
+    );
     control.paste("ok".into()).await.unwrap();
     control.commit_text("日".into()).await.unwrap();
     assert_eq!(
