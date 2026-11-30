@@ -14,18 +14,29 @@ pub struct PinScope {
     pub algorithm: String,
 }
 
+pub enum KnownHostKey {
+    PublicKey(Vec<u8>),
+    ImportedSha256([u8; 32]),
+}
+
 /// Called on blocking workers. Insert only when absent, accept an identical
 /// concurrent insert, and return HostKeyMismatch for a conflicting winner.
 /// A successful insert must be durable before authentication can proceed.
 pub trait KnownHosts: Send + Sync + 'static {
     fn algorithms(&self, host: &HostIdentity) -> Result<Vec<String>, Error>;
-    fn lookup(&self, scope: &PinScope) -> Result<Option<Vec<u8>>, Error>;
-    fn remember(&self, scope: &PinScope, wire_key: &[u8]) -> Result<(), Error>;
+    fn lookup(&self, scope: &PinScope) -> Result<Option<KnownHostKey>, Error>;
+    fn remember(
+        &self,
+        scope: &PinScope,
+        wire_key: &[u8],
+        reviewed_import: Option<[u8; 32]>,
+    ) -> Result<(), Error>;
 }
 
 pub struct HostKeyPrompt {
     pub attempt: AttemptId,
     pub scope: PinScope,
+    pub matches_imported_pin: bool,
     fingerprint: String,
     cancel: CancellationToken,
     disposed: CancellationToken,
@@ -91,11 +102,13 @@ impl PromptSender {
         attempt: &Attempt,
         scope: PinScope,
         fingerprint: String,
+        matches_imported_pin: bool,
     ) -> Result<(), Error> {
         let (reply, decision) = oneshot::channel();
         let prompt = HostKeyPrompt {
             attempt: attempt.id,
             scope,
+            matches_imported_pin,
             fingerprint,
             cancel: attempt.cancel.clone(),
             disposed: self.disposed.clone(),
@@ -240,18 +253,29 @@ impl Verifier {
         let stored = tokio::task::spawn_blocking(move || pins.lookup(&key))
             .await
             .map_err(|_| Error::TrustStorage)??;
-        if let Some(stored) = stored {
-            return if stored == wire {
-                Ok(true)
-            } else {
-                Err(Error::HostKeyMismatch)
-            };
-        }
+        let fingerprint = public.fingerprint(HashAlg::Sha256);
+        let reviewed_import = match stored {
+            Some(KnownHostKey::PublicKey(stored)) => {
+                return if stored == wire {
+                    Ok(true)
+                } else {
+                    Err(Error::HostKeyMismatch)
+                };
+            }
+            Some(KnownHostKey::ImportedSha256(expected)) => {
+                if fingerprint != Fingerprint::Sha256(expected) {
+                    return Err(Error::HostKeyMismatch);
+                }
+                Some(expected)
+            }
+            None => None,
+        };
         self.prompts
             .request(
                 &self.attempt,
                 scope.clone(),
-                public.fingerprint(HashAlg::Sha256).to_string(),
+                fingerprint.to_string(),
+                reviewed_import.is_some(),
             )
             .await?;
         let pins = self.pins.clone();
@@ -260,7 +284,7 @@ impl Verifier {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            pins.remember(&scope, &wire)
+            pins.remember(&scope, &wire, reviewed_import)
         })
         .await
         .map_err(|_| Error::TrustStorage)??;

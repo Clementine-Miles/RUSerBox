@@ -180,10 +180,21 @@ impl KnownHosts for Pins {
             .map(|key| key.algorithm.clone())
             .collect())
     }
-    fn lookup(&self, scope: &PinScope) -> Result<Option<Vec<u8>>, Error> {
-        Ok(self.entries.lock().unwrap().get(scope).cloned())
+    fn lookup(&self, scope: &PinScope) -> Result<Option<KnownHostKey>, Error> {
+        Ok(self
+            .entries
+            .lock()
+            .unwrap()
+            .get(scope)
+            .cloned()
+            .map(KnownHostKey::PublicKey))
     }
-    fn remember(&self, scope: &PinScope, wire: &[u8]) -> Result<(), Error> {
+    fn remember(
+        &self,
+        scope: &PinScope,
+        wire: &[u8],
+        _reviewed_import: Option<[u8; 32]>,
+    ) -> Result<(), Error> {
         if self.write_error.load(Ordering::SeqCst) {
             return Err(Error::TrustStorage);
         }
@@ -355,7 +366,7 @@ impl Fixture {
             algorithm: "ssh-ed25519".into(),
         };
         self.pins
-            .remember(&scope, &key(seed).public_key().to_bytes().unwrap())
+            .remember(&scope, &key(seed).public_key().to_bytes().unwrap(), None)
             .unwrap();
     }
     async fn approve(&mut self, seed: u8) -> AttemptId {

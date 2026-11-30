@@ -2293,6 +2293,7 @@ dependencies = [
 name = "ruserbox-storage"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "redb",
  "ring",
  "rkyv",

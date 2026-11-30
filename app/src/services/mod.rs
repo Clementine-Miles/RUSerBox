@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use ruserbox_ssh::{ConnectionFactory, Error, HostIdentity, HostKeyPrompts, KnownHosts, PinScope};
+use ruserbox_ssh::{
+    ConnectionFactory, Error, HostIdentity, HostKeyPrompts, KnownHostKey, KnownHosts, PinScope,
+};
 use ruserbox_storage::{ClientStore, KnownHostEndpoint};
 
 struct StoredHostKeys(Arc<ClientStore>);
@@ -13,24 +15,49 @@ fn endpoint(host: &HostIdentity) -> KnownHostEndpoint<'_> {
     }
 }
 
+fn trust_error(err: ruserbox_storage::Error) -> Error {
+    use ruserbox_storage::Error as Storage;
+    match err {
+        Storage::HostKeyMismatch => Error::HostKeyMismatch,
+        Storage::HostKeyReviewRequired => Error::HostTrustReview,
+        Storage::HostTrustChanged => Error::HostTrustChanged,
+        _ => Error::TrustStorage,
+    }
+}
+
 impl KnownHosts for StoredHostKeys {
     fn algorithms(&self, host: &HostIdentity) -> Result<Vec<String>, Error> {
         self.0
             .host_key_algorithms(endpoint(host))
-            .map_err(|_| Error::TrustStorage)
+            .map_err(trust_error)
     }
-    fn lookup(&self, scope: &PinScope) -> Result<Option<Vec<u8>>, Error> {
-        self.0
+    fn lookup(&self, scope: &PinScope) -> Result<Option<KnownHostKey>, Error> {
+        if let Some(key) = self
+            .0
             .host_key(endpoint(&scope.host), &scope.algorithm)
-            .map_err(|_| Error::TrustStorage)
-    }
-    fn remember(&self, scope: &PinScope, wire_key: &[u8]) -> Result<(), Error> {
+            .map_err(trust_error)?
+        {
+            return Ok(Some(KnownHostKey::PublicKey(key)));
+        }
         self.0
-            .remember_host_key(endpoint(&scope.host), &scope.algorithm, wire_key)
-            .map_err(|err| match err {
-                ruserbox_storage::Error::HostKeyMismatch => Error::HostKeyMismatch,
-                _ => Error::TrustStorage,
-            })
+            .imported_host_fingerprint(scope.host.profile_id(), &scope.algorithm)
+            .map(|pin| pin.map(KnownHostKey::ImportedSha256))
+            .map_err(trust_error)
+    }
+    fn remember(
+        &self,
+        scope: &PinScope,
+        wire_key: &[u8],
+        reviewed_import: Option<[u8; 32]>,
+    ) -> Result<(), Error> {
+        self.0
+            .confirm_host_key(
+                endpoint(&scope.host),
+                &scope.algorithm,
+                wire_key,
+                reviewed_import,
+            )
+            .map_err(trust_error)
     }
 }
 

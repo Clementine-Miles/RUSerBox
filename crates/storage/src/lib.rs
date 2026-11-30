@@ -1,4 +1,5 @@
 //! Native client settings. redb transactions and archived values stay inside this crate.
+mod imported_trust;
 mod known_hosts;
 mod record;
 pub use known_hosts::KnownHostEndpoint;
@@ -70,6 +71,10 @@ pub enum Error {
     Json,
     #[error("a different SSH host key is already pinned")]
     HostKeyMismatch,
+    #[error("imported SSH host trust needs explicit review")]
+    HostKeyReviewRequired,
+    #[error("stored SSH trust changed during confirmation")]
+    HostTrustChanged,
     #[error("key generation failed")]
     Random,
     #[error("writer nonce space exhausted")]
@@ -187,19 +192,22 @@ impl ClientStore {
     }
 
     pub fn setting(&self, name: &str) -> Result<Option<Setting>, Error> {
+        self.setting_bytes(name)?
+            .map(|bytes| self.cipher.open(name, &bytes))
+            .transpose()
+    }
+
+    fn setting_bytes(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
         validate_name(name)?;
-        let bytes = {
-            let tx = self.db.begin_read().map_err(db_error)?;
-            let table = tx.open_table(SETTINGS).map_err(db_error)?;
-            let Some(value) = table.get(name).map_err(db_error)? else {
-                return Ok(None);
-            };
-            if value.value().len() > record::MAX_RECORD {
-                return Err(Error::Bounds);
-            }
-            value.value().to_vec()
+        let tx = self.db.begin_read().map_err(db_error)?;
+        let table = tx.open_table(SETTINGS).map_err(db_error)?;
+        let Some(value) = table.get(name).map_err(db_error)? else {
+            return Ok(None);
         };
-        self.cipher.open(name, &bytes).map(Some)
+        if value.value().len() > record::MAX_RECORD {
+            return Err(Error::Bounds);
+        }
+        Ok(Some(value.value().to_vec()))
     }
 
     /// Caller supplies the timestamp so import and device-local operations do
@@ -365,6 +373,107 @@ mod tests {
             let bytes = table.get("setting-0").unwrap().unwrap();
             assert!(nonces.insert(bytes.value()[12..56].to_vec()));
         }
+    }
+
+    #[test]
+    fn imported_fingerprints_bind_only_after_review_and_preserve_the_source() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
+        use ring::digest::{SHA256, digest};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.redb");
+        let device = HostProvider([17; 32]);
+        let db = ClientStore::create(&path, &device).unwrap();
+        let endpoint = KnownHostEndpoint {
+            profile_id: "id::x",
+            address: "example.org",
+            port: 2222,
+        };
+        let wire = b"test public key wire bytes";
+        let expected: [u8; 32] = digest(&SHA256, wire).as_ref().try_into().unwrap();
+        let fingerprint = format!("SHA256:{}", STANDARD_NO_PAD.encode(expected));
+        let colon_hex = |bytes: &[u8]| {
+            bytes
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect::<Vec<_>>()
+                .join(":")
+        };
+        let write_map = |text: String| {
+            db.put_setting(
+                imported_trust::NAME,
+                &Setting {
+                    json: text,
+                    updated_at: 123,
+                },
+            )
+            .unwrap();
+        };
+        for value in [
+            &fingerprint,
+            &colon_hex(&expected),
+            &colon_hex(fingerprint.as_bytes()),
+        ] {
+            write_map(
+                serde_json::json!({"id::x::ssh-ed25519":value, "id::ssh-rsa":"invalid"})
+                    .to_string(),
+            );
+            assert_eq!(db.host_key_algorithms(endpoint).unwrap(), ["ssh-ed25519"]);
+            assert_eq!(
+                db.imported_host_fingerprint("id::x", "ssh-ed25519")
+                    .unwrap(),
+                Some(expected)
+            );
+            assert_eq!(
+                db.imported_host_fingerprint("unrelated", "ssh-ed25519")
+                    .unwrap(),
+                None
+            );
+            assert!(matches!(
+                db.imported_host_fingerprint("id::x", "ssh-rsa"),
+                Err(Error::HostKeyReviewRequired)
+            ));
+        }
+        for invalid in ["MD5:00:11", "SHA256:AAAA", "00:11", ""] {
+            write_map(serde_json::json!({"id::x::ssh-ed25519":invalid}).to_string());
+            assert!(matches!(
+                db.imported_host_fingerprint("id::x", "ssh-ed25519"),
+                Err(Error::HostKeyReviewRequired)
+            ));
+        }
+        write_map(r#"{"id::x::ssh-ed25519":"first","id::x::ssh-ed25519":"second"}"#.to_owned());
+        assert!(matches!(
+            db.imported_host_fingerprint("id::x", "ssh-ed25519"),
+            Err(Error::HostKeyReviewRequired)
+        ));
+        write_map("{}".to_owned());
+        assert!(matches!(
+            db.confirm_host_key(endpoint, "ssh-ed25519", wire, Some(expected)),
+            Err(Error::HostTrustChanged)
+        ));
+        let original = serde_json::json!({"id::x::ssh-ed25519":fingerprint}).to_string();
+        write_map(original.clone());
+        assert!(matches!(
+            db.remember_host_key(endpoint, "ssh-ed25519", wire),
+            Err(Error::HostTrustChanged)
+        ));
+        assert!(matches!(
+            db.confirm_host_key(endpoint, "ssh-ed25519", b"different", Some(expected)),
+            Err(Error::HostKeyMismatch)
+        ));
+        assert!(db.host_key(endpoint, "ssh-ed25519").unwrap().is_none());
+        db.confirm_host_key(endpoint, "ssh-ed25519", wire, Some(expected))
+            .unwrap();
+        drop(db);
+        let db = ClientStore::open(&path, &device).unwrap();
+        assert_eq!(
+            db.host_key(endpoint, "ssh-ed25519").unwrap().as_deref(),
+            Some(wire.as_slice())
+        );
+        let original_setting = db.setting(imported_trust::NAME).unwrap().unwrap();
+        assert_eq!(
+            (original_setting.json, original_setting.updated_at),
+            (original, 123)
+        );
     }
 
     #[test]
