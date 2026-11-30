@@ -1,19 +1,22 @@
 use std::{
-    sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, SyncSender, TryRecvError},
+    },
     thread,
     time::Duration,
 };
 
 use super::window::WindowState;
 use crate::graphics::{
-    context::Result,
+    context::{Context, InstanceOwner, Result},
     frame::{Outcome, Renderer},
     surface::Surface,
 };
 use android_activity::AndroidApp;
 use android_activity::ndk::configuration::UiModeNight;
 use android_activity::ndk::native_window::NativeWindow;
-use ash::vk;
+use ash::{khr, vk};
 
 struct Display {
     generation: u64,
@@ -23,17 +26,29 @@ struct Display {
 }
 
 enum Job {
-    Create(u64, NativeWindow, vk::Extent2D),
+    Create(u64, NativeWindow, vk::Extent2D, Option<Arc<Context>>),
     Resize(Box<Display>, vk::Extent2D),
-    Retire(Box<Display>),
+    Detach(Box<Display>),
+    Discard(Box<Display>),
+}
+
+enum Completed {
+    Attached(Box<Display>),
+    Detached(Arc<Context>),
+    Discarded,
 }
 
 impl Job {
-    fn run(self) -> Result<Option<Box<Display>>> {
+    fn run(self) -> Result<Completed> {
         match self {
-            Self::Create(generation, window, size) => {
-                let renderer = Renderer::new(Surface::android(&window)?, size)?;
-                Ok(Some(Box::new(Display {
+            Self::Create(generation, window, size, reusable) => {
+                let owner = match &reusable {
+                    Some(ctx) => ctx.instance.clone(),
+                    None => InstanceOwner::new(khr::android_surface::NAME)?,
+                };
+                let surface = Surface::android(owner, &window)?;
+                let renderer = Renderer::new(surface, size, reusable)?;
+                Ok(Completed::Attached(Box::new(Display {
                     generation,
                     size,
                     renderer,
@@ -43,18 +58,20 @@ impl Job {
             Self::Resize(mut display, size) => {
                 display.renderer.resize(size)?;
                 display.size = size;
-                Ok(Some(display))
+                Ok(Completed::Attached(display))
             }
-            Self::Retire(_display) => Ok(None),
+            Self::Detach(display) => Ok(Completed::Detached(display.renderer.detach()?)),
+            Self::Discard(_display) => Ok(Completed::Discarded),
         }
     }
 }
 
 pub struct Presentation {
     work: Option<SyncSender<Job>>,
-    results: Option<Receiver<Result<Option<Box<Display>>>>>,
+    results: Option<Receiver<Result<Completed>>>,
     pending: Option<u64>,
     live: Option<Box<Display>>,
+    reusable: Option<Arc<Context>>,
     reconfigure: bool,
     recoveries: u8,
 }
@@ -77,6 +94,7 @@ impl Presentation {
             results: Some(results),
             pending: None,
             live: None,
+            reusable: None,
             reconfigure: false,
             recoveries: 0,
         }
@@ -110,7 +128,9 @@ impl Presentation {
                 Ok(result) => {
                     self.pending = None;
                     match result {
-                        Ok(display) => self.live = display,
+                        Ok(Completed::Attached(display)) => self.live = Some(display),
+                        Ok(Completed::Detached(ctx)) => self.reusable = Some(ctx),
+                        Ok(Completed::Discarded) => {}
                         Err(err) if generation == state.generation => {
                             return self.failed(app, state, &*err);
                         }
@@ -125,7 +145,7 @@ impl Presentation {
             .is_some_and(|d| d.generation != state.generation)
         {
             let old = self.live.take().unwrap();
-            self.schedule(state.generation, Job::Retire(old));
+            self.schedule(old.generation, Job::Detach(old));
             return None;
         }
         if !state.needs_frame() {
@@ -140,9 +160,10 @@ impl Presentation {
             return None;
         }
         let Some(display) = self.live.as_mut() else {
+            let reusable = self.reusable.take();
             self.schedule(
                 state.generation,
-                Job::Create(state.generation, window, size),
+                Job::Create(state.generation, window, size, reusable),
             );
             return None;
         };
@@ -182,7 +203,7 @@ impl Presentation {
             }
             Err(err) => {
                 let old = self.live.take().unwrap();
-                self.schedule(state.generation, Job::Retire(old));
+                self.schedule(state.generation, Job::Discard(old));
                 self.failed(app, state, &err)
             }
         }
@@ -218,9 +239,11 @@ impl Drop for Presentation {
         // the last device/surface. Drain both away from Android's Destroy callback.
         self.work.take();
         let live = self.live.take();
+        let reusable = self.reusable.take();
         let results = self.results.take().unwrap();
         thread::spawn(move || {
             drop(live);
+            drop(reusable);
             for result in results {
                 drop(result);
             }

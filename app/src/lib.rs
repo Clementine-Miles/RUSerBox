@@ -7,8 +7,17 @@ mod theme;
 mod platform {
     #[cfg(target_os = "android")]
     pub mod display;
+    #[cfg(target_os = "android")]
+    pub mod fonts;
+    #[cfg(target_os = "android")]
+    pub mod keystore;
     pub mod window;
 }
+
+#[cfg(target_os = "android")]
+pub use platform::fonts::{AndroidFont, AndroidFontError, FontMatcher, SystemFonts};
+#[cfg(target_os = "android")]
+pub use platform::keystore::AndroidKeystore;
 
 #[cfg(any(target_os = "android", test))]
 mod graphics;

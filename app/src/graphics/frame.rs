@@ -80,8 +80,21 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(surface: Surface, window: vk::Extent2D) -> Result<Self> {
-        let ctx = Context::new(&surface)?;
+    pub fn new(
+        surface: Surface,
+        window: vk::Extent2D,
+        reusable: Option<Arc<Context>>,
+    ) -> Result<Self> {
+        let ctx = if let Some(ctx) = reusable {
+            if ctx.supports_surface(&surface)? {
+                ctx
+            } else {
+                drop(ctx);
+                Context::new(&surface)?
+            }
+        } else {
+            Context::new(&surface)?
+        };
         let frames = [Frame::new(ctx.clone())?, Frame::new(ctx.clone())?];
         let chain = Swapchain::new(ctx.clone(), &surface, window)?;
         Ok(Self {
@@ -95,9 +108,22 @@ impl Renderer {
 
     /// Run off the native event loop with exclusive ownership of both queues.
     pub fn resize(&mut self, window: vk::Extent2D) -> Result<()> {
-        self.drain()?;
-        self.chain = None;
+        self.release_swapchain()?;
         self.chain = Swapchain::new(self.ctx.clone(), &self.surface, window)?;
+        Ok(())
+    }
+
+    /// Retire the window resources before making the device available to a new surface.
+    pub fn detach(mut self) -> Result<Arc<Context>> {
+        self.release_swapchain()?;
+        Ok(self.ctx.clone())
+    }
+
+    fn release_swapchain(&mut self) -> std::result::Result<(), vk::Result> {
+        if self.chain.is_some() {
+            self.drain()?;
+            self.chain = None;
+        }
         Ok(())
     }
 
@@ -266,6 +292,6 @@ impl Drop for Renderer {
     fn drop(&mut self) {
         // Also covers failed submit/present paths. The Android caller retires
         // the entire renderer on its maintenance worker. Device loss is terminal.
-        let _ = self.drain();
+        let _ = self.release_swapchain();
     }
 }

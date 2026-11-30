@@ -8,7 +8,10 @@ use ash::{ext, khr, vk};
 use std::{
     ffi::{CStr, c_void},
     ptr,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -100,6 +103,17 @@ impl TestWindow {
             pixel
         }
     }
+
+    fn surface(&self, owner: Arc<InstanceOwner>) -> Surface {
+        let xlib = khr::xlib_surface::Instance::new(&owner.entry, &owner.instance);
+        let info = vk::XlibSurfaceCreateInfoKHR::default()
+            .dpy(self.display.cast())
+            .window(self.id);
+        Surface::new(
+            owner,
+            unsafe { xlib.create_xlib_surface(&info, None) }.unwrap(),
+        )
+    }
 }
 
 impl Drop for TestWindow {
@@ -108,6 +122,40 @@ impl Drop for TestWindow {
             (self.x.XDestroyWindow)(self.display, self.id);
             (self.x.XCloseDisplay)(self.display);
         }
+    }
+}
+
+fn present_color(
+    window: &TestWindow,
+    renderer: &mut Renderer,
+    extent: vk::Extent2D,
+    color: [u8; 3],
+) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "acquire/present did not make progress"
+        );
+        match renderer.draw(color).unwrap() {
+            Outcome::Presented => break,
+            Outcome::Busy => thread::sleep(Duration::from_millis(1)),
+            Outcome::Reconfigure => renderer.resize(extent).unwrap(),
+            Outcome::ZeroExtent => panic!("unexpected zero extent"),
+        }
+    }
+    let expected = u32::from_be_bytes([0, color[0], color[1], color[2]]) as u64;
+    // Presentation can finish after graphics. Check the far edge of the new extent too.
+    while [
+        window.pixel(0, 0),
+        window.pixel(extent.width as i32 - 1, extent.height as i32 - 1),
+    ] != [expected; 2]
+    {
+        assert!(
+            Instant::now() < deadline,
+            "presented image did not contain {expected:#08x}"
+        );
+        thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -131,15 +179,7 @@ fn present_readback_and_resize_with_sync_validation() {
         .pfn_user_callback(Some(message))
         .user_data((&raw const issues).cast_mut().cast());
     let messenger = unsafe { debug.create_debug_utils_messenger(&info, None) }.unwrap();
-    let xlib = khr::xlib_surface::Instance::new(&owner.entry, &owner.instance);
-    let info = vk::XlibSurfaceCreateInfoKHR::default()
-        .dpy(window.display.cast())
-        .window(window.id);
-    let surface = Surface::new(
-        owner.clone(),
-        unsafe { xlib.create_xlib_surface(&info, None) }.unwrap(),
-    );
-    let mut renderer = Renderer::new(surface, size(80, 64)).unwrap();
+    let mut renderer = Renderer::new(window.surface(owner.clone()), size(80, 64), None).unwrap();
     eprintln!("WSI device: {}", renderer.ctx.name);
     for (round, (w, h)) in [(80, 64), (120, 72), (192, 96)].into_iter().enumerate() {
         if round > 0 {
@@ -155,29 +195,7 @@ fn present_readback_and_resize_with_sync_validation() {
                 1 => crate::theme::LIGHT_SURFACE,
                 _ => [8 + n, 23 + round as u8, 180 + n],
             };
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                assert!(
-                    Instant::now() < deadline,
-                    "acquire/present did not make progress"
-                );
-                match renderer.draw(color).unwrap() {
-                    Outcome::Presented => break,
-                    Outcome::Busy => thread::sleep(Duration::from_millis(1)),
-                    Outcome::Reconfigure => renderer.resize(size(w, h)).unwrap(),
-                    Outcome::ZeroExtent => panic!("unexpected zero extent"),
-                }
-            }
-            let expected = u32::from_be_bytes([0, color[0], color[1], color[2]]) as u64;
-            // Presentation can finish after graphics. Sample the X drawable,
-            // including the far edge of each new extent, until it is visible.
-            while [window.pixel(0, 0), window.pixel(w as i32 - 1, h as i32 - 1)] != [expected; 2] {
-                assert!(
-                    Instant::now() < deadline,
-                    "presented image did not contain {expected:#08x}"
-                );
-                thread::sleep(Duration::from_millis(2));
-            }
+            present_color(&window, &mut renderer, size(w, h), color);
         }
     }
     // Submit without pixel readback between frames, then immediately retire
@@ -193,6 +211,27 @@ fn present_readback_and_resize_with_sync_validation() {
             Outcome::ZeroExtent => panic!("unexpected zero extent"),
         }
     }
+    let ctx = renderer.detach().unwrap();
+    drop(window);
+
+    let replacement = TestWindow::new();
+    let extent = size(80, 64);
+    let mut renderer = Renderer::new(
+        replacement.surface(owner.clone()),
+        extent,
+        Some(ctx.clone()),
+    )
+    .unwrap();
+    assert!(Arc::ptr_eq(&ctx, &renderer.ctx));
+    drop(ctx);
+    present_color(
+        &replacement,
+        &mut renderer,
+        extent,
+        crate::theme::LIGHT_SURFACE,
+    );
+    #[cfg(feature = "sdf-validation")]
+    super::sdf_validation::check(&renderer.ctx);
     drop(renderer);
     unsafe {
         debug.destroy_debug_utils_messenger(messenger, None);

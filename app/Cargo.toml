@@ -8,6 +8,9 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+sdf-validation = ["dep:gpu-allocator"]
+
 [dependencies]
 ruserbox-ssh = { path = "../crates/ssh" }
 ruserbox-storage = { path = "../crates/storage" }
@@ -16,9 +19,15 @@ ruserbox-storage = { path = "../crates/storage" }
 android-activity = { version = "=0.6.1", features = ["native-activity"] }
 ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
 jni = "0.22.4"
+ndk-sys = "0.6"
+ruserbox-fonts = { path = "../crates/fonts" }
+zeroize = "1"
 
 [dev-dependencies]
 ash = { version = "0.38", default-features = false, features = ["loaded", "std", "debug"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpu-allocator = { version = "=0.28.0", default-features = false, features = ["std", "vulkan"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 x11-dl = "2.21"

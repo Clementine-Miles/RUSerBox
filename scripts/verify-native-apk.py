@@ -36,7 +36,7 @@ def verify(apk):
     require("native-code: 'arm64-v8a'" in badging, "Expected arm64-v8a")
     require("launchable-activity: name='tech.lolli.toolbox.NativeClientActivity'" in badging, "Unexpected launcher")
     manifest = output(aapt, "dump", "xmltree", "--file", "AndroidManifest.xml", apk)
-    for field, value in [("minSdkVersion", "33"), ("allowBackup", "false")]:
+    for field, value in [("minSdkVersion", "33"), ("targetSdkVersion", "36"), ("allowBackup", "false")]:
         require(re.search(rf"android:{field}\(0x[\da-f]+\)={value}$", manifest, re.M), f"Incorrect {field}")
     require(re.search(r"^\s*uses-feature: name='android.hardware.vulkan.version' version='4206592'$", badging, re.M), "Missing required Vulkan 1.3 feature")
 
@@ -46,7 +46,9 @@ def verify(apk):
         require("classes.dex" in members, "Missing Android bytecode")
         dex = Path(temp) / "classes.dex"
         dex.write_bytes(archive.read("classes.dex"))
-        require("'Ltech/lolli/toolbox/NativeClientActivity;'" in output(build_tools / "dexdump", dex), "Missing activity in DEX")
+        dex_dump = output(build_tools / "dexdump", dex)
+        for java_class in ["NativeClientActivity", "ClientKeystore"]:
+            require(f"'Ltech/lolli/toolbox/{java_class};'" in dex_dump, f"Missing {java_class} in DEX")
         libraries = [name for name in members if name.endswith(".so")]
         entry = "lib/arm64-v8a/libruserbox.so"
         require(entry in libraries, "NativeActivity library missing")

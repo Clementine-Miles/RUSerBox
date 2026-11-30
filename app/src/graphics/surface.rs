@@ -11,8 +11,10 @@ pub struct Surface {
 
 impl Surface {
     #[cfg(target_os = "android")]
-    pub fn android(window: &android_activity::ndk::native_window::NativeWindow) -> Result<Self> {
-        let owner = InstanceOwner::new(khr::android_surface::NAME)?;
+    pub fn android(
+        owner: Arc<InstanceOwner>,
+        window: &android_activity::ndk::native_window::NativeWindow,
+    ) -> Result<Self> {
         let platform = khr::android_surface::Instance::new(&owner.entry, &owner.instance);
         let info = vk::AndroidSurfaceCreateInfoKHR::default().window(window.ptr().as_ptr().cast());
         // A successful creation acquires its own ANativeWindow reference until surface destruction.

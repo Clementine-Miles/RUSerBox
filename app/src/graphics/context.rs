@@ -86,9 +86,25 @@ pub struct Context {
     pub graphics: vk::Queue,
     pub present: vk::Queue,
     pub name: String,
+    #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
+    pub(super) allocator: std::sync::Mutex<Option<gpu_allocator::vulkan::Allocator>>,
 }
 
 impl Context {
+    pub fn supports_surface(&self, surface: &Surface) -> Result<bool> {
+        if !Arc::ptr_eq(&self.instance, &surface.owner) {
+            return Ok(false);
+        }
+        let present = unsafe {
+            surface.api.get_physical_device_surface_support(
+                self.physical,
+                self.families[1],
+                surface.handle,
+            )?
+        };
+        Ok(present && surface.settings(self.physical)?.is_some())
+    }
+
     pub fn new(surface: &Surface) -> Result<Arc<Self>> {
         let instance = &surface.owner.instance;
         let mut probe_only = None;
@@ -180,7 +196,7 @@ impl Context {
             let device = unsafe { instance.create_device(physical, &info, None)? };
             let graphics = unsafe { device.get_device_queue(g, 0) };
             let present = unsafe { device.get_device_queue(p, 0) };
-            return Ok(Arc::new(Self {
+            let context = Self {
                 instance: surface.owner.clone(),
                 physical,
                 device,
@@ -188,7 +204,26 @@ impl Context {
                 graphics,
                 present,
                 name,
-            }));
+                #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
+                allocator: std::sync::Mutex::new(None),
+            };
+            #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
+            {
+                use gpu_allocator::{
+                    AllocationSizes,
+                    vulkan::{Allocator, AllocatorCreateDesc},
+                };
+                let allocator = Allocator::new(&AllocatorCreateDesc {
+                    instance: instance.clone(),
+                    device: context.device.clone(),
+                    physical_device: physical,
+                    debug_settings: Default::default(),
+                    buffer_device_address: false,
+                    allocation_sizes: AllocationSizes::new(1024 * 1024, 1024 * 1024),
+                })?;
+                *context.allocator.lock().unwrap() = Some(allocator);
+            }
+            return Ok(Arc::new(context));
         }
         if let Some(name) = probe_only {
             return Err(format!("Vulkan 1.3 surface ready on {name}; this development renderer requires swapchain presentation fences").into());
@@ -199,6 +234,11 @@ impl Context {
 
 impl Drop for Context {
     fn drop(&mut self) {
+        #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
+        self.allocator
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         unsafe { self.device.destroy_device(None) }
     }
 }
