@@ -2622,6 +2622,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sbm_native"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "sbm_parser",
+]
+
+[[package]]
 name = "sbm_parser"
 version = "0.1.0"
 dependencies = [
@@ -2798,6 +2806,16 @@ checksum = "66cf8fedced2fcf12406bcb34223dffb92eaf34908ede12fed414c82b7f00b3e"
 dependencies = [
  "base16ct",
  "serde",
+]
+
+[[package]]
+name = "server_box_monitor"
+version = "0.1.0"
+dependencies = [
+ "redb",
+ "rkyv",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

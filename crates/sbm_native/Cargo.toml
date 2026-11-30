@@ -1,0 +1,10 @@
+[package]
+name = "sbm_native"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+description = "Native Linux collection for the RUSerBox Monitor"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+sbm_parser = { path = "../sbm_parser" }

@@ -6,12 +6,14 @@ members = [
     "app",
     "crates/fonts",
     "crates/sbm_ffi",
+    "crates/sbm_native",
     "crates/sbm_parser",
     "crates/sbm_redfish",
     "crates/sbm_virt",
     "crates/ssh",
     "crates/storage",
     "crates/terminal",
+    "monitor",
 ]
 exclude = [".pub-cache", "tools/migration"]
 

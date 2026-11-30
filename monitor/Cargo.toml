@@ -1,0 +1,12 @@
+[package]
+name = "server_box_monitor"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+redb = "=5.0.0"
+rkyv = { version = "=0.8.18", default-features = false, features = ["std", "bytecheck", "little_endian", "aligned", "pointer_width_32"] }
+thiserror = "2"
+tempfile = "3.27.0"
