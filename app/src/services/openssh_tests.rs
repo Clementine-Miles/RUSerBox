@@ -736,6 +736,93 @@ impl OpenSsh {
 
 #[tokio::test]
 #[ignore = "requires Linux OpenSSH sshd, ssh-keygen, and a usable local account"]
+async fn openssh_pty_shell_transports_terminal_type_resize_and_input() {
+    let f = OpenSsh::new().await;
+    f.certificate("127.0.0.1", "-1h:+1h", true, &[]);
+    let script = f.keys.path().join("pty-fixture.sh");
+    fs::write(
+        &script,
+        "set -e\ntest -t 0\nstty -echo\nprintf 'ready\\n'\nIFS= read -r line\n\
+         printf 'term=%s dims=%s input=%s\\n' \"$TERM\" \"$(stty size)\" \"$line\"\n",
+    )
+    .unwrap();
+    let config = fs::read_to_string(&f.config).unwrap().replace(
+        "ForceCommand printf fixture-openssh",
+        &format!("ForceCommand sh {}", script.display()),
+    );
+    fs::write(&f.config, config).unwrap();
+    let store = Arc::new(
+        ClientStore::create(&f.keys.path().join("client.redb"), &TestDevice::default()).unwrap(),
+    );
+    let (factory, prompts) = super::connection_factory(store);
+    drop(prompts);
+    let slot = SessionSlot::default();
+    let login = f.login().await;
+    let sshd = f.serve();
+    let mut session = factory
+        .open_pty(
+            &slot,
+            login,
+            ConnectionRoute::default(),
+            &f.policy,
+            PtyRequest {
+                term: "vt100",
+                size: PtySize {
+                    columns: 80,
+                    rows: 24,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
+            },
+        )
+        .await
+        .unwrap();
+    let (output, input) = session.io();
+    let mut bytes = Vec::new();
+    let mut status = None;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !bytes.ends_with(b"ready\r\n") {
+            match output.wait().await.unwrap() {
+                ChannelMsg::Data { data } => bytes.extend_from_slice(&data),
+                ChannelMsg::WindowAdjusted { .. } => {}
+                message => panic!("expected startup output, got {message:?}"),
+            }
+        }
+        input
+            .resize(PtySize {
+                columns: 90,
+                rows: 30,
+                pixel_width: 900,
+                pixel_height: 600,
+            })
+            .await
+            .unwrap();
+        input.send(b"fixture input\n").await.unwrap();
+        while let Some(message) = output.wait().await {
+            match message {
+                ChannelMsg::Data { data } => bytes.extend_from_slice(&data),
+                ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        bytes,
+        b"ready\r\nterm=vt100 dims=30 90 input=fixture input\r\n"
+    );
+    assert_eq!(status, Some(0));
+    session.disconnect().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), sshd)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Linux OpenSSH sshd, ssh-keygen, and a usable local account"]
 async fn openssh_host_ca_and_encrypted_ed25519_rsa_ecdsa_user_keys() {
     let f = OpenSsh::new().await;
     f.certificate("127.0.0.1", "-1h:+1h", true, &[]);

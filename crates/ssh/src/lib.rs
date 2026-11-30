@@ -1,6 +1,7 @@
 //! Native SSH transport. All sessions run on the caller's Tokio runtime.
 mod attempt;
 mod auth;
+mod pty;
 mod route;
 mod trust;
 
@@ -16,6 +17,7 @@ pub use attempt::{AttemptId, Phase, SessionSlot, State};
 #[cfg(unix)]
 pub use auth::AgentBindingPolicy;
 pub use auth::{Credential, KeyboardChallenge, KeyboardQuestion};
+pub use pty::{PtyInput, PtyOutput, PtyRequest, PtySession, PtySize};
 pub use route::{ConnectionRoute, Login, ProxyLogin, Socks5Proxy};
 use trust::Verifier;
 pub use trust::{HostAuthority, HostKeyPrompt, HostKeyPrompts, KnownHostKey, KnownHosts, PinScope};
@@ -56,6 +58,16 @@ pub enum Error {
     InvalidKey,
     #[error("SSH session channel was refused")]
     ChannelRejected,
+    #[error("invalid SSH terminal type or dimensions")]
+    InvalidPty,
+    #[error("SSH server refused the PTY request")]
+    PtyRejected,
+    #[error("SSH server refused the remote shell request")]
+    ShellRejected,
+    #[error("SSH channel closed")]
+    ChannelClosed,
+    #[error("SSH server exceeded the PTY startup output limit")]
+    PtyStartupLimit,
     #[error("SSH connection attempt was cancelled")]
     Cancelled,
     #[error("SSH connection attempt timed out")]
@@ -186,21 +198,37 @@ struct Connected {
 /// A confirmed SSH session channel. The application service consumes its
 /// ordered messages and owns terminal input, output and backpressure.
 pub struct Session {
-    lease: Lease,
+    lifetime: SessionLifetime,
     channel: Channel<client::Msg>,
+}
+
+struct SessionLifetime {
+    lease: Lease,
     observer: tokio::task::JoinHandle<()>,
 }
 
 impl Session {
     pub fn attempt_id(&self) -> AttemptId {
-        self.lease.0.id
+        self.lifetime.attempt_id()
     }
     pub fn channel(&mut self) -> &mut Channel<client::Msg> {
         &mut self.channel
     }
     /// Close the transport and wait until the SSH driver releases its resources.
     pub async fn disconnect(self) -> Result<(), Error> {
+        self.lifetime.disconnect(self.channel).await
+    }
+}
+
+impl SessionLifetime {
+    fn attempt_id(&self) -> AttemptId {
+        self.lease.0.id
+    }
+
+    async fn disconnect(self, channel_io: impl Send) -> Result<(), Error> {
         self.lease.0.finish(Phase::Disconnected);
+        // The driver may be waiting to deliver to a full channel receive queue.
+        drop(channel_io);
         self.observer.await.map_err(|_| Error::Protocol)
     }
 }
@@ -237,18 +265,60 @@ impl ConnectionFactory {
         route: ConnectionRoute,
         policy: &ConnectionPolicy,
     ) -> Result<Session, Error> {
+        let (session, _) = self.open_session(slot, target, route, policy, None).await?;
+        Ok(session)
+    }
+
+    /// Opens a verified routed connection, allocates a PTY and starts a remote shell.
+    /// Both channel requests must be acknowledged within the connection deadline.
+    pub async fn open_pty(
+        &self,
+        slot: &SessionSlot,
+        target: Login,
+        route: ConnectionRoute,
+        policy: &ConnectionPolicy,
+        request: PtyRequest<'_>,
+    ) -> Result<PtySession, Error> {
+        let (session, pending) = self
+            .open_session(slot, target, route, policy, Some(request))
+            .await?;
+        Ok(PtySession::new(session, pending))
+    }
+
+    async fn open_session(
+        &self,
+        slot: &SessionSlot,
+        target: Login,
+        route: ConnectionRoute,
+        policy: &ConnectionPolicy,
+        pty: Option<PtyRequest<'_>>,
+    ) -> Result<(Session, pty::StartupOutput), Error> {
         let lease = slot.begin();
         let attempt = &lease.0;
+        let establish = async {
+            if let Some(request) = pty {
+                request.validate()?;
+            }
+            let mut connection = self.establish(attempt, target, route, policy).await?;
+            let pending = match pty {
+                Some(request) => pty::start(&mut connection.channel, request).await?,
+                None => pty::StartupOutput::default(),
+            };
+            Ok((connection, pending))
+        };
         let result = tokio::select! {
             biased;
             _ = attempt.cancel.cancelled() => Err(Error::Cancelled),
-            result = tokio::time::timeout(policy.timeout, self.establish(attempt, target, route, policy)) => result.unwrap_or(Err(Error::Timeout)),
+            result = tokio::time::timeout(policy.timeout, establish) => result.unwrap_or(Err(Error::Timeout)),
         };
-        let Connected {
-            handle,
-            parents,
-            channel,
-        } = match result {
+        let (
+            Connected {
+                handle,
+                parents,
+                channel,
+            },
+            pending,
+        ) = match result {
             Ok(connection) => connection,
             Err(error) => {
                 return Err(if attempt.finish(Phase::Failed(error)) {
@@ -270,11 +340,13 @@ impl ConnectionFactory {
                 let _ = parent.await;
             }
         });
-        Ok(Session {
-            lease,
-            channel,
-            observer,
-        })
+        Ok((
+            Session {
+                lifetime: SessionLifetime { lease, observer },
+                channel,
+            },
+            pending,
+        ))
     }
 
     async fn establish(

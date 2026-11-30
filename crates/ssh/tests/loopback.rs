@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use ruserbox_ssh::*;
 use russh::keys::{HashAlg, PrivateKey, ssh_key::private::Ed25519Keypair};
-use russh::{Channel, ChannelId, ChannelMsg, server};
+use russh::{Channel, ChannelId, ChannelMsg, Pty, server};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, oneshot};
@@ -215,6 +215,16 @@ struct Peer {
     auth_gate: Option<Arc<Notify>>,
     open_gate: Option<Arc<Notify>>,
     refuse_channel: bool,
+    pty: Option<PtyPeer>,
+}
+
+#[derive(Default)]
+struct PtyPeer {
+    refuse_pty: bool,
+    refuse_shell: bool,
+    flood_startup: bool,
+    stall_shell: Option<Arc<Notify>>,
+    stall_input: Option<(Arc<Notify>, Arc<Notify>)>,
 }
 
 impl server::Handler for Peer {
@@ -293,6 +303,13 @@ impl server::Handler for Peer {
         command: &[u8],
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
+        if command == b"flood fixture" {
+            session.channel_success(ch)?;
+            for _ in 0..256 {
+                session.data(ch, b"flood".as_slice())?;
+            }
+            return Ok(());
+        }
         if command != b"fixture" {
             return session.channel_failure(ch);
         }
@@ -300,6 +317,84 @@ impl server::Handler for Peer {
         session.data(ch, b"first ".as_slice())?;
         session.data(ch, "界".as_bytes())?;
         session.exit_status_request(ch, 7)?;
+        session.eof(ch)?;
+        session.close(ch)
+    }
+
+    async fn pty_request(
+        &mut self,
+        ch: ChannelId,
+        term: &str,
+        columns: u32,
+        rows: u32,
+        pixel_width: u32,
+        pixel_height: u32,
+        _: &[(Pty, u32)],
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        let pty = self.pty.as_ref().expect("unexpected PTY request");
+        assert_eq!(term, "vt100");
+        assert_eq!([columns, rows, pixel_width, pixel_height], [80, 24, 0, 0]);
+        if pty.refuse_pty {
+            return session.channel_failure(ch);
+        }
+        if pty.flood_startup {
+            for _ in 0..100 {
+                session.data(ch, b"flood".as_slice())?;
+            }
+        }
+        session.data(ch, b"prefix ".as_slice())?;
+        session.channel_success(ch)
+    }
+
+    async fn shell_request(
+        &mut self,
+        ch: ChannelId,
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        let pty = self.pty.as_ref().expect("unexpected shell request");
+        assert!(!pty.refuse_pty);
+        if let Some(started) = &pty.stall_shell {
+            started.notify_one();
+            return Ok(());
+        }
+        if pty.refuse_shell {
+            return session.channel_failure(ch);
+        }
+        let unicode = "界".as_bytes();
+        session.data(ch, &unicode[..1])?;
+        session.channel_success(ch)?;
+        session.data(ch, &unicode[1..])
+    }
+
+    async fn window_change_request(
+        &mut self,
+        ch: ChannelId,
+        columns: u32,
+        rows: u32,
+        pixel_width: u32,
+        pixel_height: u32,
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        assert_eq!(
+            [columns, rows, pixel_width, pixel_height],
+            [90, 30, 900, 600]
+        );
+        session.data(ch, b"resized".as_slice())
+    }
+
+    async fn data(
+        &mut self,
+        ch: ChannelId,
+        data: &[u8],
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        if let Some((started, release)) = self.pty.as_ref().and_then(|pty| pty.stall_input.as_ref())
+        {
+            started.notify_one();
+            release.notified().await;
+        }
+        session.data(ch, data.to_vec())?;
         session.eof(ch)?;
         session.close(ch)
     }
@@ -336,11 +431,19 @@ impl Fixture {
         let listener = self.listener.clone();
         tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
+            let mut config = server::Config::default();
+            if handler
+                .pty
+                .as_ref()
+                .is_some_and(|pty| pty.stall_input.is_some())
+            {
+                config.window_size = 1024;
+            }
             let config = server::Config {
                 keys: vec![key(seed)],
                 auth_rejection_time: Duration::ZERO,
                 auth_rejection_time_initial: Some(Duration::ZERO),
-                ..Default::default()
+                ..config
             };
             if let Ok(running) = server::run_stream(Arc::new(config), socket, handler).await {
                 let _ = running.await;
@@ -359,6 +462,29 @@ impl Fixture {
                 .open(&slot, &host, "fixture", credential, &policy)
                 .await
         })
+    }
+    async fn open_pty(&self) -> Result<PtySession, Error> {
+        self.factory
+            .open_pty(
+                &self.slot,
+                Login {
+                    host: self.host.clone(),
+                    user: "fixture".into(),
+                    credential: password(),
+                },
+                ConnectionRoute::default(),
+                &self.policy,
+                PtyRequest {
+                    term: "vt100",
+                    size: PtySize {
+                        columns: 80,
+                        rows: 24,
+                        pixel_width: 0,
+                        pixel_height: 0,
+                    },
+                },
+            )
+            .await
     }
     fn pin(&self, seed: u8) {
         let scope = PinScope {
@@ -383,6 +509,176 @@ impl Fixture {
             .unwrap();
         id
     }
+}
+
+#[tokio::test]
+async fn pty_keeps_pre_acknowledgment_output_in_order_and_carries_input_and_resize() {
+    let f = Fixture::new().await;
+    f.pin(1);
+    let peer = f.peer(
+        1,
+        Peer {
+            pty: Some(PtyPeer::default()),
+            ..Default::default()
+        },
+    );
+    let mut session = within(f.open_pty()).await.unwrap();
+    let state = f.slot.subscribe();
+    assert_eq!(state.borrow().id, Some(session.attempt_id()));
+    assert_eq!(state.borrow().phase, Phase::Connected);
+    let (output, input) = session.io();
+    within(input.resize(PtySize {
+        columns: 90,
+        rows: 30,
+        pixel_width: 900,
+        pixel_height: 600,
+    }))
+    .await
+    .unwrap();
+    within(input.send(b"input")).await.unwrap();
+    let mut bytes = Vec::new();
+    loop {
+        match within(output.wait()).await.unwrap() {
+            ChannelMsg::Data { data } => bytes.extend_from_slice(&data),
+            ChannelMsg::Eof => continue,
+            ChannelMsg::Close => break,
+            message => panic!("unexpected message {message:?}"),
+        }
+    }
+    assert_eq!(bytes, "prefix 界resizedinput".as_bytes());
+    assert_eq!(input.send(b"closed").await, Err(Error::ChannelClosed));
+    within(session.disconnect()).await.unwrap();
+    assert_eq!(state.borrow().phase, Phase::Disconnected);
+    within(peer).await.unwrap();
+}
+
+#[tokio::test]
+async fn pty_startup_reports_both_denials_and_bounds_unacknowledged_output() {
+    let f = Fixture::new().await;
+    f.pin(1);
+    for (pty, expected) in [
+        (
+            PtyPeer {
+                refuse_pty: true,
+                ..Default::default()
+            },
+            Error::PtyRejected,
+        ),
+        (
+            PtyPeer {
+                refuse_shell: true,
+                ..Default::default()
+            },
+            Error::ShellRejected,
+        ),
+        (
+            PtyPeer {
+                flood_startup: true,
+                ..Default::default()
+            },
+            Error::PtyStartupLimit,
+        ),
+    ] {
+        let peer = f.peer(
+            1,
+            Peer {
+                pty: Some(pty),
+                ..Default::default()
+            },
+        );
+        assert_eq!(within(f.open_pty()).await.err(), Some(expected));
+        assert_eq!(f.slot.subscribe().borrow().phase, Phase::Failed(expected));
+        within(peer).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn pending_pty_shell_acknowledgment_is_timed_out_or_cancelled() {
+    let mut f = Fixture::new().await;
+    f.pin(1);
+    f.policy.timeout = Duration::from_secs(2);
+    for cancel in [true, false] {
+        let started = Arc::new(Notify::new());
+        let peer = f.peer(
+            1,
+            Peer {
+                pty: Some(PtyPeer {
+                    stall_shell: Some(started.clone()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        let state = f.slot.subscribe();
+        let (result, ()) = within(async {
+            tokio::join!(f.open_pty(), async {
+                started.notified().await;
+                assert_eq!(state.borrow().phase, Phase::OpeningChannel);
+                if cancel {
+                    f.slot.cancel();
+                }
+            })
+        })
+        .await;
+        let (error, phase) = if cancel {
+            (Error::Cancelled, Phase::Disconnected)
+        } else {
+            (Error::Timeout, Phase::Failed(Error::Timeout))
+        };
+        assert_eq!(result.err(), Some(error));
+        assert_eq!(state.borrow().phase, phase);
+        within(peer).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn abandoning_a_flow_controlled_pty_write_closes_the_attempt() {
+    let f = Fixture::new().await;
+    f.pin(1);
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let peer = f.peer(
+        1,
+        Peer {
+            pty: Some(PtyPeer {
+                stall_input: Some((started.clone(), release.clone())),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    let mut session = within(f.open_pty()).await.unwrap();
+    let (_, input) = session.io();
+    let payload = [b'x'; 8192];
+    within(async {
+        tokio::select! {
+            result = input.send(&payload) => panic!("write unexpectedly completed: {result:?}"),
+            _ = started.notified() => {}
+        }
+    })
+    .await;
+    assert_eq!(f.slot.subscribe().borrow().phase, Phase::Disconnected);
+    assert_eq!(input.send(b"abandoned").await, Err(Error::Cancelled));
+    release.notify_one();
+    within(session.disconnect()).await.unwrap();
+    within(peer).await.unwrap();
+}
+
+#[tokio::test]
+async fn disconnect_releases_a_driver_blocked_by_unconsumed_output() {
+    let f = Fixture::new().await;
+    f.pin(1);
+    let peer = f.peer(1, Peer::default());
+    let mut session = within(f.open(password())).await.unwrap().unwrap();
+    session.channel().exec(true, "flood fixture").await.unwrap();
+    assert!(matches!(
+        within(session.channel().wait()).await,
+        Some(ChannelMsg::Success)
+    ));
+    // Give the driver a chance to fill its 100-message receive queue without a consumer.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    within(session.disconnect()).await.unwrap();
+    within(peer).await.unwrap();
 }
 
 #[tokio::test]
