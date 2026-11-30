@@ -1,8 +1,7 @@
 # Architecture
 
-RUSerBox is one Android app: Flutter for the UI, Rust for what is said to a
-server and for native work, Kotlin for the Android integration that needs the
-JVM.
+The released Android client uses Flutter for UI, Rust for server commands
+and native work, and Kotlin for Android integration.
 
 ## Layers
 
@@ -18,18 +17,10 @@ JVM.
 | | `packages/fl_tty` | the shell on this device: PTY (`src/flutter_pty.c`), PRoot, rootfs manifest and installer |
 | Kotlin | `android/app/src/main/kotlin` | foreground service and session notification, transfer notification, quick-settings tile, launcher shortcuts, incoming shares/drops, Linux DocumentsProvider, keyboard shortcut list, per-app language |
 
-Rules that keep the split honest:
-
-- **Rust owns what is said to a server.** Dart never builds a command or
-  parses its output; it calls `sbm_ffi`. New server features start in Rust.
-  (HTTP JSON clients such as the PVE API live in `sbm_virt` too.)
-- Generated code is regenerated, never edited: `flutter_rust_bridge_codegen
-  generate` (output `lib/src/rust`, never run `integrate`), `dart run
-  build_runner build`, `flutter gen-l10n`, `python3 tools/gen_gruvbox.py <ref>`.
-- `flutter_rust_bridge` in `pubspec.yaml`, `crates/sbm_ffi/Cargo.toml` and the
-  installed codegen must be the same version.
-- `ScriptConstants.version` and the `v<N>` in `ScriptConstants.scriptFile` stay
-  equal.
+Server commands, parsers and HTTP APIs such as PVE belong in Rust. Keep
+`ScriptConstants.version` in sync with the `v<N>` in `ScriptConstants.scriptFile`.
+Use the same flutter_rust_bridge version in Dart, Rust and codegen. Regenerate
+bindings under `lib/src/rust` using the existing integration. [Code generation](BUILDING.md#code-generation)
 
 ## Connections
 
@@ -74,19 +65,18 @@ terminal ANSI table (`terminal.dart`) all derive from it.
 
 ## Storage
 
-See [STORAGE.md](STORAGE.md): one encrypted SQLite file (SQLite3MultipleCiphers),
-Drift for DDL only, hand-written synchronous queries, ids as keys, enums by
-name, three-edit schema steps with permanent tests, age-encrypted backups.
+The released client uses a single encrypted SQLite3MultipleCiphers file, Drift
+DDL, synchronous SQL, stable IDs, named enums and age-encrypted backups.
+[Storage and migrations](STORAGE.md)
 
 ## Rust migration status
 
-| Area | Today | Next step |
+| Area | Flutter release | V9 development |
 | --- | --- | --- |
-| Command building, parsing | Rust (`sbm_parser`) | — |
-| Virtualization, Redfish, PVE | Rust | — |
-| SSH record layer, signatures, KDF | Rust (`sbm_ffi`) | — |
-| Backup crypto (age), sync engine | Rust (fl_lib) | — |
-| SSH/SFTP protocol | Dart (dartssh2 fork) | evaluate `russh` behind the same `SSHClient` surface; keep dartssh2 until host keys, agent forwarding, jump hosts, ProxyCommand and SFTP pass the same tests |
-| Terminal emulation | Dart (xterm fork) | evaluate a Rust VT parser (e.g. `vte`) feeding the Dart renderer |
-| Local PTY | C (`fl_tty`) | small and stable; replace only with a tested Rust `rustix`/`nix` PTY |
-| Monitor HTTP client | Dart (dio) | candidate for a Rust client sharing `sbm_parser::protocol` |
+| SSH and SFTP | dartssh2 with native record and signature crypto | russh with host trust, jump routes, SOCKS5 and agent authentication. SFTP and remaining compatibility gates are open. [Networking](NETWORKING.md) |
+| Terminal | xterm.dart | A foot-derived Rust core and GPU glyph pipeline are planned. [Graphics](GRAPHICS.md) |
+| Local shell and PTY | C and PRoot in `fl_tty` | Retire after migration acceptance. Preserve remote PTY and SAF. |
+| Monitor | HTTP/WebSocket via dio | The planned client port will reuse `sbm_parser::protocol` and preserve the wire contract. Independent server work has a separate scope. [Monitor API](monitor-api.md) |
+| Storage | SQLite3MultipleCiphers with Hive import | redb settings and host trust, plus an isolated v44 checker. Full import and Android Keystore remain open. [Storage](STORAGE.md) |
+
+[Native acceptance and regression inventory](TESTING.md)

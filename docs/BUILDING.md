@@ -15,7 +15,7 @@
 Point Flutter at the JDK with `flutter config --jdk-dir <jdk>` and check with
 `flutter doctor -v`; Flutter does not necessarily use `JAVA_HOME`.
 
-## Build
+## Flutter release build
 
 ```sh
 git submodule update --init          # packages/dartssh2, packages/xterm
@@ -34,12 +34,11 @@ is `BuildData.build` (`lib/data/res/build_data.dart`), bumped with
 Any Android ABI other than arm64-v8a is refused (`hook/build.dart`), so an
 x86_64 emulator cannot be targeted; use an arm64 device or emulator image.
 
-Reproducible/F-Droid build: `scripts/release/prepare-fdroid.sh` then
-`FDROID_OFFLINE=true scripts/release/build-fdroid.sh` (unsigned, offline);
-`.github/workflows/android-reproducible.yml` builds twice from different paths
-and compares.
+For an unsigned, offline F-Droid build, run `scripts/release/prepare-fdroid.sh`
+then `FDROID_OFFLINE=true scripts/release/build-fdroid.sh`. The reproducibility
+workflow compares APKs built from different paths. [Workflow](../.github/workflows/android-reproducible.yml)
 
-## Test
+## Flutter and host tests
 
 ```sh
 flutter analyze lib test
@@ -64,9 +63,14 @@ python3 tools/gen_gruvbox.py <ServerBox_Gruvbox_Theme checkout at the pinned rev
 
 ## Native Android development target
 
-The native development target opens a NativeActivity, selects a Vulkan 1.3 device and draws a full-surface background using dynamic rendering. It submits on redraw, resize and resume. The `RUSerBox` logcat tag reports the first presentation and initialization failures. The development rendering path requires presentation fences for teardown. See [GRAPHICS.md](GRAPHICS.md) for the capability check. Host tests exercise the native SSH service. The Android screen currently has no connection controls.
+The ARM64 development target uses NativeActivity, API 33+ and Vulkan 1.3.
+It renders the system theme background. Host tests exercise the native SSH
+service. [Graphics](GRAPHICS.md) · [Networking](NETWORKING.md)
 
-Use Rust 1.98.1, the arm64 Rust target, JDK 25, NDK 28.2.13676358 and Android build-tools 36.1.0. Install Android SDK platforms 35 and 36. cargo-apk2 probes installed platforms in the NDK-supported range (through 35), then uses platform 36 for the app manifest and Java compilation. Point `JAVA_HOME`, `ANDROID_HOME` and `ANDROID_NDK_HOME` at those installations, with the JDK and Cargo executables on PATH.
+Use Rust 1.98.1, JDK 25, NDK 28.2.13676358 and build-tools 36.1.0. Install SDK
+platforms 35 and 36. cargo-apk2 probes 35 for NDK compatibility and uses 36
+for the manifest and Java compilation. Set `JAVA_HOME`, `ANDROID_HOME` and
+`ANDROID_NDK_HOME`, and put the JDK and Cargo executables on PATH.
 
 ```sh
 rustup target add --toolchain 1.98.1 aarch64-linux-android
@@ -77,6 +81,12 @@ cargo ndk -t arm64-v8a --platform 33 build --locked --manifest-path app/Cargo.to
 python3 scripts/verify-native-apk.py target/debug/apk/ruserbox.apk
 ```
 
-The debug APK uses the local Android debug key. Its manifest specifies the existing application ID and versionCode 193103, above the agent-authentication build (193003) and shipping Flutter client (192503). It declares Android's Internet permission for the SSH service. Release upgrade testing requires the existing release signing lineage and a recoverable copy of the old data. A device with an unrelated signing identity needs the export/import path before switching installations.
+The build uses the local debug key and the existing application ID
+`tech.lolli.toolbox`. An in-place release upgrade requires the original signing
+lineage and a recoverable encrypted export. Migrating between signing
+identities requires export and import.
 
-On a dedicated compatible test device, install the debug APK with `adb -s SERIAL install -r target/debug/apk/ruserbox.apk` and launch with `adb -s SERIAL shell am start -n tech.lolli.toolbox/.NativeClientActivity`. Check `adb -s SERIAL logcat -s RUSerBox` through rotation, background and resume. See [the migration gates](TESTING.md) for the scope of these checks.
+On a dedicated compatible device, run `adb -s SERIAL install -r target/debug/apk/ruserbox.apk`
+and `adb -s SERIAL shell am start -n tech.lolli.toolbox/.NativeClientActivity`.
+Check `adb -s SERIAL logcat -s RUSerBox` during rotation, background and resume.
+[Acceptance gates](TESTING.md#remaining-device-checks)

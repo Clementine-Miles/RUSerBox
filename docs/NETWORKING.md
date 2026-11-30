@@ -1,6 +1,6 @@
 # Native SSH connections
 
-The Flutter client implements the shipping connection and Monitor contracts described in [ARCHITECTURE.md](ARCHITECTURE.md) and [monitor-api.md](monitor-api.md). The native development client now has an application service for opening a verified SSH session channel. The Android screen still displays the Vulkan surface. It has no host editor or terminal input path yet.
+The native development client opens verified SSH channels through an application service. The host editor and Android terminal input remain pending. [Shipping architecture](ARCHITECTURE.md#connections) · [Monitor API](monitor-api.md)
 
 ## Attempts and channel ownership
 
@@ -10,9 +10,7 @@ russh spawns its network driver before returning its handle. The attempt retains
 
 ## Trust and authentication
 
-The application injects an opened, unlocked client store. On first use, the prompt contains the profile ID, endpoint, port, key algorithm and OpenSSH SHA256 fingerprint. The connection stores the full SSH wire key after explicit confirmation. A concurrent confirmation may accept an identical key. A conflicting key, a pin storage error or a disposed prompt prevents authentication. Reconnecting prefers algorithms already pinned for that endpoint. A mismatch fails the attempt and preserves the existing pin.
-
-A v44 profile may have an imported SHA256 fingerprint without an endpoint-bound wire key. A matching fingerprint marks the prompt as an imported match and requires confirmation of the current endpoint. A different fingerprint fails before authentication. Unusable historical pins require trust review. The source encodings and concurrent-write behavior are documented in [STORAGE.md](STORAGE.md).
+First-use prompts identify the profile, endpoint, port, SSH algorithm and SHA256 fingerprint. Authentication follows explicit confirmation and a durable pin. Reconnects prefer pinned algorithms. A mismatch, store error or disposed prompt ends the attempt. Imported v44 fingerprints require endpoint confirmation before becoming wire-key pins. [Stored pins and import](STORAGE.md#ssh-host-pins)
 
 Host CA rules support comma-separated patterns, `*`, `?`, negation and bracketed non-default ports. For an endpoint covered by a rule the client requires a host certificate and checks the signer, signature, validity interval, type, critical options and host principal. An empty principal list matches any host within the configured authority's scope, following the shipping client's behavior.
 
@@ -26,4 +24,4 @@ The Unix agent credential takes an explicit absolute socket path that the applic
 
 SOCKS5 supports IPv4, IPv6 and proxy-resolved hostnames. A username/password configuration offers only that method. The client reads exactly the bind-address reply and leaves the SSH identification bytes in the stream. RFC 1929 transmits the proxy password on the connection to the proxy. Link-local IPv6 scope identifiers have no representation in a SOCKS5 IP address.
 
-Connection reuse, multiple authentication methods per login, opt-in agent forwarding, local and remote forwarding listeners, SFTP/SAF, trust replacement UI and Monitor fallback have separate gates. The native route accepts an explicit chain. Importing the old client's alternative jump candidates and local-process ProxyCommand profiles still needs a migration path.
+Connection reuse, multiple authentication methods per login, opt-in agent forwarding, local and remote forwarding listeners, SFTP/SAF, trust replacement UI and Monitor fallback have separate gates. Migration of alternate jump candidates and local-process ProxyCommand profiles also remains open.

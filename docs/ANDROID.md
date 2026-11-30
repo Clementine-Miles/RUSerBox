@@ -1,40 +1,27 @@
-# Android
+# Android integration in the Flutter client
 
-- **Surviving the background is the foreground service and nothing else** (#1287). `bgRun` keeps the poll timer scheduled, but a frozen process runs no timers. `TermSessionManager` is the single owner of the decision (`_serviceWanted` = something is connected, or the app is backgrounded with `bgRun` on):
-  - **Start on the activity's `onPause`, never on `paused`.** Android 12+ refuses to start a foreground service for an app already in the background, and Flutter's `paused` comes from `onStop`, by which point it is. `MainActivity.onPause` starts the keep-alive itself (from `bgRun`, pushed by `setKeepAliveInBackground`) while the activity is still visible: a request made by Dart on `activityPaused` can land after `onStop` when the UI isolate is busy, and is refused. `onPause`/`onResume` also send `activityPaused`/`activityResumed`, which drive `setBackgrounded`. Not Flutter's `inactive`/`resumed`: they also follow window focus, so the notification shade used to post and take down the keep-alive notification on every pull.
-  - **Never stop while backgrounded** — the one direction that cannot be undone from there: the process is cached, frozen, and every connection dies with nothing able to restart it. So the service is held even at zero connections, and the session payload carries `keepAlive` (an empty list used to make the native side cancel its notification).
-  - No notification permission means no foreground service means no background at all. The settings page says so under `bgRun` rather than leaving connections dropping for no visible reason.
-  - Historical trap: `MethodChans.startService`/`stopService` were gated on a `fgService` setting whose switch was commented out of the settings page and later deleted with it, so both calls did nothing for over a year and only `updateSessions`' side effect ever promoted the service.
-- Release signing: `scripts/release/android-signing.sh` reads the keystore from 1Password (`OP_SERVICE_ACCOUNT_TOKEN` in CI) and hands Gradle the keystore file and its passwords as `SBX_*`; keys are never committed. Debug-signing fallback is local verification only, enabled explicitly with `-PallowDebugReleaseSigning=true`, never for release artifacts.
-- **arm64-v8a only.** `android/app/build.gradle` filters and excludes every other ABI, and `hook/build.dart` refuses to build Native Assets for one. Every build gets version code `build * 100 + 3`, the code published arm64 APKs already used. `scripts/release/build-android.sh` is the release entry point and `scripts/release/verify-apk.sh` checks the result (ABI, AArch64 ELF, 16 KB LOAD alignment, zipalign, signature, version code).
-- **Reproducibility is checked by hand, not on release.** `android-reproducible.yml` (`workflow_dispatch` only) builds the unsigned F-Droid APKs twice from source directories of different path lengths and requires them byte-identical. Run it before tagging when a change touches `android/`, the build scripts, or a Flutter/NDK/dependency bump: F-Droid rebuilds from this source and compares against the published APK, so a divergence missed here is found by someone else, after the fact.
-  - It runs **weekly on main**, not per pull request — two full Android builds and ~20 minutes is a long time to hold every change touching `lib/`. What breaks reproducibility lands between releases (a Flutter, NDK or Gradle plugin bump), and the tag is the worst moment to find out. `workflow_dispatch` is there for checking a change by hand. If that still leaves too much found late, narrow a `pull_request` trigger to `android/`, `scripts/release/`, `hook/` and the lock files.
-  - **It varies one thing: the build path.** Both jobs are `ubuntu-24.04` on the same day with the same NDK and a pinned `SOURCE_DATE_EPOCH`, so it catches path leakage and nondeterministic ordering but not toolchain drift, locale, timezone or umask. Adding `TZ`, `LC_ALL`, `umask` and `HOME` costs no runtime and is the cheapest way to widen it. What it still cannot catch is F-Droid's environment differing from this one, which needs a rebuild elsewhere.
-- **A test never cleans up with Kotlin's `File.deleteRecursively()`** when the tree holds symlinks: it follows links to directories and deletes what they point at. `GuestPathTest` builds links out of its tree on purpose (`escape -> ../../../../..`, `up -> /`), and its first cleanup did exactly that — on CI it walked the runner for hours, hanging `Android unit tests` from #1586 until fixed in #1588. Use `Files.walkFileTree` (no `FOLLOW_LINKS`), which visits a link as a file. The provider's own `deleteTree` checks `lstat` before descending for the same reason.
-- **System surfaces fed from Dart** (`view/page/home/android_system.dart`, `AndroidSystemSync`): launcher shortcuts to the first servers (`AppShortcuts`, pinned ones disabled when their server goes), the transfer Live Update (`TransferNotification`; Android 16 `ProgressStyle` + promoted ongoing, a progress bar before), the system keyboard shortcut list (`KeyboardShortcuts`, from `KbCommand` as rebound), and the per-app language (`locales_config.xml` must list every ARB; `android_locale_test.dart` checks). At launch the app's language setting is pushed to the system; a change made in system settings is adopted on resume. A running transfer holds the foreground service (`TermSessionManager.setTransferring`).
-- **Incoming content is copied, never passed on as a URI.** Shares (`SEND`, `SEND_MULTIPLE`) and `PROCESS_TEXT` land on `IncomingActivity`, never on `MainActivity`: another app starts them in its own task, where `singleTop` would create a second `MainActivity` and a second engine. It copies, leaves the payload in the in-process `IncomingInbox`, and brings the app forward with an action that carries nothing (MainActivity is exported). Drops (`DropListener`, which replaces `desktop_drop`'s listener because that one releases the grant before anything reads) are copied only when Dart says a target is under them (`DropZones`). Both go through `IncomingFiles`: `content://` only, never this package's own providers, into `cache/incoming/<batch>/`, which Dart deletes when the transfers end (`discardIncomingAfter`) and `purgeStale` sweeps after a day. Text opens as a snippet draft; nothing runs on its own.
-- The Quick Settings tile (`SessionsTileService`) shows `ForegroundService.sessionCount`; tapping it while active is the notification's Stop All (behind `unlockAndRun` on the lock screen).
+## Background sessions
 
-## PRoot and the local userland
+`TermSessionManager` owns the foreground service policy. Keep it running while a session or transfer is active, or while the app is backgrounded with `bgRun` enabled. The session payload carries `keepAlive` so an empty session list can preserve the notification. Background mode requires notification permission.
 
-- proot and its loader ship as `libproot.so` / `libproot-loader.so` in
-  `lib/arm64-v8a`, built by `packages/fl_tty/hook/build.dart` (or ahead of
-  time by `packages/fl_tty/scripts/build-proot-android.sh`, which needs GNU
-  awk). They can only be `execve`d from the extracted native library
-  directory, which is why `jniLibs.useLegacyPackaging = true`: do not switch
-  to mapped, uncompressed libraries without proving proot still runs.
-- The rootfs (aarch64 only) comes from a signed manifest
-  (`packages/fl_tty/assets/rootfs_manifest.json`, `RootfsManifestTrust`);
-  archives are verified, extracted without escaping the guest root, and
-  installed atomically.
-- PRoot is not a container or root: no root, Magisk or privileged permission
-  is assumed. Local processes end if Android kills the app process; a remote
-  Zellij session survives on its server and is re-attached.
+On Android 12+, `MainActivity.onPause` starts the configured keep-alive before `onStop`. Flutter's `paused` event arrives too late. `activityPaused` and `activityResumed` drive `setBackgrounded` without reacting to notification-shade focus changes. The Quick Settings tile reads `ForegroundService.sessionCount` and uses Stop All, with `unlockAndRun` on the lock screen.
 
-## Java and Gradle
+## Android UI and incoming files
 
-- Gradle runs on JDK 27 (Temurin, pinned in CI); the app's Java and Kotlin
-  compile to Java 17 bytecode explicitly, and core library desugaring stays on.
-- `android.builtInKotlin=false` / `android.newDsl=false` stay until the Flutter
-  Gradle plugin and the remaining plugins support AGP 9's built-in Kotlin and
-  new DSL (flutter/flutter#181383, #166550).
+`AndroidSystemSync` updates launcher shortcuts, keyboard shortcut listings, transfer notifications and per-app language. Removed hosts disable their pinned shortcuts. Transfer notifications use Android 16's `ProgressStyle` and promoted ongoing presentation, with a progress bar on earlier versions. Keep `locales_config.xml` in sync with the ARBs. The app pushes its locale at startup and reads Android's setting on resume.
+
+`IncomingActivity` receives shares and `PROCESS_TEXT` in a separate task, then brings the app forward with an empty intent. `DropListener` copies drops only over a Dart `DropZones` target while it holds the URI grant. `IncomingFiles` accepts external `content://` URIs, copies into `cache/incoming/<batch>/` and passes the copy through `IncomingInbox`. Transfer completion removes the batch and `purgeStale` sweeps batches after a day. Shared text opens as a snippet draft.
+
+## PRoot and local files
+
+The build hook packages `libproot.so` and `libproot-loader.so` under `lib/arm64-v8a`. `packages/fl_tty/scripts/build-proot-android.sh` also builds them with GNU awk. Keep `jniLibs.useLegacyPackaging = true` so the extracted files can be executed.
+
+The aarch64 rootfs installer verifies the signed manifest and archives, confines extraction to the guest root and installs atomically. It runs without root privileges. Local processes end with the app process. Remote Zellij sessions remain on the host for reattachment.
+
+Use `Files.walkFileTree` with default options to remove fixture trees that contain symlinks. `File.deleteRecursively()` can follow links out of the fixture. The Linux DocumentsProvider's `deleteTree` checks `lstat` before descending.
+
+## Packaging
+
+Keep bytecode at Java 17 with core library desugaring. `android.builtInKotlin=false` and `android.newDsl=false` remain until the Flutter Gradle plugin and its dependencies support AGP 9's Kotlin integration and DSL. [Flutter issue 181383](https://github.com/flutter/flutter/issues/181383)
+
+Use the arm64 release build and verifier documented in the build guide. The reproducibility workflow runs via `workflow_dispatch` and compares unsigned F-Droid APKs built from two paths using the same toolchain and source epoch. It checks path leakage and nondeterministic output under those conditions. [Building](BUILDING.md) · [Workflow](../.github/workflows/android-reproducible.yml)

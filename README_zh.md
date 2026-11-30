@@ -2,19 +2,11 @@
 
 # RUSerBox
 
-面向 Android（arm64-v8a）的 Linux 服务器管理应用：SSH 与 SFTP、带 Zellij
-持久会话的完整终端、本机 Shell 与 PRoot Linux 环境，以及实时服务器监控。
-界面由 Flutter 绘制；服务器命令、解析与原生逻辑由 Rust 负责；Kotlin 只做
-必要的 Android 集成。
+RUSerBox 是基于 ServerBox 的 Android 服务器管理应用。已发布客户端使用 Flutter、Rust 和 Kotlin。[ServerBox](https://github.com/lollipopkit/flutter_server_box)
 
-RUSerBox 由 [ServerBox](https://github.com/lollipopkit/flutter_server_box)
-精简而来：没有 AI/MCP 功能、桌面/iOS/Web 版本、Windows 服务器后端、
-RDP/VNC 查看器、桌面小部件和主题商店。
+- **安装**　下载 arm64 APK，适用于 Android 7.0（API 24）及以上。覆盖升级需要相同的签名谱系和应用 ID `tech.lolli.toolbox`。[发布页](https://github.com/Clementine-Miles/RUSerBox/releases)
+- **功能**　SSH、SFTP/SCP、Zellij 会话、服务器监控、本地 Shell 和 PRoot，以及加密数据库、生物识别锁、age 备份和 WebDAV 同步。[完整功能列表](README.md#features)
+- **外观**　经典 Gruvbox（中对比度）和 Gruvbox Material（硬／中／软），绿色或蓝色强调色，浅色／深色／跟随系统。终端可选 Hack 或 JetBrainsMono Nerd Font。
+- **开发**　[构建](docs/BUILDING.md) · [架构](docs/ARCHITECTURE.md) · [存储](docs/STORAGE.md) · [V9 验收记录](docs/TESTING.md)
 
-- 安装：从 [Releases](https://github.com/Clementine-Miles/RUSerBox/releases)
-  下载 arm64 APK。应用 ID、数据与签名保持不变，可直接覆盖升级。
-- 要求：64 位 ARM（arm64-v8a，Armv8/Armv9）设备，Android 7.0 及以上。
-- 主题：内置 Gruvbox 与 Gruvbox Material（硬/中/软对比度），绿色或蓝色强调色，
-  浅色/深色/跟随系统。终端字体：Hack 或 JetBrainsMono Nerd Font。
-
-文档见 [docs/](docs/)。许可证：AGPL v3。
+许可证为 AGPL v3。[LICENSE](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)

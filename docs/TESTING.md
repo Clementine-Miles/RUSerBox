@@ -2,22 +2,18 @@
 
 ## Rollback point
 
-On 2026-11-28, the result of `git ls-remote origin refs/heads/main` and the local HEAD were both `bb15c850b1400ae0c4948e06920fb83750dea02c`. The tree diff was empty. This commit identifies the Flutter client and all its migration fixtures. Retrieve it by commit and run `git submodule update --init` to reproduce the source baseline. A source rollback cannot downgrade an installed Android database. Test upgrades on a dedicated device with a recoverable encrypted export.
+The audited Flutter baseline is `bb15c850b1400ae0c4948e06920fb83750dea02c`, verified against `origin/main` on 2026-11-28. Check out that commit and run `git submodule update --init` to reproduce the source. Test installed upgrades on a dedicated device with a recoverable encrypted export.
 
 | Property | Baseline |
 | --- | --- |
 | Client | Flutter/Riverpod, Kotlin, FRB 2.13.0, `server_box` 1.0.1925+1925 |
 | Android | `tech.lolli.toolbox`, arm64-v8a, minimum API 24, release versionCode 192503 |
-| Source dependencies | dartssh2 `d3cbea7cf1946d6b520e2e2b1553793e021138d1`, xterm.dart `dbb85324999bb6e339e364de1f8d2b03af0318e7` |
-| Native workspaces | sbm_parser, sbm_virt, sbm_redfish and sbm_ffi in the root. The backup and sync workspace lives under `packages/fl_lib/rust`. |
-| User data | SQLite3MultipleCiphers, schema 44 in `lib/data/store/schema.dart`. Drift manages DDL. Hive supplies historical input. |
-| Monitor | External HTTP/WebSocket service. Protocol 2, minimum agent 2, minimum client 1. The historical commit `dfb7bede78cda1cff9923e24f309d41b171aead3` contains both `monitor/` and `crates/sbm_native/`. |
-
-The build, architecture, storage and Monitor API documents describe the shipping baseline. The native APK is a development target. A signed build alone establishes neither upgrade compatibility nor runtime behavior.
+| Submodules | dartssh2 `d3cbea7cf1946d6b520e2e2b1553793e021138d1`, xterm.dart `dbb85324999bb6e339e364de1f8d2b03af0318e7` |
+| Root Rust workspace | `sbm_parser`, `sbm_virt`, `sbm_redfish` and `sbm_ffi`. Backup and sync build separately under `packages/fl_lib/rust`. |
+| User data | SQLite3MultipleCiphers schema 44, Drift DDL, historical Hive import. [Storage](STORAGE.md) |
+| Monitor | External HTTP/WebSocket service. Protocol 2, minimum agent 2, minimum client 1. Historical server source at `dfb7bede78cda1cff9923e24f309d41b171aead3` in `monitor/` and `crates/sbm_native/`. [Monitor API](monitor-api.md) |
 
 ## Retained behavior inventory
-
-Paths below identify existing tests or implementation contracts at the rollback point. They give the port a regression target. A passing parser fixture exercises a narrower claim than operating a real host.
 
 | Behavior to preserve | Evidence or device check |
 | --- | --- |
@@ -35,13 +31,12 @@ Paths below identify existing tests or implementation contracts at the rollback 
 | Encrypted DB, biometric lock, historical import and unsupported data | `docs/STORAGE.md`, `test/widget/bio_auth_lock_test.dart`, `test/migration/hive_release_migration_test.dart`, `test/fixtures/hive_v{1466,1480,1491}/`. Verify key cancellation, invalidation and interrupted import against preserved originals. |
 | age export/import, WebDAV, revisions, tombstones, categories and pass-through | `packages/fl_lib/rust`, `test/unit/store/{backup_v2,tombstone,segment_sync}_test.dart`, `test/e2e/{backup_sync,segment_sync}_test.dart`. Preserve IDs, child records, enum names and device-local timestamps. Test against an old peer. |
 
-Local shell, PTY and PRoot still ship in this baseline. Their eventual removal is separate from remote PTY, remote BusyBox compatibility, SSH agent support and SAF. The retired AI, RDP/VNC, widget and theme-store names in migrations and fixtures carry historical meaning.
+The rollback build includes local shell, PTY and PRoot. V9 retires those on-device features. It preserves remote PTY, BusyBox compatibility, SSH Agent and SAF. Historical migrations and their fixtures remain regression inputs.
 
 ## Upstream references
 
-* **foot 1.28.0** at `ab33c9a19d626f8d0ac0bd1adfdba21946ada948`. The full upstream export in Debian's `foot_1.28.0.orig.tar.xz` has SHA-256 `17621ad2e38a83688202117599857212a65434ae0562752a38167537a6c35cbd`. The hash matches the Sources index authenticated by Debian's signed sid InRelease. The commit comes from `xz -dc foot_1.28.0.orig.tar.xz | git get-tar-commit-id`. Direct Codeberg Git access returned HTTP 403. The top-level MIT license credits Daniel Eklöf (2019). The Unicode data carries a separate Unicode notice. Preserve those notices if porting or copying their respective material.
-* Before porting, trace the state transitions in `vt.c`, dispatch in `csi.c`, `osc.c` and `dcs.c`, and the relationships between `grid.c`, `terminal.h`, sixel data and selection. Wayland, process spawning, fcft and SHM stay outside the host core. A complete source export is available for that review. Differential results and parser coverage are pending.
-* **Conduit** at `9cd2ff9174e4ee8e9f0679d1da6aa4aa0edcf742`. Fetched the exact Git object and checked its Apache-2.0 LICENSE and THIRD_PARTY_NOTICES. The connection factory, attempt generation in `terminal_session_controller.dart` and prompt coordinator are design references. Conduit's third-party local-shell binaries have separate licenses.
+- **foot 1.28.0** at `ab33c9a19d626f8d0ac0bd1adfdba21946ada948`. The Codeberg tag and Debian source export agree. Debian's signed source index records SHA-256 `17621ad2e38a83688202117599857212a65434ae0562752a38167537a6c35cbd` for `foot_1.28.0.orig.tar.xz`. Preserve Daniel Eklöf's MIT notice and the Unicode data notice. Use `vt.c`, `csi.c`, `osc.c`, `dcs.c`, `grid.c` and `terminal.h` to trace terminal state, selection and Sixel. Differential testing remains pending.
+- **Conduit** at `9cd2ff9174e4ee8e9f0679d1da6aa4aa0edcf742`. The checkout matches the pin and includes its Apache-2.0 license and third-party notices. Use its connection factory, prompt coordinator and `terminal_session_controller.dart` as design references. Bundled shell binaries carry separate licenses.
 
 ## Android responsibilities at cutover
 
@@ -55,84 +50,43 @@ Local shell, PTY and PRoot still ship in this baseline. Their eventual removal i
 | ImpellerCompatibility | Retire with Flutter after the Vulkan replacement passes device gates. |
 | GuestPath, LinuxDocumentsProvider | Retire with the on-device Linux userland after replacement acceptance. Keep the SFTP document picker. |
 
-## Evidence and remaining gates
+## Test commands
 
-The baseline host commands were `tini -s -- cargo test --locked --workspace --no-fail-fast` and `tini -s -- cargo test --locked --workspace --manifest-path packages/fl_lib/rust/Cargo.toml --no-fail-fast`. On this host the root suite passed 1,342 tests with 13 ignored. The separate workspace passed 120 with one ignored. Tini reaps the detached benchmark processes inside the cloud container.
-
-Record the device model, Android/API version, GPU driver, actual display refresh rate, thermal state, signing identity and workload alongside every device run. Compare the baseline and candidate on the same device for cold start, input-to-display percentiles, output throughput, memory, idle and sustained power. For the candidate, also capture atlas hits/misses, GPU timestamp queries, database growth and write amplification. No device measurements have been recorded.
-
-### First native APK checkpoint
-
-The native target at `539efe7e` built with cargo-apk2 1.5.0, cargo-ndk 4.1.2 and NDK r28c. The APK verifier checked the local debug signature, manifest, launcher DEX class, exported native entry points, ELF LOAD alignment and ZIP alignment. Its uncompressed arm64 library starts at ZIP offset 16384. The native activity currently probes the surface and reports the result through JNI.
-
-| Command | Observed result |
-| --- | --- |
-| `cargo test --locked -p ruserbox` | All three window lifecycle scheduling tests passed. |
-| `cargo ndk -t arm64-v8a --platform 33 clippy --locked --manifest-path app/Cargo.toml -- -D warnings` | Passed for the Android target. |
-| `(cd app && cargo apk2 build --lib)` followed by `python3 scripts/verify-native-apk.py target/debug/apk/ruserbox.apk` | Verified the signed development artifact with versionCode 192603. |
-| `tini -s -- cargo test --locked --workspace --no-fail-fast` | 1,345 passed, 13 ignored in the root workspace. |
-| `flutter analyze --no-pub lib test integration_test` | No issues found with Flutter 3.50.0. |
-| `flutter test --no-pub -r expanded test/migration/hive_release_migration_test.dart` | 45 passed across the 1466, 1480 and 1491 fixtures. These exercise the shipping Hive-to-SQLite migration. The native redb importer is pending. |
-
-ADB listed no attached device. Installation, runtime Vulkan support, physical input, IME composition, SAF, Keystore, accessibility, lifecycle behavior and power have no device results. The development APK does not complete P1 or P2.
-
-### Vulkan presentation checkpoint
-
-Live `main` at `fa87c3118ccb268e07b40f8af675cd5ae6c82f5a` was three commits and eleven changed paths ahead of the Flutter rollback point. The changes introduced the native window probe, its APK packaging and the audit evidence above. No shipping Dart, Kotlin, schema or fixture path changed in that range. A direct clone of Codeberg's foot 1.28.0 tag resolved to the same commit as the Debian export. The Conduit checkout also matched the pin.
-
-The Linux test uses the Android renderer's queue selection, swapchain, recording, legacy submission and present code. Xlib supplies a test window and reads the displayed pixels. The test explicitly enables Khronos core and synchronization validation and fails on a warning, error, pixel mismatch or progress timeout. An unobscured 24-bit X11 display, Vulkan 1.3 driver and Vulkan validation layers are required.
+Run from the repository root. Tini reaps detached benchmark children in containers. A run without the subreaper failed eight benchmark-script tests in this environment. The Vulkan test uses an unobscured 24-bit X11 window, a Vulkan 1.3 driver and Khronos core and synchronization validation. It fails on diagnostics, pixel mismatches or a timeout. OpenSSH interop uses isolated loopback servers and temporary keys. Set `RUSERBOX_SSHD` to override the absolute server path.
 
 ```sh
-cargo test --locked -p ruserbox
-xvfb-run -s '-screen 0 640x480x24' cargo test --locked -p ruserbox present_readback_and_resize -- --ignored --nocapture
-cargo ndk -t arm64-v8a --platform 33 clippy --locked --manifest-path app/Cargo.toml -- -D warnings
-(cd app && cargo apk2 build --lib)
-python3 scripts/verify-native-apk.py target/debug/apk/ruserbox.apk
-```
-
-On Mesa llvmpipe 25.0.7 (LLVM 19.1.7), 24 frames passed pixel comparisons at the origin and the far corner over 80×64, 120×72 and 192×96 windows. The test then submitted 64 frames without intervening readback and retired the final swapchain with presentation fences enabled. Khronos validation 1.4.309 reported zero warnings or errors inside the capture. The four default app host tests, host and Android-target Clippy, and the signed versionCode 192703 APK verifier passed. The APK contains one 16 KiB-aligned arm64 library. The complete root Rust suite passed 1,346 tests with 14 ignored by default, including the separately executed WSI test. The backup/sync workspace passed 120 with one ignored.
-
-Android device acceptance remains open. Check `adb devices -l` before installing on a dedicated device. Collect the GPU/driver name, frame presentation after rotate, resume, and screen unlock, and Android validation logs. The Linux test does not exercise Android native-window ownership, split queue families on hardware, Android GPU loss, power or input latency. The phone's baseline and candidate measurements remain pending.
-
-For versionCode 192803 the pixel test presented the generated dark `#282828` and light `#FBF1C7` backgrounds consecutively at each of the three extents before exercising additional colors. The Mesa run passed with Khronos synchronization validation enabled. The APK signature and 16 KiB alignment checks passed. Delivery of Android's `uiMode` change and the resulting pixels on the phone require a physical-device run.
-
-### Encrypted migration snapshot
-
-`flutter test --no-pub -r expanded test/unit/store/db_rescue_test.dart test/migration/hive_release_migration_test.dart test/widget/backup_password_mismatch_test.dart` passed 72 tests with Flutter 3.50.0. Each of the three read-only Hive fixture sets was imported into a real on-disk v44 database. The encrypted export reopened with the test password and matched every application schema object and every table's rows, including duplicates. The tests also checked SQLite integrity, references and version fields.
-
-A second connection committed a parent and child revision while the exporter was copying the parent. The live database contained the new revisions and the exported database contained both prior revisions. Additional cases cover refused live-file destinations, prior-copy preservation on failure, incorrect and empty passwords, and cancelling the password prompt. Android share-provider handoff, abrupt power loss and subsequent redb import have separate gates.
-
-### Native settings import check
-
-The same 72 Flutter tests passed with `RUSERBOX_V44_CHECKER` pointing to the isolated Linux checker statically linked against SQLite3MultipleCiphers 2.6.1. For releases 1466, 1480 and 1491 the tests supplied a wrong password, then the correct one. They checked the exact retained setting count against the source SQL, inserted one retired key into the disposable migrated copy to exercise exclusion, and compared the encrypted input bytes before and after. The checker compared exact JSON and timestamps after closing and reopening redb. Build instructions and the pinned amalgamation checksum are in [tools/migration](../tools/migration/README.md).
-
-`cargo test --locked -p ruserbox-storage` passed five host tests. They exercise failed provisioning, wrong wrapping keys, altered or truncated envelopes, records moved between keys and databases, an authenticated malformed archive, concurrent writes, and reopening a copied database. `cargo test --locked --workspace --no-fail-fast` passed 1,351 tests with 14 ignored at this revision. The storage library also compiled for `aarch64-linux-android` at API 33. The device Keystore, crash recovery during activation and full client migration remain open.
-
-### Direct native SSH and durable trust
-
-```sh
+tini -s -- cargo test --locked --workspace --no-fail-fast
+tini -s -- cargo test --locked --workspace --manifest-path packages/fl_lib/rust/Cargo.toml --no-fail-fast
 cargo test --locked -p ruserbox-ssh -p ruserbox-storage -p ruserbox
 cargo test --locked -p ruserbox openssh -- --ignored --nocapture
-cargo ndk -t arm64-v8a --platform 33 clippy --locked -p ruserbox -- -D warnings
+xvfb-run -a -s '-screen 0 640x480x24' cargo test --locked -p ruserbox present_readback_and_resize -- --ignored --nocapture
+cargo clippy --locked -p ruserbox -p ruserbox-ssh -p ruserbox-storage --all-targets -- -D warnings
+cargo ndk -t arm64-v8a --platform 33 clippy --locked --manifest-path app/Cargo.toml -- -D warnings
+flutter analyze --no-pub lib test integration_test
+flutter test --no-pub -r expanded test/unit/store/db_rescue_test.dart \
+  test/migration/hive_release_migration_test.dart test/widget/backup_password_mismatch_test.dart
 ```
 
-The direct-connection checkpoint passed eight loopback SSH tests, seven storage tests and four default app tests. The fixtures check ordered bytes and exit status, persistence before auth, conflicting keys, failed writes, password and keyboard-interactive auth, channel refusal, stale attempts and disposal of a displayed trust prompt. A peer that stalls after receiving the SSH key-exchange packet observes EOF on timeout and on cancellation. The storage race leaves one winning pin across a close and reopen.
+Build and verify the APK using the commands in the build guide. For the fixture command, set `RUSERBOX_V44_CHECKER` to the path of the isolated checker built against SQLite3MultipleCiphers 2.6.1. [Native build](BUILDING.md#native-android-development-target) · [Checker build](../tools/migration/README.md#build-on-linux)
 
-Three additional Linux tests ran against OpenSSH 10.0p2 using one-shot servers bound to accepted loopback connections, disposable keys and an isolated authorized-keys file. The native application service authenticated with encrypted Ed25519, RSA and ECDSA OpenSSH keys, verified the host CA and read the expected output and exit status. It rejected a wrong principal, expired certificate, wrong issuer and bare-key downgrade. The first-use test compared the displayed fingerprint with `ssh-keygen`, closed the client store, reopened it with the test device-key provider, connected with the prompt receiver disposed, and rejected a replacement server key. Tests for Android Keystore and the real-device connection UI remain open. Use `RUSERBOX_SSHD` to specify an alternative absolute path to OpenSSH's server executable.
+## Recorded results
 
-The route tests add three host regressions and one OpenSSH interop case. The SOCKS5 peer checked the destination domain and port on the wire and delivered its bind reply and the real SSH banner in a single write. Both authentication modes reached the SSH server. A proxy selecting anonymous access when only password authentication was offered received no credentials or destination request. Route validation caught equivalent IPv6 spellings and duplicate profile IDs. With two independent OpenSSH bastions, the test verified each fingerprint and read command output from the third server. Replacing the middle hop's trusted CA stopped the attempt before the final listener received a connection.
-
-The agent interop test runs an isolated OpenSSH agent with an Ed25519 key restricted by `ssh-add -h` to one of two trusted OpenSSH servers. Both authorize the same public key. After removing the fixture private key from disk, the native client connected to the permitted server, rejected the other server and rejected an unrelated selected identity. A test socket simulating an older agent refused the session-binding extension. The required-binding connection closed immediately. With explicit unbound mode, the client successfully used an unrestricted key through the same socket.
-
-At versionCode 193003, `tini -s -- cargo test --locked --workspace --no-fail-fast` passed 1,364 tests with 19 ignored by default. In separate runs all five OpenSSH cases and the Vulkan pixel-readback test with synchronization validation passed. Clippy passed for the SSH, storage and app targets on Linux and the app on Android. The debug APK verifier checked the signature, manifest, ARM64 library and 16 KiB ELF and ZIP alignment. No physical device was attached.
-
-### v44 host trust on the first native connection
-
-| Command | Result for versionCode 193103 |
+| Checkpoint | Host results |
 | --- | --- |
-| `tini -s -- cargo test --locked --workspace --no-fail-fast` | 1,365 passed, 20 ignored by default. The storage regression covers all three historical SHA256 encodings, invalid or duplicate entries, stable ID scoping, an unrecognized algorithm, a changed setting and a database reopen. |
-| `cargo test --locked -p ruserbox openssh -- --ignored --nocapture` | Six passed against OpenSSH. The new case stopped authentication on a changed fingerprint and on the abbreviated value used by the old fixture. A matching fingerprint required explicit confirmation of the endpoint. Removing it during that prompt prevented insertion. After a successful confirmation and reopen, the same endpoint connected with the prompt receiver closed. |
-| `flutter test --no-pub -r expanded test/unit/store/db_rescue_test.dart test/migration/hive_release_migration_test.dart test/widget/backup_password_mismatch_test.dart` | 72 passed with the isolated, statically linked SQLite3MC checker supplied via `RUSERBOX_V44_CHECKER`. The run used the 1466, 1480 and 1491 fixtures. |
-| Host and ARM64 Clippy, Linux Vulkan readback and APK verification commands above | Passed. The APK carried a debug signature and one ARM64 library. The check covered ELF and ZIP alignment. |
+| Flutter rollback `bb15c850` | Root Rust 1,342 passed, 13 ignored. Separate backup/sync workspace 120 passed, 1 ignored. |
+| Native APK probe `539efe7e`, versionCode 192603 | Three lifecycle tests passed. Root Rust 1,345 passed, 13 ignored. Flutter 3.50.0 analysis clean and 45 Hive migration tests passed on 1466, 1480 and 1491. Debug APK passed manifest, DEX, entry point, signature, and ELF/ZIP alignment checks. Arm64 library at ZIP offset 16384. |
+| Vulkan `48113ed4`, versionCode 192703 | Root Rust 1,346 passed, 14 ignored. Backup/sync workspace 120 passed, 1 ignored. Mesa llvmpipe 25.0.7 (LLVM 19.1.7) displayed 24 frames at 80×64, 120×72 and 192×96. The test checked two pixels per frame, submitted 64 more frames and waited for presentation fences before teardown. No warnings or errors from Khronos validation 1.4.309. |
+| Migration export `bbb6c331` and settings checker `0cac5f14` | 72 Flutter tests passed across the three Hive fixtures. SQLite schema, rows, version fields and references matched the source snapshot, including during concurrent WAL writes. Wrong and empty passwords, live-file destinations and cancelled prompts were covered. Failed exports preserved existing copies. The checker reopened redb and compared exact retained JSON and timestamps, excluded a retired key and verified the input was byte-identical. Five storage tests passed, covering key failures, envelope tampering, authenticated malformed archives, concurrent writes and reopening a copy. Root Rust 1,351 passed, 14 ignored. |
+| System brightness `f501e13c`, versionCode 192803 | The Linux Vulkan run checked dark `#282828` and light `#FBF1C7` at all three extents with synchronization validation. APK signature and alignment passed. |
+| Direct SSH and agent through `7041bb62`, versionCode 193003 | Root Rust 1,364 passed, 19 ignored. Five OpenSSH cases, Linux Vulkan readback, host/Android Clippy and debug APK verification passed. |
+| Imported trust `800fac18`, versionCode 193103 | Root Rust 1,365 passed, 20 ignored. Six OpenSSH cases, 72 Flutter backup/migration tests with the checker, Linux Vulkan readback, host/Android Clippy and the clean-checkout ARM64 debug APK verifier passed. |
 
-The OpenSSH test generates an actual host key and obtains its expected SHA256 fingerprint from `ssh-keygen`. The historical fixtures retain their original abbreviated values. The phone's upgrade flow, Keystore, trust prompt and trust replacement UI still require acceptance. Running the root tests directly in this container previously left detached benchmark children unreaped and failed eight benchmark-script tests. The documented Tini invocation supplied the subreaper and passed the complete suite.
+The direct SSH checkpoint passed eight loopback, seven storage and four app tests. Coverage includes password and keyboard-interactive auth, ordered output and exit status, channel refusal, stale attempts, disposed prompts and conflicting pin writes. A stalled peer observed EOF after timeout or cancellation. OpenSSH 10.0p2 tests cover encrypted Ed25519/RSA/ECDSA keys, CA checks, pin persistence and key changes, two verified jump hosts, a destination-constrained agent key and the explicit legacy agent mode. SOCKS5 fixtures verify banner preservation and refusal of auth downgrades before sending credentials or a destination. Route tests reject repeated IDs and equivalent endpoints. A wrong middle-hop CA stopped the two-jump test before the destination received a connection.
+
+For imported trust, a real key identified by `ssh-keygen` required endpoint confirmation. A changed key, an abbreviated historical fingerprint or a pin removed during the prompt blocked authentication. After confirmation and a database reopen, the original endpoint connected without a new prompt.
+
+## Remaining device checks
+
+The recorded runs had no Android device attached. Check installation and upgrade with the release signing lineage, Vulkan features and synchronization logs, rotation/background/resume, `uiMode`, physical keys and Chinese IME, accessibility, SAF, Android Keystore, cross-signature import and power-loss recovery. Release Vulkan support for devices without presentation fences remains open. [Graphics](GRAPHICS.md#presentation-completion)
+
+Record device, API, GPU/driver, refresh rate, thermal state, signing identity and workload. On the same device compare baseline and candidate cold start, input-to-display p50/p95/p99, throughput, CPU/GPU memory and idle/sustained power. Record candidate glyph cache hits/misses, GPU timings, database growth and write amplification.
