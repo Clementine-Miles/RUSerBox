@@ -8,7 +8,7 @@ use std::{
 
 use ruserbox_ssh::{
     ChannelMsg, ConnectionFactory, ConnectionPolicy, ConnectionRoute, Login, PtyInput, PtyOutput,
-    PtyRequest, PtySession, SessionSlot,
+    PtyRequest, PtySession, PtySize, SessionSlot,
 };
 use ruserbox_terminal::{
     Cell, Cursor, Dimensions, Key, Modes, Modifiers, MouseEvent, Terminal, TerminalEvent,
@@ -55,6 +55,7 @@ pub struct Status {
 pub enum InteractionError {
     Busy,
     Closed,
+    InvalidSize,
     UnsupportedInput,
     TextTooLarge,
 }
@@ -82,6 +83,7 @@ enum Action {
 
 pub struct TerminalControl {
     requests: mpsc::Sender<Action>,
+    sizes: watch::Sender<PtySize>,
     status: watch::Receiver<Status>,
     final_view: Arc<OnceLock<Arc<Snapshot>>>,
 }
@@ -89,6 +91,23 @@ pub struct TerminalControl {
 impl TerminalControl {
     pub fn subscribe(&self) -> watch::Receiver<Status> {
         self.status.clone()
+    }
+
+    /// Schedule the latest viewport size. A newer size replaces a queued one.
+    /// The snapshot revision reports the size applied to the local grid.
+    pub fn resize(&self, size: PtySize) -> Result<(), InteractionError> {
+        dimensions(size).ok_or(InteractionError::InvalidSize)?;
+        if self.sizes.is_closed() {
+            return Err(InteractionError::Closed);
+        }
+        self.sizes.send_if_modified(|current| {
+            if *current == size {
+                return false;
+            }
+            *current = size;
+            true
+        });
+        Ok(())
     }
 
     /// Success confirms queue admission. The remote program determines how to handle the key.
@@ -155,6 +174,8 @@ pub struct TerminalTask {
     pty: PtySession,
     terminal: Terminal,
     requests: mpsc::Receiver<Action>,
+    sizes: watch::Receiver<PtySize>,
+    initial_size: PtySize,
     status: watch::Sender<Status>,
     final_view: Arc<OnceLock<Arc<Snapshot>>>,
 }
@@ -168,12 +189,12 @@ impl TerminalTask {
         policy: &ConnectionPolicy,
         request: PtyRequest<'_>,
     ) -> Result<(Self, TerminalControl), ruserbox_ssh::Error> {
-        let dimensions = Dimensions::new(request.size.rows as usize, request.size.columns as usize)
-            .ok_or(ruserbox_ssh::Error::InvalidPty)?;
+        let dimensions = dimensions(request.size).ok_or(ruserbox_ssh::Error::InvalidPty)?;
         let pty = factory
             .open_pty(slot, login, route, policy, request)
             .await?;
         let (controls, requests) = mpsc::channel(INPUT_QUEUE);
+        let (viewport, sizes) = watch::channel(request.size);
         let (status, view) = watch::channel(Status {
             phase: Phase::Connected,
             revision: 0,
@@ -186,11 +207,14 @@ impl TerminalTask {
                 pty,
                 terminal: Terminal::new(dimensions),
                 requests,
+                sizes,
+                initial_size: request.size,
                 status,
                 final_view: final_view.clone(),
             },
             TerminalControl {
                 requests: controls,
+                sizes: viewport,
                 status: view,
                 final_view,
             },
@@ -201,13 +225,15 @@ impl TerminalTask {
     pub async fn run(mut self) -> Result<Exit, Failure> {
         let (read, write) = self.pty.io();
         let (outgoing, bytes) = mpsc::channel(WRITE_QUEUE);
+        let (window_change, resizes) = watch::channel(self.initial_size);
         let outcome = tokio::select! {
-            result = update_terminal(&mut self.terminal, read, &mut self.requests, &outgoing, &self.status) => result,
-            failure = write_terminal(write, bytes) => Err(failure),
+            result = update_terminal(&mut self.terminal, read, &mut self.requests, &mut self.sizes, &outgoing, &window_change, &self.status) => result,
+            failure = write_terminal(write, bytes, resizes, self.initial_size) => Err(failure),
         };
         self.terminal.finish(|_| {});
         let _ = self.final_view.set(Arc::new(snapshot(&self.terminal)));
         drop(self.requests);
+        drop(self.sizes);
         let close = self.pty.disconnect().await.map_err(Failure::Ssh);
         let outcome = outcome.and_then(|exit| close.map(|()| exit));
         self.status.send_modify(|status| {
@@ -221,18 +247,36 @@ impl TerminalTask {
     }
 }
 
-async fn write_terminal(write: &mut PtyInput, mut bytes: mpsc::Receiver<Vec<u8>>) -> Failure {
-    while let Some(bytes) = bytes.recv().await {
-        if let Err(error) = write.send(&bytes).await {
+async fn write_terminal(
+    write: &mut PtyInput,
+    mut bytes: mpsc::Receiver<Vec<u8>>,
+    mut resizes: watch::Receiver<PtySize>,
+    mut remote_size: PtySize,
+) -> Failure {
+    loop {
+        let result = tokio::select! {
+            bytes = bytes.recv() => match bytes {
+                Some(bytes) => write.send(&bytes).await,
+                None => return Failure::Ssh(ruserbox_ssh::Error::ChannelClosed),
+            },
+            size = next_resize(&mut resizes) => {
+                if size == remote_size {
+                    continue;
+                }
+                remote_size = size;
+                write.resize(size).await
+            },
+        };
+        if let Err(error) = result {
             return Failure::Ssh(error);
         }
     }
-    Failure::Ssh(ruserbox_ssh::Error::ChannelClosed)
 }
 
 enum Wake {
     Remote(Option<ChannelMsg>),
     Request(Option<Action>),
+    Resize(PtySize),
     Timer,
 }
 
@@ -240,7 +284,9 @@ async fn update_terminal(
     terminal: &mut Terminal,
     read: &mut PtyOutput,
     requests: &mut mpsc::Receiver<Action>,
+    sizes: &mut watch::Receiver<PtySize>,
     outgoing: &mpsc::Sender<Vec<u8>>,
+    window_change: &watch::Sender<PtySize>,
     status: &watch::Sender<Status>,
 ) -> Result<Exit, Failure> {
     let mut clock = Instant::now();
@@ -250,6 +296,7 @@ async fn update_terminal(
         let wake = tokio::select! {
             frame = read.wait() => Wake::Remote(frame),
             action = requests.recv() => Wake::Request(action),
+            size = next_resize(sizes) => Wake::Resize(size),
             () = sync_timer(remaining) => Wake::Timer,
         };
         let now = Instant::now();
@@ -281,12 +328,28 @@ async fn update_terminal(
                     let _ = reply.send(frame);
                 }
             }
+            Wake::Resize(size) => {
+                terminal.resize(dimensions(size).expect("validated viewport size"));
+                // Apply local dimensions before the server can react to the window change.
+                window_change.send_replace(size);
+            }
             Wake::Remote(Some(_)) | Wake::Timer => {}
         }
         if !terminal.take_damage().is_empty() {
             status.send_modify(|view| view.revision = view.revision.wrapping_add(1));
         }
     }
+}
+
+fn dimensions(size: PtySize) -> Option<Dimensions> {
+    Dimensions::new(size.rows as usize, size.columns as usize)
+}
+
+async fn next_resize(receiver: &mut watch::Receiver<PtySize>) -> PtySize {
+    if receiver.changed().await.is_err() {
+        return pending().await;
+    }
+    *receiver.borrow_and_update()
 }
 
 async fn sync_timer(remaining: Option<Duration>) {

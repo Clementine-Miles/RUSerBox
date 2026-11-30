@@ -824,7 +824,7 @@ async fn openssh_pty_shell_transports_terminal_type_resize_and_input() {
 #[tokio::test]
 #[ignore = "requires Linux OpenSSH sshd, ssh-keygen, and a usable local account"]
 async fn openssh_pty_terminal_round_trip_uses_live_terminal_modes() {
-    use super::terminal::{Exit, Phase, TerminalTask};
+    use super::terminal::{Exit, InteractionError, Phase, TerminalTask};
     use ruserbox_terminal::Color;
 
     let f = OpenSsh::new().await;
@@ -839,6 +839,13 @@ printf '\033[?2026h\033[?1049h\033[H\033[38;2;1;2;3m%s\033[?2004h\033[6n' '中'
 reply=$(dd bs=1 count=6 2>/dev/null)
 test "$reply" = "$(printf '\033[1;3R')"
 printf '\033[?2026l'
+attempts=0
+until test "$(stty size)" = '12 60'; do
+  attempts=$((attempts + 1))
+  test "$attempts" -lt 100
+  sleep 0.05
+done
+printf '\033]2;size-ready\007'
 paste=$(dd bs=1 count=14 2>/dev/null)
 test "$paste" = "$(printf '\033[200~ok\033[201~')"
 commit=$(dd bs=1 count=3 2>/dev/null)
@@ -895,6 +902,32 @@ printf '\r\nok'
     assert!(current.alternate_screen && current.modes.bracketed_paste);
     assert_eq!((current.cells[0].width(), current.cells[1].width()), (2, 0));
     assert_eq!(current.cells[0].rendition().foreground, Color::Rgb(1, 2, 3));
+    let size = PtySize {
+        columns: 60,
+        rows: 12,
+        pixel_width: 600,
+        pixel_height: 360,
+    };
+    assert_eq!(
+        control.resize(PtySize { rows: 0, ..size }),
+        Err(InteractionError::InvalidSize),
+    );
+    control.resize(PtySize { rows: 20, ..size }).unwrap();
+    control.resize(size).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        status
+            .wait_for(|view| view.title.as_deref() == Some("size-ready"))
+            .await
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    let resized = control.snapshot().await.unwrap().unwrap();
+    assert_eq!(
+        (resized.dimensions.rows(), resized.dimensions.columns()),
+        (12, 60)
+    );
+    assert_eq!(resized.cells[0].text(), "中");
     control.paste("ok".into()).await.unwrap();
     control.commit_text("日".into()).await.unwrap();
     assert_eq!(

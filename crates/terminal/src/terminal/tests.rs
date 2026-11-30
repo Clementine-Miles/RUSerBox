@@ -285,3 +285,83 @@ fn scrollback_evicts_oldest_rows_at_the_cell_budget() {
         "l"
     );
 }
+
+#[test]
+fn reflows_soft_lines_without_joining_hard_breaks_or_splitting_wide_cells() {
+    let mut terminal = terminal(4, 5);
+    feed(&mut terminal, "abc中def\r\nx".as_bytes());
+    terminal.resize(Dimensions::new(4, 4).unwrap());
+
+    assert_eq!(row(&terminal, 0), ["a", "b", "c", ""]);
+    assert_eq!(row(&terminal, 1), ["中", "", "d", "e"]);
+    assert_eq!(terminal.screen().row(1).unwrap()[1].width(), 0);
+    assert_eq!(row(&terminal, 2), ["f", "", "", ""]);
+    assert_eq!(row(&terminal, 3), ["x", "", "", ""]);
+    assert_eq!(terminal.take_damage(), [0, 1, 2, 3]);
+
+    terminal.resize(Dimensions::new(4, 8).unwrap());
+    assert_eq!(row(&terminal, 0), ["a", "b", "c", "中", "", "d", "e", "f"]);
+    assert_eq!(row(&terminal, 1)[0], "x");
+    assert_eq!(terminal.screen().cursor(), Cursor { row: 1, column: 1 });
+}
+
+#[test]
+fn reflows_scrollback_with_the_visible_text_and_follows_the_cursor() {
+    let mut terminal = terminal(2, 4);
+    feed(&mut terminal, b"0123456789");
+    terminal.resize(Dimensions::new(2, 3).unwrap());
+    let screen = terminal.screen();
+    assert_eq!(screen.scrollback_rows(), 2);
+    assert_eq!(screen.scrollback_row(0).unwrap()[0].text(), "0");
+    assert_eq!(screen.scrollback_row(1).unwrap()[0].text(), "3");
+    assert_eq!(row(&terminal, 0), ["6", "7", "8"]);
+    assert_eq!(row(&terminal, 1), ["9", "", ""]);
+
+    terminal.resize(Dimensions::new(3, 6).unwrap());
+    assert_eq!(terminal.screen().scrollback_rows(), 0);
+    assert_eq!(row(&terminal, 0), ["0", "1", "2", "3", "4", "5"]);
+    assert_eq!(row(&terminal, 1), ["6", "7", "8", "9", "", ""]);
+    assert_eq!(terminal.screen().cursor(), Cursor { row: 1, column: 4 });
+}
+
+#[test]
+fn crops_alternate_screen_and_maps_the_saved_normal_cursor() {
+    let mut terminal = terminal(3, 3);
+    feed(&mut terminal, "abc\x1b[?1049h\x1b[HA中".as_bytes());
+    terminal.resize(Dimensions::new(3, 2).unwrap());
+    assert_eq!(row(&terminal, 0), ["A", ""]);
+    assert_eq!(terminal.screen().row(0).unwrap()[1].width(), 1);
+    assert_eq!(terminal.screen().scrollback_rows(), 0);
+
+    feed(&mut terminal, b"\x1b[?1049ld");
+    assert_eq!(row(&terminal, 0), ["a", "b"]);
+    assert_eq!(row(&terminal, 1), ["c", "d"]);
+}
+
+#[test]
+fn preserves_the_pending_character_and_restores_glyph_width() {
+    let mut terminal = terminal(3, 1);
+    feed(&mut terminal, "中".as_bytes());
+    terminal.resize(Dimensions::new(3, 4).unwrap());
+    feed(&mut terminal, "e".as_bytes());
+    terminal.resize(Dimensions::new(3, 5).unwrap());
+    feed(&mut terminal, "\u{301}F".as_bytes());
+    assert_eq!(row(&terminal, 0), ["中", "", "e\u{301}", "F", ""]);
+    assert_eq!(terminal.screen().row(0).unwrap()[0].width(), 2);
+    assert_eq!(terminal.screen().cursor(), Cursor { row: 0, column: 4 });
+}
+
+#[test]
+fn reflow_remains_bounded_when_a_wide_history_becomes_narrow() {
+    let mut terminal = terminal(2, 512);
+    feed(&mut terminal, &vec![b'a'; 512 * 20]);
+    feed(&mut terminal, b"!");
+    terminal.resize(Dimensions::new(2, 1).unwrap());
+    assert_eq!(terminal.screen().scrollback_rows(), 4096);
+    assert_eq!(
+        terminal.screen().scrollback_row(4095).unwrap()[0].text(),
+        "a"
+    );
+    assert_eq!(row(&terminal, 0), ["!"]);
+    assert_eq!(terminal.screen().cursor(), Cursor { row: 1, column: 0 });
+}

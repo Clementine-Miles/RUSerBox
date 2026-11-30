@@ -5,6 +5,8 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{Color, Rendition};
 
+mod resize;
+
 const MAX_DIMENSION: usize = 512;
 const MAX_VISIBLE_CELLS: usize = 128 * 1024;
 const MAX_CLUSTER_BYTES: usize = 64;
@@ -77,17 +79,36 @@ impl Cell {
             },
         }
     }
+
+    fn continuation(rendition: Rendition) -> Self {
+        Self {
+            text: String::new(),
+            width: 0,
+            rendition,
+        }
+    }
+
+    fn is_default_blank(&self) -> bool {
+        self.width == 1 && self.text.is_empty() && self.rendition == Rendition::default()
+    }
+}
+
+struct HistoryRow {
+    cells: Vec<Cell>,
+    // A soft wrap carries the end of the logical text, excluding wide-cell padding.
+    wrapped_at: Option<usize>,
 }
 
 /// A bounded visible grid and its cursor.
 pub struct Screen {
     dimensions: Dimensions,
     cells: Vec<Cell>,
+    wraps: Vec<Option<usize>>,
     cursor: Cursor,
     wrap_pending: bool,
     previous_cell: Option<Cursor>,
     damage: Vec<bool>,
-    history: Option<VecDeque<Vec<Cell>>>,
+    history: Option<VecDeque<HistoryRow>>,
 }
 
 impl Screen {
@@ -95,6 +116,7 @@ impl Screen {
         Self {
             dimensions,
             cells: vec![Cell::blank(Color::Default); dimensions.rows * dimensions.columns],
+            wraps: vec![None; dimensions.rows],
             cursor: Cursor::default(),
             wrap_pending: false,
             previous_cell: None,
@@ -125,7 +147,7 @@ impl Screen {
 
     /// Rows are indexed from the oldest retained line. Indexes can change when new output scrolls.
     pub fn scrollback_row(&self, row: usize) -> Option<&[Cell]> {
-        self.history.as_ref()?.get(row).map(Vec::as_slice)
+        Some(&self.history.as_ref()?.get(row)?.cells)
     }
 
     pub(crate) fn clear_scrollback(&mut self) {
@@ -203,24 +225,45 @@ impl Screen {
 
     fn scroll(&mut self, region: Range<usize>, background: Color, up: bool) {
         let columns = self.dimensions.columns;
+        if let Some(previous) = region.start.checked_sub(1) {
+            // After a partial scroll this row has a different successor.
+            self.wraps[previous] = None;
+        }
+        let wraps = &mut self.wraps[region.clone()];
         let cells = &mut self.cells[region.start * columns..region.end * columns];
-        let clear = if up {
+        let (clear, wrapped_at) = if up {
             cells.rotate_left(columns);
-            cells.len() - columns..cells.len()
+            wraps.rotate_left(1);
+            (
+                cells.len() - columns..cells.len(),
+                wraps.last_mut().and_then(Option::take),
+            )
         } else {
             cells.rotate_right(columns);
-            0..columns
+            wraps.rotate_right(1);
+            wraps[0] = None;
+            // The last retained row no longer precedes the one it wrapped to.
+            *wraps.last_mut().expect("scroll region is nonempty") = None;
+            (0..columns, None)
         };
         if let Some(history) = self.history.as_mut().filter(|_| up) {
-            let capacity = MAX_HISTORY_ROWS.min(MAX_HISTORY_CELLS / columns);
+            let capacity = history_capacity(columns);
             if history.len() == capacity {
                 history.pop_front();
+            }
+            if region.start != 0
+                && let Some(previous) = history.back_mut()
+            {
+                previous.wrapped_at = None;
             }
             let outgoing = cells[clear]
                 .iter_mut()
                 .map(|cell| std::mem::replace(cell, Cell::blank(background)))
                 .collect();
-            history.push_back(outgoing);
+            history.push_back(HistoryRow {
+                cells: outgoing,
+                wrapped_at: wrapped_at.filter(|_| region.start == 0),
+            });
         } else {
             cells[clear].fill_with(|| Cell::blank(background));
         }
@@ -236,6 +279,12 @@ impl Screen {
     }
 
     pub(crate) fn erase(&mut self, range: Range<usize>, background: Color) {
+        let columns = self.dimensions.columns;
+        let first_full = range.start.div_ceil(columns);
+        let past_last_full = range.end / columns;
+        if first_full < past_last_full {
+            self.wraps[first_full..past_last_full].fill(None);
+        }
         self.clear_cells(range, background);
         self.wrap_pending = false;
         self.previous_cell = None;
@@ -313,27 +362,37 @@ impl Screen {
         let columns = self.dimensions.columns;
         let width = text.width().clamp(1, 2).min(columns);
         if autowrap && (self.wrap_pending || self.cursor.column + width > columns) {
+            let boundary = if self.wrap_pending {
+                columns
+            } else {
+                let index = self.cursor_index();
+                let end = (self.cursor.row + 1) * columns;
+                self.clear_cells(index..end, rendition.background);
+                self.cursor.column
+            };
+            self.wraps[self.cursor.row] = Some(boundary);
             self.line_feed(region, rendition.background);
             self.set_cursor(self.cursor.row, 0);
         }
         let width = width.min(columns - self.cursor.column);
         let index = self.cursor_index();
         self.clear_cells(index..index + width, rendition.background);
+        self.wraps[self.cursor.row] = None;
         self.cells[index] = Cell {
             text,
             width: width as u8,
             rendition,
         };
         if width == 2 {
-            self.cells[index + 1] = Cell {
-                text: String::new(),
-                width: 0,
-                rendition,
-            };
+            self.cells[index + 1] = Cell::continuation(rendition);
         }
         self.previous_cell = Some(self.cursor);
         let next = self.cursor.column + width;
         self.cursor.column = next.min(columns - 1);
         self.wrap_pending = next == columns;
     }
+}
+
+fn history_capacity(columns: usize) -> usize {
+    MAX_HISTORY_ROWS.min(MAX_HISTORY_CELLS / columns)
 }

@@ -84,6 +84,27 @@ impl Terminal {
         &self.state.screens[usize::from(self.state.alternate)]
     }
 
+    /// Reflow the normal grid and its scrollback, and crop the alternate grid.
+    pub fn resize(&mut self, dimensions: Dimensions) {
+        let previous = self.screen().dimensions();
+        if previous == dimensions {
+            return;
+        }
+        for (screen, saved) in self.state.screens.iter_mut().zip(&mut self.state.saved) {
+            (saved.position, saved.wrap_pending) =
+                screen.resize(dimensions, saved.position, saved.wrap_pending);
+        }
+        let region = &mut self.state.region;
+        if region.start >= dimensions.rows() {
+            region.start = 0;
+        }
+        if region.end == previous.rows() {
+            region.end = dimensions.rows();
+        } else {
+            region.end = region.end.min(dimensions.rows());
+        }
+    }
+
     pub fn modes(&self) -> Modes {
         self.state.modes
     }
