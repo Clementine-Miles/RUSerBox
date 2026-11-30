@@ -3,6 +3,7 @@ mod attempt;
 mod auth;
 mod pty;
 mod route;
+mod sftp;
 mod trust;
 
 use std::net::{IpAddr, Ipv6Addr};
@@ -19,6 +20,7 @@ pub use auth::AgentBindingPolicy;
 pub use auth::{Credential, KeyboardChallenge, KeyboardQuestion};
 pub use pty::{PtyInput, PtyOutput, PtyRequest, PtySession, PtySize};
 pub use route::{ConnectionRoute, Login, ProxyLogin, Socks5Proxy};
+pub use sftp::{RemoteEntry, SftpError, SftpSession};
 use trust::Verifier;
 pub use trust::{HostAuthority, HostKeyPrompt, HostKeyPrompts, KnownHostKey, KnownHosts, PinScope};
 
@@ -64,6 +66,10 @@ pub enum Error {
     PtyRejected,
     #[error("SSH server refused the remote shell request")]
     ShellRejected,
+    #[error("SSH server refused the SFTP subsystem request")]
+    SftpRejected,
+    #[error("SFTP server did not negotiate version 3")]
+    SftpVersion,
     #[error("SSH channel closed")]
     ChannelClosed,
     #[error("SSH server exceeded the PTY startup output limit")]
@@ -265,8 +271,12 @@ impl ConnectionFactory {
         route: ConnectionRoute,
         policy: &ConnectionPolicy,
     ) -> Result<Session, Error> {
-        let (session, _) = self.open_session(slot, target, route, policy, None).await?;
-        Ok(session)
+        let (lifetime, channel) = self
+            .open_session(slot, target, route, policy, Ok(()), async |channel| {
+                Ok(channel)
+            })
+            .await?;
+        Ok(Session { lifetime, channel })
     }
 
     /// Opens a verified routed connection, allocates a PTY and starts a remote shell.
@@ -279,46 +289,64 @@ impl ConnectionFactory {
         policy: &ConnectionPolicy,
         request: PtyRequest<'_>,
     ) -> Result<PtySession, Error> {
-        let (session, pending) = self
-            .open_session(slot, target, route, policy, Some(request))
+        let (lifetime, (channel, pending)) = self
+            .open_session(
+                slot,
+                target,
+                route,
+                policy,
+                request.validate(),
+                async |mut channel| {
+                    let pending = pty::start(&mut channel, request).await?;
+                    Ok((channel, pending))
+                },
+            )
             .await?;
-        Ok(PtySession::new(session, pending))
+        Ok(PtySession::new(Session { lifetime, channel }, pending))
     }
 
-    async fn open_session(
+    /// Starts SFTP on its own verified connection. It shares the same route,
+    /// authentication, trust decisions, cancellation and deadline as a remote shell.
+    pub async fn open_sftp(
         &self,
         slot: &SessionSlot,
         target: Login,
         route: ConnectionRoute,
         policy: &ConnectionPolicy,
-        pty: Option<PtyRequest<'_>>,
-    ) -> Result<(Session, pty::StartupOutput), Error> {
+    ) -> Result<SftpSession, Error> {
+        let (lifetime, raw) = self
+            .open_session(slot, target, route, policy, Ok(()), sftp::start)
+            .await?;
+        Ok(SftpSession::new(lifetime, raw))
+    }
+
+    async fn open_session<T>(
+        &self,
+        slot: &SessionSlot,
+        target: Login,
+        route: ConnectionRoute,
+        policy: &ConnectionPolicy,
+        validated_request: Result<(), Error>,
+        start: impl AsyncFnOnce(Channel<client::Msg>) -> Result<T, Error>,
+    ) -> Result<(SessionLifetime, T), Error> {
         let lease = slot.begin();
         let attempt = &lease.0;
         let establish = async {
-            if let Some(request) = pty {
-                request.validate()?;
-            }
-            let mut connection = self.establish(attempt, target, route, policy).await?;
-            let pending = match pty {
-                Some(request) => pty::start(&mut connection.channel, request).await?,
-                None => pty::StartupOutput::default(),
-            };
-            Ok((connection, pending))
+            validated_request?;
+            let Connected {
+                handle,
+                parents,
+                channel,
+            } = self.establish(attempt, target, route, policy).await?;
+            let started = start(channel).await?;
+            Ok((handle, parents, started))
         };
         let result = tokio::select! {
             biased;
             _ = attempt.cancel.cancelled() => Err(Error::Cancelled),
             result = tokio::time::timeout(policy.timeout, establish) => result.unwrap_or(Err(Error::Timeout)),
         };
-        let (
-            Connected {
-                handle,
-                parents,
-                channel,
-            },
-            pending,
-        ) = match result {
+        let (handle, parents, started) = match result {
             Ok(connection) => connection,
             Err(error) => {
                 return Err(if attempt.finish(Phase::Failed(error)) {
@@ -340,13 +368,7 @@ impl ConnectionFactory {
                 let _ = parent.await;
             }
         });
-        Ok((
-            Session {
-                lifetime: SessionLifetime { lease, observer },
-                channel,
-            },
-            pending,
-        ))
+        Ok((SessionLifetime { lease, observer }, started))
     }
 
     async fn establish(

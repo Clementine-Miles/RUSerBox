@@ -823,6 +823,201 @@ async fn openssh_pty_shell_transports_terminal_type_resize_and_input() {
 
 #[tokio::test]
 #[ignore = "requires Linux OpenSSH sshd, ssh-keygen, and a usable local account"]
+async fn openssh_pty_terminal_round_trip_uses_live_terminal_modes() {
+    use ruserbox_terminal::{Color, Dimensions, Terminal, TerminalEvent};
+
+    let f = OpenSsh::new().await;
+    f.certificate("127.0.0.1", "-1h:+1h", true, &[]);
+    let script = f.keys.path().join("terminal-fixture.sh");
+    fs::write(
+        &script,
+        r#"set -e
+test -t 0
+stty raw -echo
+printf '\033[?1049h\033[H\033[38;2;1;2;3m%s\033[?2004h\033[6n' '中'
+reply=$(dd bs=1 count=6 2>/dev/null)
+test "$reply" = "$(printf '\033[1;3R')"
+paste=$(dd bs=1 count=14 2>/dev/null)
+test "$paste" = "$(printf '\033[200~ok\033[201~')"
+printf '\r\nok'
+"#,
+    )
+    .unwrap();
+    let config = fs::read_to_string(&f.config).unwrap().replace(
+        "ForceCommand printf fixture-openssh",
+        &format!("ForceCommand sh {}", script.display()),
+    );
+    fs::write(&f.config, config).unwrap();
+    let store = Arc::new(
+        ClientStore::create(&f.keys.path().join("client.redb"), &TestDevice::default()).unwrap(),
+    );
+    let (factory, prompts) = super::connection_factory(store);
+    drop(prompts);
+    let slot = SessionSlot::default();
+    let login = f.login().await;
+    let sshd = f.serve();
+    let mut session = factory
+        .open_pty(
+            &slot,
+            login,
+            ConnectionRoute::default(),
+            &f.policy,
+            PtyRequest {
+                term: "vt100",
+                size: PtySize {
+                    columns: 80,
+                    rows: 24,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
+            },
+        )
+        .await
+        .unwrap();
+    let (output, input) = session.io();
+    let mut terminal = Terminal::new(Dimensions::new(24, 80).unwrap());
+    let mut exit = None;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(message) = output.wait().await {
+            match message {
+                ChannelMsg::Data { data } => {
+                    let mut reply = Vec::new();
+                    terminal.feed(&data, |event| {
+                        if let TerminalEvent::Reply(bytes) = event {
+                            reply.extend_from_slice(bytes);
+                        }
+                    });
+                    if !reply.is_empty() {
+                        assert_eq!(reply, b"\x1b[1;3R");
+                        assert!(terminal.alternate_screen());
+                        let row = terminal.screen().row(0).unwrap();
+                        assert_eq!(
+                            (row[0].text(), row[0].width(), row[1].width()),
+                            ("中", 2, 0)
+                        );
+                        assert_eq!(row[0].rendition().foreground, Color::Rgb(1, 2, 3));
+                        input.send(&reply).await.unwrap();
+                        input
+                            .send(&terminal.encode_paste("ok").unwrap())
+                            .await
+                            .unwrap();
+                    }
+                }
+                ChannelMsg::ExitStatus { exit_status } => exit = Some(exit_status),
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let row = terminal.screen().row(1).unwrap();
+    assert_eq!((row[0].text(), row[1].text()), ("o", "k"));
+    assert_eq!(exit, Some(0));
+    session.disconnect().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), sshd)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Linux OpenSSH sshd, ssh-keygen, and a usable local account"]
+async fn openssh_sftp_streams_files_and_directory_pages_and_cancels_a_blocked_sink() {
+    use ruserbox_ssh::SftpError;
+    use std::{ffi::OsStr, ops::ControlFlow, os::unix::ffi::OsStrExt};
+
+    let f = OpenSsh::new().await;
+    f.certificate("127.0.0.1", "-1h:+1h", true, &[]);
+    let config = fs::read_to_string(&f.config).unwrap().replace(
+        "ForceCommand printf fixture-openssh",
+        "Subsystem sftp internal-sftp",
+    );
+    fs::write(&f.config, config).unwrap();
+    let directory = f.keys.path().join("sftp-fixture");
+    fs::create_dir(&directory).unwrap();
+    let name = b"file-\xff";
+    let path = directory.join(OsStr::from_bytes(name));
+    let expected: Vec<_> = (0..150_000).map(|value| (value % 251) as u8).collect();
+    fs::write(&path, &expected).unwrap();
+    for index in 0..130 {
+        fs::write(directory.join(format!("entry-{index}")), [0]).unwrap();
+    }
+    let store = Arc::new(
+        ClientStore::create(&f.keys.path().join("client.redb"), &TestDevice::default()).unwrap(),
+    );
+    let (factory, prompts) = super::connection_factory(store);
+    drop(prompts);
+    let slot = SessionSlot::default();
+    let login = f.login().await;
+    let sshd = f.serve();
+    let mut session = factory
+        .open_sftp(&slot, login, ConnectionRoute::default(), &f.policy)
+        .await
+        .unwrap();
+    let directory = directory.as_os_str().as_bytes();
+    let path = path.as_os_str().as_bytes();
+    assert_eq!(
+        session
+            .visit_directory(directory, |_| ControlFlow::Break(()))
+            .await
+            .unwrap(),
+        ControlFlow::Break(()),
+    );
+    let mut entries = Vec::new();
+    assert_eq!(
+        session
+            .visit_directory(directory, |entry| {
+                entries.push(entry);
+                ControlFlow::Continue(())
+            })
+            .await
+            .unwrap(),
+        ControlFlow::Continue(()),
+    );
+    assert_eq!(entries.len(), 131);
+    let entry = entries.iter().find(|entry| entry.name == name).unwrap();
+    assert_eq!(entry.size, Some(expected.len() as u64));
+
+    let mut destination = Vec::new();
+    assert_eq!(
+        session.download(path, &mut destination, 0, |_| {}).await,
+        Err(SftpError::ByteLimit),
+    );
+    assert!(destination.is_empty());
+    let mut bytes_copied = Vec::new();
+    let total = session
+        .download(path, &mut destination, expected.len() as u64, |value| {
+            bytes_copied.push(value);
+        })
+        .await
+        .unwrap();
+    assert_eq!(total, expected.len() as u64);
+    assert_eq!(destination, expected);
+    assert!(bytes_copied.len() > 1 && bytes_copied.is_sorted());
+    assert_eq!(bytes_copied.last(), Some(&total));
+
+    let (mut blocked, _receiver) = tokio::io::duplex(1);
+    let transfer = session.download(path, &mut blocked, total, |_| {});
+    let cancel = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        slot.cancel();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(transfer, cancel)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result, Err(SftpError::Cancelled));
+    session.disconnect().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), sshd)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Linux OpenSSH sshd, ssh-keygen, and a usable local account"]
 async fn openssh_host_ca_and_encrypted_ed25519_rsa_ecdsa_user_keys() {
     let f = OpenSsh::new().await;
     f.certificate("127.0.0.1", "-1h:+1h", true, &[]);
