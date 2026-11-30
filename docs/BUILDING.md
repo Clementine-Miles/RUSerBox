@@ -61,6 +61,34 @@ flutter gen-l10n                       # after editing lib/l10n/*.arb
 python3 tools/gen_gruvbox.py <ServerBox_Gruvbox_Theme checkout at the pinned revision>
 ```
 
+## Independent Linux Monitor
+
+Build the Linux binary with the pinned workspace dependencies.
+
+```sh
+cargo build --locked --release --manifest-path monitor/Cargo.toml
+read -rsp 'Monitor password: ' RUSERBOX_MONITOR_PASSWORD
+export RUSERBOX_MONITOR_PASSWORD
+target/release/server_box_monitor password --data-dir ./monitor-data --password-env RUSERBOX_MONITOR_PASSWORD
+unset RUSERBOX_MONITOR_PASSWORD
+target/release/server_box_monitor serve --data-dir ./monitor-data
+```
+
+The default address is `127.0.0.1:9527`. To listen on a non-loopback address,
+set `--listen` and pass both `--tls-cert` and `--tls-key` with PEM files.
+Run the service as a dedicated unprivileged Linux user. The data directory
+is private. Preserve `control.redb` and `credentials.key` together in a
+protected backup. The server refuses to open an existing database if the key
+is missing or fails authentication. Stop the server before an offline
+password reset.
+
+The live service uses the single-account protocol. Passwords are verified
+with ring PBKDF2-SHA256. The control archive is authenticated with
+AES-256-GCM using a fresh HKDF derivation salt per write. Account, watch
+and device credentials are persisted as SHA256 digests. Changing the password
+invalidates them in one durable transaction. History API, SQLite import,
+WebSocket and host-management routes remain pending. [Monitor API](monitor-api.md)
+
 ## Native Android development target
 
 The ARM64 development target uses NativeActivity, API 33+ and Vulkan 1.3.

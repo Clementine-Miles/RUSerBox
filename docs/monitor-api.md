@@ -1,9 +1,10 @@
 # Monitor API (client contract)
 
-RUSerBox no longer contains the Monitor server, but the app still talks to
-independently deployed Monitor agents (ServerBox Monitor, protocol below). This
-is the part of the API the app relies on. The server's own installation and
-configuration live with its upstream project.
+The independent Linux Monitor serves health, login, password changes,
+watch-token issuance and revocation, capabilities, status and live metrics.
+The contract below includes routes served by earlier Monitor releases.
+Use capabilities to determine which management features a running server
+offers. [Monitor build and deployment](BUILDING.md#independent-linux-monitor)
 
 ## Protocol version
 

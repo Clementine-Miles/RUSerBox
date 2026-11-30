@@ -1,0 +1,276 @@
+#![cfg(target_os = "linux")]
+
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpStream,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::{Child, Command, Stdio},
+    thread,
+    time::Duration,
+};
+
+use serde_json::{Value, json};
+
+const COMMAND: &str = env!("CARGO_BIN_EXE_server_box_monitor");
+const PASSWORD: &str = "monitor-test-password";
+const PROTOCOL: Option<&str> = Some("2");
+
+struct Monitor {
+    process: Child,
+    address: String,
+}
+
+impl Monitor {
+    fn start(dir: &Path) -> Self {
+        let mut process = Command::new(COMMAND)
+            .arg("serve")
+            .arg("--data-dir")
+            .arg(dir)
+            .args(["--listen", "127.0.0.1:0"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stderr = process.stderr.take().unwrap();
+        let mut diagnostic = BufReader::new(stderr);
+        let mut first = String::new();
+        diagnostic.read_line(&mut first).unwrap();
+        let address = first
+            .trim()
+            .strip_prefix("Monitor listening on ")
+            .unwrap_or_else(|| panic!("startup failed: {first}"))
+            .to_owned();
+        Self { process, address }
+    }
+
+    fn call(
+        &self,
+        method: &str,
+        path: &str,
+        version: Option<&str>,
+        token: Option<&str>,
+        body: Value,
+    ) -> (u16, Value, String) {
+        let mut conn = TcpStream::connect(&self.address).unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let body = if body.is_null() {
+            String::new()
+        } else {
+            body.to_string()
+        };
+        write!(
+            conn,
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        ).unwrap();
+        if let Some(version) = version {
+            write!(conn, "X-SBM-Protocol: {version}\r\n").unwrap();
+        }
+        if let Some(token) = token {
+            write!(conn, "Authorization: Bearer {token}\r\n").unwrap();
+        }
+        write!(conn, "\r\n{body}").unwrap();
+        let mut response = String::new();
+        conn.read_to_string(&mut response).unwrap();
+        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+        let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
+        let body = if body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(body).unwrap()
+        };
+        (status, body, headers.to_ascii_lowercase())
+    }
+
+    fn login(&self, password: &str, device: Option<&str>) -> (u16, Value, String) {
+        self.call("POST", "/api/v1/login", PROTOCOL, None, json!({
+            "password": password, "name": "test device", "username": "ignored", "device": device,
+        }))
+    }
+
+    fn read(&self, path: &str, token: &str) -> (u16, Value, String) {
+        self.call("GET", path, PROTOCOL, Some(token), Value::Null)
+    }
+}
+
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+fn provision(dir: &Path) -> std::process::Output {
+    Command::new(COMMAND)
+        .arg("password")
+        .arg("--data-dir")
+        .arg(dir)
+        .args(["--password-env", "RUSERBOX_TEST_MONITOR_PASSWORD"])
+        .env("RUSERBOX_TEST_MONITOR_PASSWORD", PASSWORD)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn linux_service_checks_protocol_scopes_live_metrics_and_durable_revocation() {
+    let staging = tempfile::tempdir().unwrap();
+    let dir = staging.path().join("monitor");
+    let initialized = provision(&dir);
+    assert!(
+        initialized.status.success(),
+        "{}",
+        String::from_utf8_lossy(&initialized.stderr)
+    );
+    let service = Monitor::start(&dir);
+    let (code, health, _) = service.call("GET", "/api/v1/health", Some("0"), None, Value::Null);
+    assert_eq!((code, health["protocol"].as_u64()), (200, Some(2)));
+    let (code, data, _) = service.call("POST", "/api/v1/login", Some("0"), None, Value::Null);
+    assert_eq!(
+        (code, data["error"].as_str()),
+        (426, Some("client_too_old"))
+    );
+    assert_eq!(
+        service
+            .call("GET", "/api/v1/metrics", PROTOCOL, None, Value::Null)
+            .0,
+        401
+    );
+
+    let (code, login, _) = service.login(PASSWORD, None);
+    assert_eq!(code, 200);
+    let owner = login["token"].as_str().unwrap();
+    let device = login["device"].as_str().unwrap();
+    let (code, old_client, _) = service.call(
+        "GET",
+        "/api/v1/capabilities",
+        None,
+        Some(owner),
+        Value::Null,
+    );
+    assert_eq!(code, 200);
+    assert_eq!(old_client["grants"]["shell"]["ok"], false);
+    let (code, known, _) = service.login(PASSWORD, Some(device));
+    assert_eq!(code, 200);
+    assert!(known.get("device").is_none());
+
+    let watch_body = json!({"client_id":"watch-test"});
+    let (code, watch, _) = service.call(
+        "POST",
+        "/api/v1/watch-token",
+        PROTOCOL,
+        Some(owner),
+        watch_body.clone(),
+    );
+    assert_eq!(code, 200);
+    let watch = watch["token"].as_str().unwrap();
+    let (code, report, _) = service.read("/api/v1/capabilities", watch);
+    assert_eq!(code, 200);
+    assert_eq!(report["access"]["ok"], false);
+    assert_eq!(
+        service
+            .call(
+                "PUT",
+                "/api/v1/me/password",
+                PROTOCOL,
+                Some(watch),
+                Value::Null
+            )
+            .0,
+        401
+    );
+
+    let metrics = (0..40)
+        .find_map(|_| {
+            let (code, report, _) = service.read("/api/v1/metrics", watch);
+            if code == 200 {
+                return Some(report);
+            }
+            assert_eq!(code, 503);
+            thread::sleep(Duration::from_millis(250));
+            None
+        })
+        .expect("live Linux sample");
+    assert!(metrics["memory"]["total"].as_u64().unwrap() > 0);
+    assert_eq!(
+        metrics["network"]["rx_bytes_exact"].as_str().unwrap(),
+        metrics["network"]["rx_bytes"].as_u64().unwrap().to_string(),
+    );
+
+    drop(service);
+    let service = Monitor::start(&dir);
+    assert_eq!(service.read("/api/v1/capabilities", watch).0, 200);
+    assert_eq!(
+        service
+            .call(
+                "DELETE",
+                "/api/v1/watch-token",
+                PROTOCOL,
+                Some(owner),
+                watch_body.clone()
+            )
+            .0,
+        200
+    );
+    assert_eq!(service.read("/api/v1/capabilities", watch).0, 401);
+    let (code, newer_watch, _) = service.call(
+        "POST",
+        "/api/v1/watch-token",
+        PROTOCOL,
+        Some(owner),
+        watch_body,
+    );
+    assert_eq!(code, 200);
+    let newer_watch = newer_watch["token"].as_str().unwrap();
+
+    let (code, problem, _) = service.call(
+        "PUT",
+        "/api/v1/me/password",
+        PROTOCOL,
+        Some(owner),
+        json!({"new_password":"new test password"}),
+    );
+    assert_eq!((code, problem["error"].as_str()), (403, Some("reauth")));
+    assert_eq!(
+        service
+            .call(
+                "PUT",
+                "/api/v1/me/password",
+                PROTOCOL,
+                Some(owner),
+                json!({"current_password": PASSWORD, "new_password": "new test password"})
+            )
+            .0,
+        204
+    );
+    assert_eq!(service.read("/api/v1/capabilities", owner).0, 401);
+    assert_eq!(service.read("/api/v1/capabilities", newer_watch).0, 401);
+    let (code, fresh, _) = service.login("new test password", Some(device));
+    assert_eq!(code, 200);
+    assert!(fresh["device"].is_string());
+
+    for _ in 0..3 {
+        assert_eq!(service.login("invalid password", None).0, 401);
+    }
+    let (code, reply, headers) = service.login("invalid password", None);
+    assert_eq!((code, reply["error"].as_str()), (429, Some("throttled")));
+    assert!(headers.contains("retry-after: 1"));
+}
+
+#[test]
+fn missing_key_leaves_the_existing_database_unmodified() {
+    let staging = tempfile::tempdir().unwrap();
+    let dir = staging.path().join("monitor");
+    assert!(provision(&dir).status.success());
+    let key = dir.join("credentials.key");
+    assert_eq!(
+        fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let original = fs::read(dir.join("control.redb")).unwrap();
+    fs::rename(&key, dir.join("original.key")).unwrap();
+    assert!(!provision(&dir).status.success());
+    assert!(!key.exists());
+    assert_eq!(fs::read(dir.join("control.redb")).unwrap(), original);
+}

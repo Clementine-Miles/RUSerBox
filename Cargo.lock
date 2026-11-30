@@ -2947,10 +2947,26 @@ dependencies = [
 name = "server_box_monitor"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "chrono",
+ "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
  "redb",
+ "ring",
  "rkyv",
+ "rustls",
+ "sbm_native",
+ "sbm_parser",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "zeroize",
 ]
 
 [[package]]

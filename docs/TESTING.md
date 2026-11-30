@@ -114,7 +114,7 @@ The offline build in a second clean checkout also passed the APK verifier. Its S
 
 An isolated prototype sorted the emitted checks with `type_checks.sort_by_cached_key(ToString::to_string)` before code generation returned its tokens. With `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_DEV_STRIP=symbols` and the same debug key, two fresh offline builds from different paths passed the APK verifier and produced the same SHA-256 `87c8236ddf0ebfa70177678d4a9825aa01afc8316423845c3873bfa6497e41e3`. The stock dependency remains the checkpoint pin. Production verification still requires a reproducible dependency fix and the release signing lineage.
 
-The Monitor checkpoint contains a Linux collector and a separately buildable redb/rkyv history library. Deployment, single-account auth, wire endpoints, automated retention, legacy SQLite migration and restart of the complete service remain open. The native Android terminal service passes the host PTY round trip. Its Android viewport, egui composition, GPU atlas and MSDF, remote Zellij, complete client migration, backup recovery and retained administration regressions remain open. Source rollback is available at `bb15c850`. Database rollback depends on a preserved original or a verified encrypted restore.
+The Monitor at this checkpoint contained a Linux collector and a separately buildable redb/rkyv history library. The native Android terminal service passed the host PTY round trip. Source rollback is available at `bb15c850`. Database rollback depends on a preserved original or a verified encrypted restore.
 
 ## Terminal resize checkpoint
 
@@ -125,6 +125,12 @@ Linux with Rust 1.98.1 passed 35 terminal core tests, 16 SSH crate integration t
 ## SFTP upload checkpoint
 
 Ten separately executed OpenSSH cases passed, including a 150,000-byte streaming upload, a racing destination, confirmed replacement, a byte-limit failure and cancellation while the source was blocked. The fixture checked the destination and staging directory after each failure class. Host tests and Clippy passed. [Native transfer contract](NETWORKING.md#remote-applications)
+
+## Monitor service checkpoint
+
+`cargo test --locked -p server_box_monitor -p sbm_native` passed on Linux with Rust 1.98.1. The integration test ran the binary, negotiated both protocol versions, read a live sample through a watch token, checked scope, restarted the process, and checked revocation, password changes and retry delays. The missing-key test preserved the control database, and the envelope test rejected corruption and cross-database substitution. Host Clippy passed.
+
+The independent locked release binary passed a TLS login and capability query with an explicitly trusted fixture certificate. The TCP listener refused plaintext off loopback, and the test client rejected the untrusted certificate. The Linux production dependency tree excluded SQLite and Android client dependencies. History storage remains independently exercised. Feeding durable history from collection, HTTP history and retention, managed credentials, legacy SQLite import and WebSocket management are open.
 
 ## Remaining device checks
 
