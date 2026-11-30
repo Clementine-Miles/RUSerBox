@@ -1,59 +1,29 @@
 part of '../backup.dart';
 
-/// Where the backup syncs on its own: one at a time.
+/// Whether the backup syncs to WebDAV automatically.
 enum _SyncDest {
   off,
-  webdav,
-  lkc;
+  webdav;
 
-  /// The ones this build offers, [off] first.
-  static List<_SyncDest> get offered => [
-    off,
-    webdav,
-    if (Lkc.enabled) lkc,
-  ];
-
-  /// The one on now.
-  static _SyncDest get current {
-    if (PrefProps.webdavSync.get()) return webdav;
-    if (Lkc.enabled && LkcSyncPrefs.enabled.get()) return lkc;
-    return off;
-  }
-
-  /// What turns it on; none for [off].
-  PrefPropDefault<bool>? get pref => switch (this) {
-    off => null,
-    webdav => PrefProps.webdavSync,
-    lkc => LkcSyncPrefs.enabled,
-  };
-
-  /// Every change [current] follows.
-  static Listenable get changes => Listenable.merge([
-    for (final d in offered)
-      if (d.pref case final p?) p.listenable(),
-    if (Lkc.enabled) Lkc.client.user,
-  ]);
+  static _SyncDest get current => PrefProps.webdavSync.get() ? webdav : off;
 
   String get name => switch (this) {
     off => l10n.syncOff,
     webdav => 'WebDAV',
-    lkc => 'LK Cloud',
   };
 
   IconData get icon => switch (this) {
     off => Icons.sync_disabled,
     webdav => Icons.storage,
-    lkc => Icons.cloud_sync,
   };
 
-  /// Which one of its kind: the server, the account.
+  /// The configured WebDAV host.
   String? get note => switch (this) {
     off => null,
     webdav => switch (SyncRemotes.webdavUrl) {
       final url? => Uri.tryParse(url)?.host ?? url,
       null => null,
     },
-    lkc => Lkc.client.user.value?.name ?? libL10n.lkcNotSignedIn,
   };
 }
 
@@ -95,7 +65,7 @@ extension _SyncWidgets on _BackupPageState {
         return Column(
           children: [
             _buildDestPicker(dest),
-            if (dest != _SyncDest.off) _buildDestDetails(dest),
+            if (dest == _SyncDest.webdav) _buildWebdavDetails(),
           ],
         );
       },
@@ -114,13 +84,12 @@ extension _SyncWidgets on _BackupPageState {
     ),
     CenterGreyTitle(libL10n.manual),
     ListenableBuilder(
-      listenable: Listenable.merge([_destChanges, remoteLoading, lkcLoading]),
+      listenable: Listenable.merge([_destChanges, remoteLoading]),
       builder: (context, _) => _buildManual(_SyncDest.current),
     ),
   ];
 
-  /// A file, the clipboard, and the remotes that are not the channel: one
-  /// copy, either way, whatever syncs on its own.
+  /// One-time copies to or from a file, the clipboard, or WebDAV.
   Widget _buildManual(_SyncDest channel) {
     return CardX(
       child: Column(
@@ -159,13 +128,6 @@ extension _SyncWidgets on _BackupPageState {
               action: libL10n.backup,
               onAction: () => _onTapWebdavUp(context),
             ),
-          if (Lkc.enabled && Lkc.client.signedIn && channel != _SyncDest.lkc)
-            _manualRow(
-              _SyncDest.lkc.icon,
-              _SyncDest.lkc.name,
-              busy: lkcLoading.value,
-              onRestore: () => _onTapLkcRestore(context),
-            ),
         ],
       ),
     );
@@ -188,7 +150,7 @@ extension _SyncWidgets on _BackupPageState {
           onTap: () => showContextMenu(
             tile,
             [
-              for (final d in _SyncDest.offered)
+              for (final d in _SyncDest.values)
                 ContextMenuAction(
                   text: d.name,
                   icon: d.icon,
@@ -204,50 +166,33 @@ extension _SyncWidgets on _BackupPageState {
     );
   }
 
-  Widget _buildDestDetails(_SyncDest dest) {
-    final loading = dest == _SyncDest.lkc ? lkcLoading : remoteLoading;
+  Widget _buildWebdavDetails() {
     return CardX(
       child: Column(
         children: [
           _buildSyncStatus(),
-          if (dest == _SyncDest.webdav)
-            ListTile(
-              title: Text(libL10n.server),
-              subtitle: Text(
-                [SyncRemotes.webdavUrl, SyncRemotes.webdavUser].nonNulls.join(' · '),
-                style: UIs.textGrey,
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => _onTapWebdavSetting(context),
+          ListTile(
+            title: Text(libL10n.server),
+            subtitle: Text(
+              [SyncRemotes.webdavUrl, SyncRemotes.webdavUser].nonNulls.join(' · '),
+              style: UIs.textGrey,
             ),
-          if (dest == _SyncDest.lkc) ...[
-            ListTile(
-              title: Text(libL10n.lkcAccount),
-              subtitle: Text(_SyncDest.lkc.note ?? '', style: UIs.textGrey),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => LkcAccountPage.route.go(context, LkcPageArgs(Lkc.client)),
-            ),
-            ListTile(
-              title: Text(l10n.syncKeyRotate),
-              trailing: const Icon(Icons.key),
-              onTap: () => _onTapRotateSyncKey(context),
-            ),
-          ],
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _onTapWebdavSetting(context),
+          ),
           Padding(
             padding: const EdgeInsets.fromLTRB(13, 0, 13, 7),
-            child: loading.listenVal((busy) {
+            child: remoteLoading.listenVal((busy) {
               if (busy) return const Align(alignment: Alignment.centerRight, child: SizedLoading.small);
               return Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
-                  TextButton(onPressed: () => _onTapDestRestore(dest), child: Text(libL10n.restore)),
-                  if (dest == _SyncDest.webdav) ...[
-                    UIs.width7,
-                    FilledButton.tonal(
-                      onPressed: () => _onTapWebdavUp(context),
-                      child: Text(libL10n.backup),
-                    ),
-                  ],
+                  TextButton(onPressed: () => _onTapWebdavDl(context), child: Text(libL10n.restore)),
+                  UIs.width7,
+                  FilledButton.tonal(
+                    onPressed: () => _onTapWebdavUp(context),
+                    child: Text(libL10n.backup),
+                  ),
                 ],
               );
             }),
@@ -267,7 +212,6 @@ extension _SyncWidgets on _BackupPageState {
         bakSync.lastFailure,
         SyncKeyring.passwordMismatch,
         BakSyncer.remoteTooNew,
-        lkcLog.tooNew,
         fileLog.tooNew,
       ]),
       builder: (context, _) {
@@ -294,7 +238,7 @@ extension _SyncWidgets on _BackupPageState {
             l10n.syncPasswordMismatch,
             () => _onTapSetBakPwd(context),
           ),
-          _ when SchemaVersion.readsAhead || BakSyncer.remoteTooNew.value != null || lkcLog.tooNew.value || fileLog.tooNew.value => (
+          _ when SchemaVersion.readsAhead || BakSyncer.remoteTooNew.value != null || fileLog.tooNew.value => (
             Icons.system_update,
             Colors.orange,
             l10n.syncStateUpdate,
@@ -366,8 +310,8 @@ extension _SyncWidgets on _BackupPageState {
     IconData icon,
     String title, {
     required VoidCallback onRestore,
-    String? action,
-    VoidCallback? onAction,
+    required String action,
+    required VoidCallback onAction,
     bool busy = false,
   }) {
     return ListTile(
@@ -379,7 +323,7 @@ extension _SyncWidgets on _BackupPageState {
               mainAxisSize: MainAxisSize.min,
               children: [
                 TextButton(onPressed: onRestore, child: Text(libL10n.restore)),
-                if (action != null && onAction != null) TextButton(onPressed: onAction, child: Text(action)),
+                TextButton(onPressed: onAction, child: Text(action)),
               ],
             ),
     );
@@ -387,90 +331,38 @@ extension _SyncWidgets on _BackupPageState {
 }
 
 extension _SyncActions on _BackupPageState {
-  /// [to] on in place of the one on now, once it synced: a destination that
-  /// cannot be reached, or whose key the password here does not open, is not
-  /// switched to. Switching between two asks first.
+  /// Enable automatic sync only after WebDAV has synced successfully.
   Future<void> _selectDest(_SyncDest to) async {
-    if (_selectingDest) return;
+    if (_selectingDest || to == _SyncDest.current) return;
     _selectingDest = true;
     try {
-      await _switchDest(to);
+      final enabled = to == _SyncDest.webdav;
+      if (enabled && !await _enableWebdav()) return;
+      // The page may close while the first sync is in progress.
+      await PrefProps.webdavSync.set(enabled);
     } finally {
       _selectingDest = false;
     }
   }
 
-  Future<void> _switchDest(_SyncDest to) async {
-    final from = _SyncDest.current;
-    if (to == from) return;
-    if (from != _SyncDest.off && to != _SyncDest.off) {
-      final ok = await context.showSheet<bool>(
-        title: l10n.switchTo(to.name),
-        child: Text(l10n.syncSwitchBody(from.name)),
-        actions: Btnx.cancelOk,
-      );
-      if (ok != true || !mounted) return;
-    }
-    if (to != _SyncDest.off && !await _enable(to)) return;
-    // The page may be gone; the choice stands.
-    for (final d in _SyncDest.offered) {
-      final p = d.pref;
-      if (p != null && d != to) await p.set(false);
-    }
-    await to.pref?.set(true);
-  }
-
-  /// Synced once with [to], as the first sync there.
-  Future<bool> _enable(_SyncDest to) async {
+  Future<bool> _enableWebdav() async {
     if (!await _ensureBakPwd(context)) return false;
     if (!mounted) return false;
-    switch (to) {
-      case _SyncDest.off:
-        return true;
-      case _SyncDest.webdav:
-        if (!_webdavSet) {
-          await _onTapWebdavSetting(context);
-          if (!mounted) return false;
-        }
-        if (!_webdavSet) {
-          Toast.show(l10n.webdavSettingEmpty);
-          return false;
-        }
-        remoteLoading.value = true;
-        try {
-          await bakSync.sync(rs: SyncRemotes.webdav, throttleMilli: 0);
-        } finally {
-          if (mounted) remoteLoading.value = false;
-        }
-        return _syncWent();
-      case _SyncDest.lkc:
-        if (!Lkc.client.signedIn) {
-          unawaited(LkcAccountPage.route.go(context, LkcPageArgs(Lkc.client)));
-          return false;
-        }
-        final ok = await lkcOps.run('enable-sync', () async {
-          try {
-            final storage = LkcSyncPrefs.storage;
-            // A checkpoint left from an earlier time on would skip the write
-            // this needs to see.
-            await BakSyncer.forgetCheckpoint();
-            final before = storage.writtenTag(Miscs.bakFileName);
-            await bakSync.sync(rs: storage, throttleMilli: 0);
-            // A cycle that could not read the remote returns without writing,
-            // and says so only in the log.
-            final after = storage.writtenTag(Miscs.bakFileName);
-            if (after == null || after == before) {
-              if (_syncWent()) Toast.show(libL10n.fail);
-              return false;
-            }
-            return true;
-          } catch (e, s) {
-            if (mounted) _showLkcErr(e, s, libL10n.sync);
-            return false;
-          }
-        });
-        return ok == true;
+    if (!_webdavSet) {
+      await _onTapWebdavSetting(context);
+      if (!mounted) return false;
     }
+    if (!_webdavSet) {
+      Toast.show(l10n.webdavSettingEmpty);
+      return false;
+    }
+    remoteLoading.value = true;
+    try {
+      await bakSync.sync(rs: SyncRemotes.webdav, throttleMilli: 0);
+    } finally {
+      if (mounted) remoteLoading.value = false;
+    }
+    return _syncWent();
   }
 
   bool get _webdavSet =>
@@ -482,17 +374,11 @@ extension _SyncActions on _BackupPageState {
     _syncing.value = true;
     try {
       await bakSync.sync(throttleMilli: 0);
-      await Future.wait([lkcLog.sync(), fileLog.sync()]);
+      await fileLog.sync();
     } catch (e, s) {
       Loggers.app.warning('Sync now', e, s);
     } finally {
       if (mounted) _syncing.value = false;
     }
   }
-
-  Future<void> _onTapDestRestore(_SyncDest dest) => switch (dest) {
-    _SyncDest.off => Future.value(),
-    _SyncDest.webdav => _onTapWebdavDl(context),
-    _SyncDest.lkc => _onTapLkcRestore(context),
-  };
 }

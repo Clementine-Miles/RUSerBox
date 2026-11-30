@@ -12,7 +12,6 @@ import 'package:path_provider/path_provider.dart';
 import 'package:server_box/app.dart';
 import 'package:server_box/core/chan.dart';
 import 'package:server_box/core/diag.dart';
-import 'package:server_box/core/lkc.dart';
 import 'package:server_box/core/motion.dart';
 import 'package:server_box/core/service/crash_report.dart';
 import 'package:server_box/core/service/diagnostics_upload.dart';
@@ -22,7 +21,6 @@ import 'package:server_box/core/ssh/key_passphrase.dart';
 import 'package:server_box/core/ssh/native_crypto.dart';
 import 'package:server_box/core/sync/category.dart';
 import 'package:server_box/core/sync/file_log.dart';
-import 'package:server_box/core/sync/lkc_log.dart';
 import 'package:server_box/core/sync/remotes.dart';
 import 'package:server_box/core/sync/sync.dart';
 import 'package:server_box/core/tty.dart';
@@ -161,9 +159,8 @@ Future<void> _initApp() async {
   // unrecorded. Nothing here needs Rust: both are platform channels.
   //
   //
-  // `bakName` is versioned on purpose. Sync is a single shared file on
-  // WebDAV/LK Cloud, and a build that cannot read the
-  // remote copy must never overwrite it. `SyncIface._sync` returns before
+  // `bakName` is versioned so a build that cannot read the shared WebDAV
+  // backup never overwrites it. `SyncIface._sync` returns before
   // uploading when the merge fails, but a release that predates a format has
   // no version check and cannot be given one: the only thing certain to stop
   // it is not seeing the file at all. Each format is a name: v3 the nested
@@ -385,28 +382,6 @@ Future<void> _startBackgroundServices() async {
     );
   }
 
-  // Off the launch path: it reads the keychain and asks homebase who is signed
-  // in. LK Cloud sync waits for the session; its first connection syncs.
-  if (Lkc.enabled) {
-    unawaited(
-      Lkc.init().then((_) {
-        lkcLog.init();
-        LkcSyncWatch.of(
-          lkcLog,
-          // Not held back: another device's write is the whole reason to sync,
-          // and a sync already running takes it on when it ends. Only while LK
-          // Cloud is where the backup syncs: another remote ranks above it.
-          onRemoteChange: () {
-            if (bakSync.remoteStorage is LkcRemoteStorage) {
-              bakSync.syncSoon(milliDelay: 0, throttleMilli: 0);
-            }
-          },
-          bakFileName: Miscs.bakFileName,
-          inBackground: false,
-        ).start();
-      }),
-    );
-  }
   BakSyncer.watchEdits(() => bakSync.syncSoon());
   fileLog.init();
   unawaited(KeyPassphrases.init());

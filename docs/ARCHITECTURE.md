@@ -11,7 +11,7 @@ and native work, and Kotlin for Android integration.
 | | `crates/sbm_virt` | the virtualization model: libvirt commands and the Proxmox VE API client (sessions, TOTP, tickets, certificate pinning, text consoles) |
 | | `crates/sbm_redfish` | the BMC (Redfish) client; also decides PVE certificate pins |
 | | `crates/sbm_ffi` | flutter_rust_bridge bindings (`src/api/*`), SSH record-layer and signature crypto (`docs/notes/ssh-crypto.md`) |
-| | `packages/fl_lib/rust` | encrypted sync engine, LK Cloud client (disabled at build: `Lkc.enabled = false`), age encryption |
+| | `packages/fl_lib/rust` | encrypted backup and folder sync, age encryption, legacy LK Cloud bridge bindings |
 | Dart | `lib/` | UI, navigation, Riverpod state, stores (`lib/data/store`), transports (dartssh2, Monitor HTTP), terminal (xterm) |
 | | `packages/fl_lib` | shared widgets, sheets, storage base (`SqliteStore`), sync engine host |
 | | `packages/fl_tty` | the shell on this device: PTY (`src/flutter_pty.c`), PRoot, rootfs manifest and installer |

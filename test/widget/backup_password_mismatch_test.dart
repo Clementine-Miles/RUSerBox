@@ -75,6 +75,28 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('cancelling the password prompt leaves WebDAV sync off', (tester) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('lkc_sync', true);
+    addTearDown(() => prefs.remove('lkc_sync'));
+    await pumpPage(tester);
+
+    final strings = AppLocalizationsEn();
+    expect(find.text(strings.syncOff), findsOneWidget);
+    await tester.tap(find.text(strings.syncChannel));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('WebDAV'));
+    await tester.pumpAndSettle();
+    expect(find.text(strings.remoteBackupPasswordRequired), findsOneWidget);
+    await tester.tap(find.text(libL10n.cancel));
+    await tester.pumpAndSettle();
+
+    expect(PrefProps.webdavSync.get(), isFalse);
+    expect(find.text(strings.syncOff), findsOneWidget);
+    expect(prefs.getBool('lkc_sync'), isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets("a password the remote's key does not open is said, and goes when it does", (tester) async {
     await pumpPage(tester);
     final said = find.text(AppLocalizationsEn().syncPasswordMismatch);

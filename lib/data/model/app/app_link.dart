@@ -15,7 +15,7 @@ sealed class AppLink {
   const AppLink();
 
   /// A host added here is to be added to MainActivity's VIEW filter in the
-  /// Android manifest too, which lists them: `serverbox://auth/…` is AppAuth's.
+  /// Android manifest too.
   static const scheme = 'serverbox';
 
   static AppLink? parse(String raw) {

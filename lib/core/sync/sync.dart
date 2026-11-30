@@ -4,12 +4,9 @@ import 'dart:io';
 import 'package:fl_lib/fl_lib.dart';
 import 'package:flutter/foundation.dart';
 import 'package:server_box/core/diag.dart';
-import 'package:server_box/core/lkc.dart';
 import 'package:server_box/core/service/report_filter.dart';
 import 'package:server_box/core/sync/category.dart';
 import 'package:server_box/core/sync/file_log.dart';
-import 'package:server_box/core/sync/lkc_log.dart';
-import 'package:server_box/core/sync/lkc_prefs.dart';
 import 'package:server_box/core/sync/remotes.dart';
 import 'package:server_box/data/model/app/bak/backup.dart';
 import 'package:server_box/data/model/app/bak/backup2.dart';
@@ -49,11 +46,7 @@ final class BakSyncer extends SyncIface {
 
   /// [rs]'s sync key, opened with the password here: throws
   /// [SyncPasswordMismatch] while it does not open it.
-  static Future<SyncKeyHandle> keyOf(RemoteStorage rs) => switch (rs) {
-    _ when keyForTest != null => keyForTest!(rs),
-    LkcRemoteStorage() => lkcLog.key(),
-    _ => fileLog.keyOf(rs),
-  };
+  static Future<SyncKeyHandle> keyOf(RemoteStorage rs) => keyForTest?.call(rs) ?? fileLog.keyOf(rs);
 
   /// [keyOf] for a remote a test made.
   @visibleForTesting
@@ -69,10 +62,8 @@ final class BakSyncer extends SyncIface {
 
   /// The sync an edit starts, which nobody waits for.
   ///
-  /// Its failures are nearly all the remote's — a WebDAV server that does not
-  /// answer, LK Cloud signed out — and with no caller they reached the zone as
-  /// uncaught errors (SERVERBOX-8B). Handled here instead: logged, and
-  /// reported only when [ReportFilter] says it is a defect of this app.
+  /// A failed background sync is logged and reported only when [ReportFilter]
+  /// identifies an app defect.
   void syncSoon({
     RemoteStorage? rs,
     int milliDelay = 1000,
@@ -414,14 +405,5 @@ final class BakSyncer extends SyncIface {
   }
 
   @override
-  RemoteStorage? get remoteStorage {
-    final webdavEnabled = PrefProps.webdavSync.get();
-    if (webdavEnabled) return SyncRemotes.webdav;
-
-    if (Lkc.enabled && LkcSyncPrefs.enabled.get() && Lkc.client.signedIn && Lkc.client.user.value != null) {
-      return LkcSyncPrefs.storage;
-    }
-
-    return null;
-  }
+  RemoteStorage? get remoteStorage => PrefProps.webdavSync.get() ? SyncRemotes.webdav : null;
 }

@@ -80,23 +80,12 @@ export 'src/core/store/iface.dart';
 export 'src/core/store/secure.dart';
 
 // --- Synchronization ---
-// Cloud sync base classes and implementations
+// Remote sync base classes and implementations
 export 'src/core/sync/base.dart';
-// The operation-log sync on LK Cloud or a folder, sealed to a sync key
+// Operation-log sync sealed to a sync key
 export 'src/core/sync/log.dart';
 export 'src/rust/api/sync_engine.dart' show SyncKeyHandle, SyncEngineError, SyncEngineErrorKind, SyncReply, SyncLogEngine, SyncSegmentEngine;
-
-// --- LK Cloud ---
-// Client of LK Cloud: sign-in, account, subscriptions, files
-export 'src/core/lkc/auth.dart' hide LkcIdp;
-export 'src/core/lkc/client.dart';
-export 'src/core/lkc/model.dart';
-export 'src/core/lkc/reason.dart';
-export 'src/core/lkc/team.dart';
-export 'src/rust/api/lkc.dart'
-    show LkcSync, LkcSyncEvent, LkcSyncFile, LkcSyncVersion, LkcFetched, LkcSyncError, LkcSyncErrorKind, LkcAppended, LkcBatch, LkcLogRead, LkcSnapshot;
 export 'src/rust/api/sync.dart';
-export 'src/rust/api/team.dart';
 
 // --- Other Core ---
 // Logging, app links, HTTP overrides, and other core functionality
@@ -148,7 +137,6 @@ export 'src/view/page/editor/plain.dart';
 export 'src/view/page/file.dart';
 export 'src/view/page/image.dart';
 export 'src/view/page/intro.dart';
-export 'src/view/page/lkc.dart';
 export 'src/view/page/local_auth.dart';
 export 'src/view/page/scan.dart';
 export 'src/view/page/search.dart';

@@ -9,16 +9,12 @@ import 'package:icons_plus/icons_plus.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:server_box/core/extension/context/inset.dart';
 import 'package:server_box/core/extension/context/locale.dart';
-import 'package:server_box/core/lkc.dart';
 import 'package:server_box/core/sync/category.dart';
 import 'package:server_box/core/sync/failure.dart';
 import 'package:server_box/core/sync/file_log.dart';
-import 'package:server_box/core/sync/lkc_log.dart';
-import 'package:server_box/core/sync/lkc_prefs.dart';
 import 'package:server_box/core/sync/remotes.dart';
 import 'package:server_box/core/sync/sync.dart';
 import 'package:server_box/core/utils/db_rescue.dart';
-import 'package:server_box/core/utils/pending_ops.dart';
 import 'package:server_box/data/model/app/bak/backup2.dart';
 import 'package:server_box/data/model/app/bak/backup_reader.dart';
 import 'package:server_box/data/model/app/bak/backup_service.dart';
@@ -62,8 +58,6 @@ final class _BackupPageState extends ConsumerState<BackupPage>
     with AutomaticKeepAliveClientMixin {
   /// A restore from or a backup to WebDAV running.
   final remoteLoading = false.vn;
-  final lkcOps = PendingOps();
-  ValueListenable<bool> get lkcLoading => lkcOps.loading;
 
   /// A sync started here running.
   final _syncing = false.vn;
@@ -75,7 +69,10 @@ final class _BackupPageState extends ConsumerState<BackupPage>
   late Future<String?> _bakPwd = SecureStoreProps.bakPwd.read();
 
   /// Built once: a new one each build would subscribe again each time.
-  late final _destChanges = Listenable.merge([_SyncDest.changes, _webdavEdited]);
+  late final _destChanges = Listenable.merge([
+    PrefProps.webdavSync.listenable(),
+    _webdavEdited,
+  ]);
 
   /// A channel being switched to.
   bool _selectingDest = false;
@@ -117,7 +114,6 @@ final class _BackupPageState extends ConsumerState<BackupPage>
   @override
   void dispose() {
     remoteLoading.dispose();
-    lkcOps.dispose();
     _syncing.dispose();
     _webdavEdited.dispose();
     super.dispose();
@@ -195,7 +191,7 @@ final class _BackupPageState extends ConsumerState<BackupPage>
     if (mounted) setState(() => _bakPwd = SecureStoreProps.bakPwd.read());
   }
 
-  bool get _hasEnabledRemoteSync => _SyncDest.current != _SyncDest.off;
+  bool get _hasEnabledRemoteSync => PrefProps.webdavSync.get();
 
   /// Says why the sync just run stopped, when one did ([SyncIface.lastFailure]);
   /// false then, so the switch stays off.
@@ -265,14 +261,13 @@ final class _BackupPageState extends ConsumerState<BackupPage>
     }
     final previous = currentPwd;
     if (previous != pwd) {
-      // First: the remotes' keys are still sealed with it, and a restart
+      // First: the remote keys are still sealed with it, and a restart
       // before they are sealed again must still open them.
       await SyncKeyring.passwordChanged(previous);
       await SecureStoreProps.bakPwd.write(pwd);
       // Sealed again now; the syncs then go on with it.
       unawaited(
         SyncKeyring.recheck().whenComplete(() {
-          unawaited(lkcLog.sync());
           unawaited(fileLog.sync());
           // Not to upload (the backup is sealed to the key): to clear what the
           // last one said of the password.
@@ -283,50 +278,6 @@ final class _BackupPageState extends ConsumerState<BackupPage>
     Toast.show(l10n.backupPasswordSet);
     if (mounted) setState(() => _bakPwd = SecureStoreProps.bakPwd.read());
     return true;
-  }
-
-  /// A new key and a new backup password together: a device that still knows
-  /// the password reads the new key from LK Cloud.
-  Future<void> _onTapRotateSyncKey(BuildContext context) async {
-    final ok = await context.showSheet<bool>(
-      title: l10n.syncKeyRotate,
-      actions: Btnx.cancelRedOk,
-    );
-    if (ok != true || !context.mounted) return;
-    await lkcOps.run('rotate-key', () async {
-      // Keep the operation registered through password save so it can finish
-      // if the page is disposed after the password is confirmed.
-      try {
-        await lkcLog.key();
-      } on SyncPasswordMismatch catch (e) {
-        Toast.show(syncFailureText(e) ?? l10n.syncPasswordMismatch);
-        return;
-      } catch (e, s) {
-        if (mounted) _showLkcErr(e, s, l10n.syncKeyRotate);
-        return;
-      }
-      if (!context.mounted || !await _onTapSetBakPwd(context)) return;
-      try {
-        await lkcLog.rotateKey();
-        Toast.show(libL10n.success);
-      } catch (e, s) {
-        if (mounted) {
-          _showLkcErr(e, s, l10n.syncKeyRotate);
-        } else {
-          Loggers.app.warning('Failed to rotate the LK Cloud sync key', e, s);
-          Toast.show(l10n.syncKeyRotate, body: libL10n.fail);
-        }
-      }
-    });
-  }
-
-  void _showLkcErr(Object e, StackTrace s, String operation) {
-    final err = e is LkcSyncError ? e.exception : e;
-    context.showErrSheet(
-      err is LkcException ? err.text(libL10n) : err,
-      s,
-      operation,
-    );
   }
 
   /// The other half of the share button on a server's page.
@@ -503,60 +454,6 @@ extension on _BackupPageState {
     } finally {
       if (mounted) remoteLoading.value = false;
     }
-  }
-
-  /// The synced backup as it is, or one of the versions LK Cloud kept of it.
-  Future<void> _onTapLkcRestore(BuildContext context) async {
-    if (!Lkc.client.signedIn) return Toast.show(libL10n.lkcNotSignedIn);
-    await lkcOps.run('restore', () async {
-      Directory? dir;
-      try {
-        // First: nothing of the account is listed while the password here does
-        // not open its key.
-        final SyncKeyHandle key;
-        try {
-          key = await lkcLog.key(create: false);
-        } on SyncKeyNotHere {
-          return Toast.show(l10n.dirEmpty);
-        }
-        dir = await Directory.systemTemp.createTemp('sb-lkc-restore-');
-        final sync = await Lkc.client.sync(Lkc.app);
-        final name = Miscs.bakFileName;
-        final current = (await sync.list()).where((f) => f.name == name);
-        final versions = await sync.versions(name: name);
-        final items = [
-          for (final f in current) (f.etag, f.updatedAt, true),
-          for (final v in versions) (v.etag, v.writtenAt, false),
-        ];
-        if (items.isEmpty) return Toast.show(l10n.dirEmpty);
-        if (!context.mounted) return;
-
-        String when(String at) =>
-            DateTime.tryParse(at)?.toLocal().ymdhms() ?? at;
-        final picked = await context.showPickSingleSheet(
-          title: libL10n.restore,
-          items: items,
-          display: (e) => e.$3 ? '${when(e.$2)} ✓' : when(e.$2),
-        );
-        if (picked == null) return;
-
-        final path = '${dir.path}/$name';
-        final fetched = picked.$3
-            ? await sync.download(name: name, to: path)
-            : await sync.downloadVersion(name: name, etag: picked.$1, to: path);
-        if (fetched.missing) return Toast.show(l10n.dirEmpty);
-        final bytes = await key.open(sealed: await File(path).readAsBytes());
-        if (context.mounted) await BackupService.restoreData(context, bytes);
-      } on SyncPasswordMismatch catch (e) {
-        // Said as the card above says it: no error to report.
-        Toast.show(syncFailureText(e) ?? l10n.syncPasswordMismatch);
-      } catch (e, s) {
-        if (context.mounted) _showLkcErr(e, s, libL10n.restore);
-        Loggers.app.warning('Restore LK Cloud backup failed', e, s);
-      } finally {
-        await dir?.delete(recursive: true);
-      }
-    });
   }
 
   Future<void> _onTapWebdavSetting(BuildContext context) async {

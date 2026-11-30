@@ -6,7 +6,6 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:webdav_client_plus/webdav_client_plus.dart' show WebdavException;
 
-import 'package:fl_lib/src/core/lkc/client.dart';
 import 'package:fl_lib/src/core/logger.dart';
 import 'package:fl_lib/src/core/store/iface.dart';
 import 'package:fl_lib/src/core/sync/log/groups.dart';
@@ -37,7 +36,7 @@ bool isRemoteFailure(Object e) => switch (e) {
   _ => false,
 };
 
-/// A log the server orders, kept by Dart (LK Cloud's is reached in Rust):
+/// A server-ordered log kept by Dart:
 /// a test's, or a store an app reaches itself. Its blobs are [SyncFiles].
 abstract interface class SyncLogStore implements SyncFiles {
   /// Appends [body] once per [key]: the seq given, of which log, and whether
@@ -90,7 +89,6 @@ Future<SyncReply> syncReply<T>(
     final kind = switch (e) {
       SyncPasswordMissing() => 'passwordMissing',
       SyncRefused() || SyncLogFull() => 'refused',
-      LkcException(reason: 'signed_out') => 'signedOut',
       _ when isRemoteFailure(e) => 'remote',
       _ => 'host',
     };

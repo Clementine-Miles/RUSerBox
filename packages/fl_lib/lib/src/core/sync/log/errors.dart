@@ -42,15 +42,14 @@ final class SyncLogTooNew implements Exception {
   String toString() => 'SyncLogTooNew: batch version $version';
 }
 
-/// LK Cloud refused the request: [reason] is homebase's (`sync_quota`,
-/// `sync_daily_limit`, `sync_unavailable`, …).
+/// A sync request was refused with the remote store's [reason].
 final class SyncRefused implements Exception {
   const SyncRefused(this.reason);
 
   final String reason;
 
   @override
-  String toString() => 'LK Cloud refused the sync: $reason';
+  String toString() => 'Remote store refused the sync: $reason';
 }
 
 /// What the engine could not do otherwise: the store out of reach, a file no

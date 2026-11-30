@@ -4,7 +4,6 @@ import 'package:dartssh2/dartssh2.dart';
 import 'package:dio/dio.dart';
 import 'package:fl_lib/fl_lib.dart'
     show
-        LkcException,
         RemoteChangedException,
         SyncEngineErrorKind,
         SyncError,
@@ -45,19 +44,18 @@ abstract final class ReportFilter {
     SSHHostkeyError() ||
     SSHChannelOpenError() ||
     SftpAbortError() => false,
-    // HTTP to a sync remote, a monitor agent or an AI endpoint. `badResponse`
+    // HTTP to a sync remote or a Monitor agent. `badResponse`
     // stays: a 500 from an agent can be the agent's own defect, which is ours.
     DioException(:final type) => !_dioNetwork.contains(type),
     // A password removed between `BakSyncer.sync`'s check and the upload.
     RemoteBackupPasswordMissing() || SyncPasswordMissing() => false,
     // A sync key the password here does not open, or one not arrived yet.
     SyncPasswordMismatch() || SyncKeyNotHere() => false,
-    // The sync engine: the store out of reach, LK Cloud refusing (quota, no
-    // plan), or a newer build's batch.
-    SyncError(kind: SyncEngineErrorKind.remote || SyncEngineErrorKind.signedOut) || SyncRefused() || SyncLogTooNew() => false,
-    // LK Cloud: unreachable, signed out, a plan without sync or its space
-    // used up; and another device writing first three times in a row.
-    LkcException() || RemoteChangedException() => false,
+    // The remote is unreachable, refuses the sync or has changed since the read.
+    SyncError(kind: SyncEngineErrorKind.remote) ||
+    SyncRefused() ||
+    SyncLogTooNew() ||
+    RemoteChangedException() => false,
     _ => true,
   };
 

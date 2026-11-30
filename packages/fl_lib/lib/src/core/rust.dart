@@ -2,7 +2,7 @@ import 'package:fl_lib/src/rust/frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show ExternalLibrary;
 
-/// Loads the LK Cloud and sync bridge once.
+/// Loads the backup and sync bridge once.
 abstract final class FlRust {
   static Future<void>? _init;
 

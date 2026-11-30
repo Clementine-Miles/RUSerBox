@@ -5,7 +5,6 @@ import 'package:fl_lib/src/core/store/iface.dart';
 import 'package:fl_lib/src/core/store/secure.dart';
 import 'package:fl_lib/src/core/sync/log/errors.dart';
 import 'package:fl_lib/src/core/sync/log/host.dart';
-import 'package:fl_lib/src/rust/api/lkc.dart';
 import 'package:fl_lib/src/rust/api/sync_engine.dart';
 import 'package:flutter/foundation.dart';
 
@@ -54,11 +53,6 @@ abstract final class SyncKeyring {
       if (!setEquals(now, passwordMismatch.value)) passwordMismatch.value = now;
     }
   }
-
-  /// The key of [account] on LK Cloud. Without [create] (a restore, nothing
-  /// synced), none is made where there is none: [SyncKeyNotHere].
-  static Future<SyncKeyHandle> ofLkc(LkcSync sync, String account, {bool create = true}) =>
-      _said(() => _ring.ofLkc(lkc: sync, account: account, create: create));
 
   /// The key beside a folder's segments.
   static Future<SyncKeyHandle> ofFiles(SyncKeyFile file, {bool create = true}) =>

@@ -12,7 +12,6 @@ import 'package:webdav_client_plus/webdav_client_plus.dart';
 part 'webdav.dart';
 part 'iface.dart';
 part 'gist.dart';
-part 'lkc.dart';
 
 /// Impl this interface to provide a backup service.
 abstract class SyncIface<T extends Mergeable, I> {

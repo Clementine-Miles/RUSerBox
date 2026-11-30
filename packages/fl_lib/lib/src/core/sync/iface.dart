@@ -3,7 +3,7 @@ part of 'base.dart';
 /// {@template remote_storage}
 /// Remote storage interface.
 ///
-/// Implementations include [Webdav], [GistRs], and [LkcRemoteStorage].
+/// Implementations include [Webdav] and [GistRs].
 ///
 /// Applications can implement this interface using their own transports.
 /// {@endtemplate}

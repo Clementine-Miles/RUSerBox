@@ -84,9 +84,6 @@ abstract final class SecureStoreProps {
   /// GitHub token used for Gist access.
   static const githubToken = SecureProp('githubToken');
 
-  /// LK Cloud's IdP tokens, see [LkcClient].
-  static const lkcToken = SecureProp('lkcToken');
-
   /// Moves secrets written by older builds out of SharedPreferences.
   static Future<void> migrateLegacyPrefs() async {
     try {

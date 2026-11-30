@@ -153,8 +153,6 @@ android {
         targetSdkVersion flutter.targetSdkVersion
         versionCode appVersionCode
         versionName flutterVersionName
-        // AppAuth's redirect receiver: `Lkc.redirectUrl`, `serverbox://auth/…`.
-        manifestPlaceholders += [appAuthRedirectScheme: 'serverbox']
         
         ndk {
             // Not allowed beside an ABI split (`--split-per-abi`); the

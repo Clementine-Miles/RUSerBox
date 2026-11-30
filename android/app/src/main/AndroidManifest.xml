@@ -71,9 +71,8 @@
             </intent-filter>
             <!-- `serverbox://` links: see `AppLink` in
                  lib/data/model/app/app_link.dart. MainActivity holds the link
-                 until the Dart side asks for it. By host, the hosts `AppLink`
-                 knows: `serverbox://auth/callback` is AppAuth's sign-in
-                 redirect, and a link two activities take asks which one. -->
+                 until the Dart side asks for it. The filter lists the hosts
+                 `AppLink` handles. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -136,7 +135,7 @@
             android:exported="true"
             android:excludeFromRecents="true"
             android:noHistory="true"
-            android:theme="@style/Theme.AppCompat.Translucent.NoTitleBar">
+            android:theme="@style/IncomingShareTheme">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
@@ -180,24 +179,6 @@
                 <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
             </intent-filter>
         </provider>
-
-        <!-- AppAuth's own filter takes every `serverbox://` link; this one,
-             only the sign-in redirect (`Lkc.redirectUrl`). -->
-        <activity
-            android:name="net.openid.appauth.RedirectUriReceiverActivity"
-            android:exported="true"
-            android:theme="@style/Theme.AppCompat.Translucent.NoTitleBar"
-            tools:node="replace">
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data
-                    android:scheme="serverbox"
-                    android:host="auth"
-                    android:path="/callback" />
-            </intent-filter>
-        </activity>
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility?hl=en and
