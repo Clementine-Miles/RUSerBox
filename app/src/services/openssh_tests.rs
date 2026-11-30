@@ -824,7 +824,8 @@ async fn openssh_pty_shell_transports_terminal_type_resize_and_input() {
 #[tokio::test]
 #[ignore = "requires Linux OpenSSH sshd, ssh-keygen, and a usable local account"]
 async fn openssh_pty_terminal_round_trip_uses_live_terminal_modes() {
-    use ruserbox_terminal::{Color, Dimensions, Terminal, TerminalEvent};
+    use super::terminal::{Exit, Phase, TerminalTask};
+    use ruserbox_terminal::Color;
 
     let f = OpenSsh::new().await;
     f.certificate("127.0.0.1", "-1h:+1h", true, &[]);
@@ -834,11 +835,14 @@ async fn openssh_pty_terminal_round_trip_uses_live_terminal_modes() {
         r#"set -e
 test -t 0
 stty raw -echo
-printf '\033[?1049h\033[H\033[38;2;1;2;3m%s\033[?2004h\033[6n' '中'
+printf '\033[?2026h\033[?1049h\033[H\033[38;2;1;2;3m%s\033[?2004h\033[6n' '中'
 reply=$(dd bs=1 count=6 2>/dev/null)
 test "$reply" = "$(printf '\033[1;3R')"
+printf '\033[?2026l'
 paste=$(dd bs=1 count=14 2>/dev/null)
 test "$paste" = "$(printf '\033[200~ok\033[201~')"
+commit=$(dd bs=1 count=3 2>/dev/null)
+test "$commit" = '日'
 printf '\r\nok'
 "#,
     )
@@ -856,65 +860,63 @@ printf '\r\nok'
     let slot = SessionSlot::default();
     let login = f.login().await;
     let sshd = f.serve();
-    let mut session = factory
-        .open_pty(
-            &slot,
-            login,
-            ConnectionRoute::default(),
-            &f.policy,
-            PtyRequest {
-                term: "vt100",
-                size: PtySize {
-                    columns: 80,
-                    rows: 24,
-                    pixel_width: 0,
-                    pixel_height: 0,
-                },
+    let (session, control) = TerminalTask::open(
+        &factory,
+        &slot,
+        login,
+        ConnectionRoute::default(),
+        &f.policy,
+        PtyRequest {
+            term: "vt100",
+            size: PtySize {
+                columns: 80,
+                rows: 24,
+                pixel_width: 0,
+                pixel_height: 0,
             },
-        )
-        .await
-        .unwrap();
-    let (output, input) = session.io();
-    let mut terminal = Terminal::new(Dimensions::new(24, 80).unwrap());
-    let mut exit = None;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while let Some(message) = output.wait().await {
-            match message {
-                ChannelMsg::Data { data } => {
-                    let mut reply = Vec::new();
-                    terminal.feed(&data, |event| {
-                        if let TerminalEvent::Reply(bytes) = event {
-                            reply.extend_from_slice(bytes);
-                        }
-                    });
-                    if !reply.is_empty() {
-                        assert_eq!(reply, b"\x1b[1;3R");
-                        assert!(terminal.alternate_screen());
-                        let row = terminal.screen().row(0).unwrap();
-                        assert_eq!(
-                            (row[0].text(), row[0].width(), row[1].width()),
-                            ("中", 2, 0)
-                        );
-                        assert_eq!(row[0].rendition().foreground, Color::Rgb(1, 2, 3));
-                        input.send(&reply).await.unwrap();
-                        input
-                            .send(&terminal.encode_paste("ok").unwrap())
-                            .await
-                            .unwrap();
-                    }
-                }
-                ChannelMsg::ExitStatus { exit_status } => exit = Some(exit_status),
-                ChannelMsg::Close => break,
-                _ => {}
+        },
+    )
+    .await
+    .unwrap();
+    let mut status = control.subscribe();
+    let session = tokio::spawn(session.run());
+    let current = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(view) = control.snapshot().await.unwrap()
+                && view.cells[0].text() == "中"
+            {
+                break view;
             }
+            status.changed().await.unwrap();
         }
     })
     .await
     .unwrap();
-    let row = terminal.screen().row(1).unwrap();
-    assert_eq!((row[0].text(), row[1].text()), ("o", "k"));
-    assert_eq!(exit, Some(0));
-    session.disconnect().await.unwrap();
+    assert!(current.alternate_screen && current.modes.bracketed_paste);
+    assert_eq!((current.cells[0].width(), current.cells[1].width()), (2, 0));
+    assert_eq!(current.cells[0].rendition().foreground, Color::Rgb(1, 2, 3));
+    control.paste("ok".into()).await.unwrap();
+    control.commit_text("日".into()).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), session)
+            .await
+            .unwrap()
+            .unwrap(),
+        Ok(Exit::Remote(Some(0)))
+    );
+    assert_eq!(
+        status.borrow().phase,
+        Phase::Finished(Exit::Remote(Some(0)))
+    );
+    let final_view = control.snapshot().await.unwrap().unwrap();
+    let second_line = final_view.dimensions.columns();
+    assert_eq!(
+        (
+            final_view.cells[second_line].text(),
+            final_view.cells[second_line + 1].text()
+        ),
+        ("o", "k")
+    );
     tokio::time::timeout(Duration::from_secs(10), sshd)
         .await
         .unwrap()

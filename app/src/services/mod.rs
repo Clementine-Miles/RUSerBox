@@ -5,6 +5,8 @@ use ruserbox_ssh::{
 };
 use ruserbox_storage::{ClientStore, KnownHostEndpoint};
 
+pub mod terminal;
+
 struct StoredHostKeys(Arc<ClientStore>);
 
 fn endpoint(host: &HostIdentity) -> KnownHostEndpoint<'_> {
