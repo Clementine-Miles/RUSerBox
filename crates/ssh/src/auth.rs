@@ -10,11 +10,26 @@ use crate::attempt::Attempt;
 use crate::trust::Verifier;
 use crate::{AttemptId, Error};
 
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentBindingPolicy {
+    #[default]
+    Required,
+    /// The operator selected an agent without the OpenSSH session-binding extension.
+    LegacyUnbound,
+}
+
 /// Supplied separately from the profile. Credentials have no Debug representation.
 pub enum Credential {
     Password(Zeroizing<String>),
     Key(Arc<PrivateKey>),
     KeyboardInteractive(mpsc::Sender<KeyboardChallenge>),
+    #[cfg(unix)]
+    Agent {
+        socket: std::path::PathBuf,
+        binding: AgentBindingPolicy,
+        identity: Option<russh::keys::ssh_key::Fingerprint>,
+    },
 }
 
 impl Credential {
@@ -79,21 +94,19 @@ pub(super) async fn authenticate(
             .await?
             .success(),
         Credential::Key(key) => {
-            let hash = if key.algorithm().is_rsa() {
-                // Without server-sig-algs, try RSA/SHA-256. A legacy SHA-1-only
-                // offer cannot implicitly enable SHA-1.
-                match handle.best_supported_rsa_hash().await? {
-                    Some(None) => return Err(Error::Authentication),
-                    Some(hash) => hash,
-                    None => Some(HashAlg::Sha256),
-                }
-            } else {
-                None
-            };
+            let hash = signature_hash(handle, key.algorithm()).await?;
             handle
                 .authenticate_publickey(user, PrivateKeyWithHashAlg::new(key, hash))
                 .await?
                 .success()
+        }
+        #[cfg(unix)]
+        Credential::Agent {
+            socket,
+            binding,
+            identity,
+        } => {
+            return authenticate_agent(handle, user, &socket, binding, identity).await;
         }
         Credential::KeyboardInteractive(questions) => {
             let mut step = handle
@@ -148,5 +161,79 @@ pub(super) async fn authenticate(
         Ok(())
     } else {
         Err(Error::Authentication)
+    }
+}
+
+#[cfg(unix)]
+async fn authenticate_agent(
+    handle: &mut Handle<Verifier>,
+    user: &str,
+    socket: &std::path::Path,
+    binding_policy: AgentBindingPolicy,
+    identity: Option<russh::keys::ssh_key::Fingerprint>,
+) -> Result<(), Error> {
+    use russh::keys::agent::{AgentIdentity, client::AgentClient};
+    if !socket.is_absolute() {
+        return Err(Error::InvalidProfile);
+    }
+    let mut agent = AgentClient::connect_uds(socket)
+        .await
+        .map_err(|_| Error::AgentUnavailable)?;
+    if binding_policy == AgentBindingPolicy::Required {
+        let binding = handle.agent_session_binding().ok_or(Error::AgentBinding)?;
+        agent
+            .bind_session(binding, false)
+            .await
+            .map_err(|_| Error::AgentBinding)?;
+    }
+    let keys = agent
+        .request_identities()
+        .await
+        .map_err(|_| Error::AgentUnavailable)?;
+    for offered in keys {
+        let public = offered.public_key();
+        if identity
+            .as_ref()
+            .is_some_and(|id| public.fingerprint(HashAlg::Sha256) != *id)
+        {
+            continue;
+        }
+        let hash = signature_hash(handle, public.algorithm()).await?;
+        let auth = match offered {
+            AgentIdentity::PublicKey { key, .. } => {
+                handle
+                    .authenticate_publickey_with(user, key, hash, &mut agent)
+                    .await
+            }
+            AgentIdentity::Certificate { certificate, .. } => {
+                handle
+                    .authenticate_certificate_with(user, certificate, hash, &mut agent)
+                    .await
+            }
+        }
+        .map_err(|error| match error {
+            russh::AgentAuthError::Send(_) => Error::Network,
+            russh::AgentAuthError::Key(_) => Error::AgentSigning,
+        })?;
+        if auth.success() {
+            return Ok(());
+        }
+    }
+    Err(Error::Authentication)
+}
+
+async fn signature_hash(
+    handle: &Handle<Verifier>,
+    algorithm: russh::keys::Algorithm,
+) -> Result<Option<HashAlg>, Error> {
+    if !algorithm.is_rsa() {
+        return Ok(None);
+    }
+    // Without server-sig-algs try RSA/SHA-256. A legacy SHA-1-only offer
+    // cannot implicitly enable SHA-1 for either an imported or an agent key.
+    match handle.best_supported_rsa_hash().await? {
+        Some(None) => Err(Error::Authentication),
+        Some(hash) => Ok(hash),
+        None => Ok(Some(HashAlg::Sha256)),
     }
 }

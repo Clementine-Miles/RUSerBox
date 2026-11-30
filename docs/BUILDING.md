@@ -64,7 +64,7 @@ python3 tools/gen_gruvbox.py <ServerBox_Gruvbox_Theme checkout at the pinned rev
 
 ## Native Android development target
 
-The native development target opens a NativeActivity, selects a Vulkan 1.3 device and draws a full-surface background using dynamic rendering. It submits on redraw, resize and resume. The `RUSerBox` logcat tag reports the first presentation and initialization failures. The development rendering path requires presentation fences for teardown. See [GRAPHICS.md](GRAPHICS.md) for the capability check. SSH sessions are pending.
+The native development target opens a NativeActivity, selects a Vulkan 1.3 device and draws a full-surface background using dynamic rendering. It submits on redraw, resize and resume. The `RUSerBox` logcat tag reports the first presentation and initialization failures. The development rendering path requires presentation fences for teardown. See [GRAPHICS.md](GRAPHICS.md) for the capability check. Host tests exercise the native SSH service. The Android screen currently has no connection controls.
 
 Use Rust 1.98.1, the arm64 Rust target, JDK 25, NDK 28.2.13676358 and Android build-tools 36.1.0. Install Android SDK platforms 35 and 36. cargo-apk2 probes installed platforms in the NDK-supported range (through 35), then uses platform 36 for the app manifest and Java compilation. Point `JAVA_HOME`, `ANDROID_HOME` and `ANDROID_NDK_HOME` at those installations, with the JDK and Cargo executables on PATH.
 
@@ -77,6 +77,6 @@ cargo ndk -t arm64-v8a --platform 33 build --locked --manifest-path app/Cargo.to
 python3 scripts/verify-native-apk.py target/debug/apk/ruserbox.apk
 ```
 
-The debug APK uses the local Android debug key. Its manifest specifies the existing application ID and versionCode 192903, above the system-brightness build (192803) and shipping Flutter client (192503). It declares Android's Internet permission for the SSH service. Release upgrade testing requires the existing release signing lineage and a recoverable copy of the old data. A device with an unrelated signing identity needs the export/import path before switching installations.
+The debug APK uses the local Android debug key. Its manifest specifies the existing application ID and versionCode 193003, above the direct-SSH build (192903) and shipping Flutter client (192503). It declares Android's Internet permission for the SSH service. Release upgrade testing requires the existing release signing lineage and a recoverable copy of the old data. A device with an unrelated signing identity needs the export/import path before switching installations.
 
 On a dedicated compatible test device, install the debug APK with `adb -s SERIAL install -r target/debug/apk/ruserbox.apk` and launch with `adb -s SERIAL shell am start -n tech.lolli.toolbox/.NativeClientActivity`. Check `adb -s SERIAL logcat -s RUSerBox` through rotation, background and resume. See [the migration gates](TESTING.md) for the scope of these checks.

@@ -16,10 +16,12 @@ Host CA rules support comma-separated patterns, `*`, `?`, negation and bracketed
 
 russh 0.65.4 is locked with its `ring` and `rsa` features. The client keeps russh's required RustCrypto algorithms. The native default excludes RSA/SHA-1 signatures. Password authentication, encrypted private-key decoding and keyboard-interactive challenges use the same trust path. Private-key decoding and synchronous pin transactions run on blocking workers. Every keyboard-interactive response belongs to a single attempt.
 
+The Unix agent credential takes an explicit absolute socket path that the application can access. After host verification, the default binding policy sends the server's session proof to the agent before asking for identities. If the agent refuses the proof, the attempt ends. Profiles for older agents can explicitly select unbound authentication. An optional SHA256 fingerprint restricts the offered identity. Agent forwarding is disabled. Access to an Android agent socket still requires a device test.
+
 ## Routes
 
 `ConnectionFactory::open_route` accepts an ordered list of jump logins and an optional upstream SOCKS5 proxy. The factory rejects a repeated stable profile ID or canonical address/port before dialing. Each hop completes host verification and authentication before it opens a `direct-tcpip` channel to the next configured endpoint. The final host also goes through the full trust path. Closing the owning session shuts the physical socket and waits for the authenticated drivers.
 
 SOCKS5 supports IPv4, IPv6 and proxy-resolved hostnames. A username/password configuration offers only that method. The client reads exactly the bind-address reply and leaves the SSH identification bytes in the stream. RFC 1929 transmits the proxy password on the connection to the proxy. Link-local IPv6 scope identifiers have no representation in a SOCKS5 IP address.
 
-Connection reuse, agent authentication, local and remote forwarding listeners, SFTP/SAF, trust replacement UI and Monitor fallback have separate gates. The native route accepts an explicit chain. Importing the old client's alternative jump candidates and local-process ProxyCommand profiles still needs a migration path.
+Connection reuse, multiple authentication methods per login, opt-in agent forwarding, local and remote forwarding listeners, SFTP/SAF, trust replacement UI and Monitor fallback have separate gates. The native route accepts an explicit chain. Importing the old client's alternative jump candidates and local-process ProxyCommand profiles still needs a migration path.

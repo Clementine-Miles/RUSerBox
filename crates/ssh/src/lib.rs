@@ -13,6 +13,8 @@ use russh::{Channel, client};
 
 use attempt::{Attempt, Lease};
 pub use attempt::{AttemptId, Phase, SessionSlot, State};
+#[cfg(unix)]
+pub use auth::AgentBindingPolicy;
 pub use auth::{Credential, KeyboardChallenge, KeyboardQuestion};
 pub use route::{ConnectionRoute, Login, ProxyLogin, Socks5Proxy};
 use trust::Verifier;
@@ -40,6 +42,12 @@ pub enum Error {
     TrustStorage,
     #[error("SSH authentication failed")]
     Authentication,
+    #[error("configured SSH agent is unavailable")]
+    AgentUnavailable,
+    #[error("SSH agent session binding failed")]
+    AgentBinding,
+    #[error("SSH agent refused the signing request")]
+    AgentSigning,
     #[error("could not decode or unlock private key")]
     InvalidKey,
     #[error("SSH session channel was refused")]

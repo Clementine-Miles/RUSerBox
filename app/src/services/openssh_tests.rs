@@ -158,6 +158,218 @@ struct OpenSsh {
     policy: ConnectionPolicy,
 }
 
+struct FixtureAgent(std::process::Child);
+
+impl Drop for FixtureAgent {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Linux OpenSSH sshd, ssh-agent, ssh-add and ssh-keygen"]
+async fn openssh_agent_enforces_destination_and_selected_identity() {
+    let allowed = OpenSsh::new().await;
+    let other = OpenSsh::new().await;
+    let dir = allowed.keys.path();
+    keygen(
+        dir,
+        &["-q", "-t", "ed25519", "-N", "", "-f", "agent-identity"],
+    );
+    for f in [&allowed, &other] {
+        f.certificate("127.0.0.1", "-1h:+1h", true, &[]);
+        fs::copy(
+            dir.join("agent-identity.pub"),
+            f.keys.path().join("authorized_keys"),
+        )
+        .unwrap();
+    }
+    let host_pub = fs::read_to_string(dir.join("host.pub")).unwrap();
+    fs::write(
+        dir.join("agent-known-hosts"),
+        format!("permitted-fixture {host_pub}"),
+    )
+    .unwrap();
+    let socket = dir.join("agent.sock");
+    let _agent = FixtureAgent(
+        Command::new("ssh-agent")
+            .args(["-D", "-a"])
+            .arg(&socket)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while tokio::net::UnixStream::connect(&socket).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let add = Command::new("ssh-add")
+        .current_dir(dir)
+        .env("SSH_AUTH_SOCK", &socket)
+        .args([
+            "-H",
+            "agent-known-hosts",
+            "-h",
+            "permitted-fixture",
+            "agent-identity",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        add.status.success(),
+        "ssh-add: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    fs::remove_file(dir.join("agent-identity")).unwrap();
+    let fingerprint = |path: &Path| -> String {
+        let output = Command::new("ssh-keygen")
+            .args(["-E", "sha256", "-lf"])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .to_owned()
+    };
+    let identity = fingerprint(&dir.join("agent-identity.pub"));
+    let store =
+        Arc::new(ClientStore::create(&dir.join("pins.redb"), &TestDevice::default()).unwrap());
+    let (factory, mut prompts) = super::connection_factory(store);
+    let slot = SessionSlot::default();
+    let policy = ConnectionPolicy {
+        authorities: vec![],
+        ..allowed.policy.clone()
+    };
+    for (f, permitted) in [(&allowed, true), (&other, false)] {
+        let peer = f.serve();
+        let key = Credential::Agent {
+            socket: socket.clone(),
+            binding: AgentBindingPolicy::Required,
+            identity: Some(identity.parse().unwrap()),
+        };
+        let (result, ()) =
+            tokio::join!(factory.open(&slot, &f.host, &f.user, key, &policy), async {
+                let p = tokio::time::timeout(Duration::from_secs(10), prompts.next())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                p.confirm(&fingerprint(&f.keys.path().join("host.pub")))
+                    .unwrap();
+            });
+        if permitted {
+            result.unwrap().disconnect().await.unwrap();
+        } else {
+            assert!(matches!(
+                result,
+                Err(Error::Authentication | Error::AgentSigning)
+            ));
+        }
+        tokio::time::timeout(Duration::from_secs(10), peer)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    drop(prompts);
+    let peer = allowed.serve();
+    let wrong = Credential::Agent {
+        socket: socket.clone(),
+        binding: AgentBindingPolicy::Required,
+        identity: Some(fingerprint(&dir.join("ca.pub")).parse().unwrap()),
+    };
+    assert_eq!(
+        factory
+            .open(&slot, &allowed.host, &allowed.user, wrong, &policy)
+            .await
+            .err(),
+        Some(Error::Authentication)
+    );
+    tokio::time::timeout(Duration::from_secs(10), peer)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // A legacy agent refuses session-bind and otherwise speaks the regular agent protocol.
+    // Record its first request so the test catches an automatic downgrade on refusal.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let legacy = dir.join("legacy.sock");
+    let listener = tokio::net::UnixListener::bind(&legacy).unwrap();
+    let relay = tokio::spawn(async move {
+        let (mut client, _) = listener.accept().await.unwrap();
+        let len = client.read_u32().await.unwrap() as usize;
+        assert!((2..4096).contains(&len));
+        let mut request = vec![0; len];
+        client.read_exact(&mut request).await.unwrap();
+        assert_eq!(request[0], 27); // SSH_AGENTC_EXTENSION
+        let name = b"session-bind@openssh.com";
+        assert!(request[1..].windows(name.len()).any(|s| s == name));
+        client.write_all(&[0, 0, 0, 1, 5]).await.unwrap(); // SSH_AGENT_FAILURE
+        assert_eq!(client.read(&mut [0; 1]).await.unwrap(), 0);
+        let (mut client, _) = listener.accept().await.unwrap();
+        let mut request = [0; 5];
+        client.read_exact(&mut request).await.unwrap();
+        assert_eq!(request, [0, 0, 0, 1, 11]); // SSH_AGENTC_REQUEST_IDENTITIES
+        let mut upstream = tokio::net::UnixStream::connect(socket).await.unwrap();
+        upstream.write_all(&request).await.unwrap();
+        tokio::io::copy_bidirectional(&mut client, &mut upstream)
+            .await
+            .unwrap();
+    });
+    keygen(
+        dir,
+        &["-q", "-t", "ed25519", "-N", "", "-f", "unrestricted"],
+    );
+    fs::copy(dir.join("unrestricted.pub"), dir.join("authorized_keys")).unwrap();
+    let add = Command::new("ssh-add")
+        .arg(dir.join("unrestricted"))
+        .env("SSH_AUTH_SOCK", dir.join("agent.sock"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    fs::remove_file(dir.join("unrestricted")).unwrap();
+    for binding in [
+        AgentBindingPolicy::Required,
+        AgentBindingPolicy::LegacyUnbound,
+    ] {
+        let peer = allowed.serve();
+        let key = Credential::Agent {
+            socket: legacy.clone(),
+            binding,
+            identity: Some(fingerprint(&dir.join("unrestricted.pub")).parse().unwrap()),
+        };
+        let result = factory
+            .open(&slot, &allowed.host, &allowed.user, key, &policy)
+            .await;
+        match binding {
+            AgentBindingPolicy::Required => assert_eq!(result.err(), Some(Error::AgentBinding)),
+            AgentBindingPolicy::LegacyUnbound => result.unwrap().disconnect().await.unwrap(),
+        }
+        tokio::time::timeout(Duration::from_secs(10), peer)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(10), relay)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires Linux OpenSSH sshd, ssh-keygen, and a usable local account"]
 async fn openssh_two_jumps_confirm_each_endpoint_and_stop_on_a_bad_middle_certificate() {
