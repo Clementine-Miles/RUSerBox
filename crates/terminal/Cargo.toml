@@ -1,0 +1,10 @@
+[package]
+name = "ruserbox-terminal"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+unicode-segmentation = "=1.13.3"
+unicode-width = { version = "=0.2.3", default-features = false }
