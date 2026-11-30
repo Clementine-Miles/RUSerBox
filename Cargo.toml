@@ -4,6 +4,7 @@
 resolver = "2"
 members = [
     "app",
+    "crates/fonts",
     "crates/sbm_ffi",
     "crates/sbm_parser",
     "crates/sbm_redfish",
