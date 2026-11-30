@@ -1,8 +1,10 @@
-//! Native client settings. redb transactions and archived values stay inside this crate.
+//! Native client repositories. redb transactions and archived values stay inside this crate.
 mod imported_trust;
 mod known_hosts;
+mod private_keys;
 mod record;
 pub use known_hosts::KnownHostEndpoint;
+pub use private_keys::PrivateKey;
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -75,6 +77,10 @@ pub enum Error {
     HostKeyReviewRequired,
     #[error("stored SSH trust changed during confirmation")]
     HostTrustChanged,
+    #[error("a private key already uses this name")]
+    DuplicatePrivateKeyName,
+    #[error("private-key name index is inconsistent")]
+    PrivateKeyIndex,
     #[error("key generation failed")]
     Random,
     #[error("writer nonce space exhausted")]
@@ -231,7 +237,7 @@ mod tests {
     use std::sync::Arc;
 
     // Host fixture wrapping key. The Android provider has a non-exportable key.
-    struct HostProvider([u8; 32]);
+    pub(super) struct HostProvider(pub(super) [u8; 32]);
     impl HostProvider {
         fn key(&self) -> aead::LessSafeKey {
             aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, &self.0).unwrap())

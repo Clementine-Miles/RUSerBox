@@ -1,6 +1,6 @@
-# Check an encrypted v44 settings snapshot
+# Check an encrypted v44 snapshot
 
-`ruserbox-check-v44` reads a detached, password-protected migration export from the Flutter Backup screen. It checks the schema version and minimum reader, copies settings and their timestamps into a temporary encrypted redb store, then reopens it and compares every retained value. It skips retired AI, remote-desktop and widget settings. It keeps the wrapping key in memory for the duration of the check. Only counts are printed. Hosts, keys, sync history and activation of an installed database still require migration.
+`ruserbox-check-v44` reads a detached, password-protected migration export from the Flutter Backup screen. It checks the schema version and minimum reader, copies settings and private keys into a temporary encrypted redb store, then reopens it and compares every retained value. It verifies stable private-key IDs, exact key text, names, comments, timestamps and revisions. It skips retired AI, remote-desktop and widget settings. It keeps the wrapping key in memory for the duration of the check and prints counts. Host profiles, key references, separate passphrase records, sync history and activation of an installed database still require migration.
 
 ## Build on Linux
 

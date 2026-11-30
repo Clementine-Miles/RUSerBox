@@ -76,7 +76,7 @@ The exporter attaches a fresh SQLite3MultipleCiphers database with the ChaCha20 
 
 ## Native client settings format, version 1
 
-`crates/storage` has two redb tables. `schema_metadata` holds the schema marker, a random 16-byte database ID, the active key ID and a wrapped 32-byte master key. `settings` maps the original UTF-8 setting name to an authenticated record. The archive contains the exact v44 JSON string and the signed 64-bit modification timestamp in milliseconds. The JSON is validated without reserializing it. This preserves the distinction between a missing row, JSON null and an empty list.
+`schema_metadata` holds the schema marker, a random 16-byte database ID, the active key ID and a wrapped 32-byte master key. `settings` maps the original UTF-8 setting name to an authenticated record. The archive contains the exact v44 JSON string and the signed 64-bit modification timestamp in milliseconds. The JSON is validated without reserializing it. This preserves the distinction between a missing row, JSON null and an empty list.
 
 | Byte offsets | Contents |
 | --- | --- |
@@ -94,7 +94,13 @@ Each writable open generates a fresh salt from the system random source. Concurr
 
 Table names, setting names, record lengths and database activity remain visible. A valid older record can be replayed at its original key, the database can be rolled back, and whole records can be deleted. The Android hardware wrapping provider, multi-key rotation, crash/restore tests on devices and the remaining entity repositories have separate acceptance gates. The client currently has one active key. Provisioning stages and reopens a new file before publishing it with a same-filesystem, no-replace hard link. An ordinary open propagates key-provider errors.
 
-The isolated host checker accepts the encrypted Flutter export and round-trips settings through a disposable redb file. The original file remains the source of all host, credential and sync records. A successful check produces no installed database. See [the build and fixture instructions](../tools/migration/README.md).
+The isolated host checker accepts the encrypted Flutter export and round-trips settings and private-key rows through a disposable redb file. Keep the original export as the recovery source for those rows and the other host, credential and sync records. A successful check completes the staging verification only. See [the build and fixture instructions](../tools/migration/README.md).
+
+### SSH private keys
+
+`private_keys` maps the v44 stable ID to an authenticated archive containing the exact name, key text, nullable comment, modification time and revision. The version 1 envelope uses the purpose `RUSerBox/client/private_keys/v1` and authenticates the stable ID. Its archive limit is 1 MiB. The optional tables are created together on first write, so existing native stores can open without a rewrite.
+
+`private_key_names` indexes exact UTF-8 name bytes using HMAC-SHA256. HKDF derives a per-database index key from the master key using the database ID as salt, the separate purpose `RUSerBox/client/private_key_names/v1` and the active key ID. The repository rechecks the authenticated name on lookup and updates the record and index in one write transaction. The index exposes stable IDs, entry counts and repeated tokens in copies of the same database. Rotating the active key will require rebuilding the index.
 
 ### SSH host pins
 

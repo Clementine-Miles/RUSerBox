@@ -2,13 +2,13 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ring::{
-    aead, hkdf,
+    aead, hkdf, hmac,
     rand::{SecureRandom, SystemRandom},
 };
 use rkyv::{rancor::Error as ArchiveError, util::AlignedVec};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::{Error, Setting};
+use crate::{Error, PrivateKey, Setting};
 
 const HEADER: usize = 60;
 const MAGIC: &[u8; 4] = b"RBXC";
@@ -31,11 +31,26 @@ const HOST_KEY: RecordType = RecordType {
     max_archive: 64 * 1024,
 };
 pub(super) const MAX_PIN_RECORD: usize = HEADER + HOST_KEY.max_archive + TAG;
+const PRIVATE_KEY: RecordType = RecordType {
+    purpose: b"RUSerBox/client/private_keys/v1",
+    max_archive: 1024 * 1024,
+};
+pub(super) const MAX_PRIVATE_KEY_RECORD: usize = HEADER + PRIVATE_KEY.max_archive + TAG;
+pub(super) const MAX_PRIVATE_KEY_CONTENT: usize = PRIVATE_KEY.max_archive - 256;
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 struct SettingArchive {
     json: String,
     updated_at: i64,
+}
+
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+struct PrivateKeyArchive {
+    name: String,
+    key: String,
+    comment: Option<String>,
+    updated_at: i64,
+    rev: i64,
 }
 
 pub(super) fn random<const N: usize>() -> Result<[u8; N], Error> {
@@ -52,6 +67,7 @@ pub(super) struct Cipher {
     master: Zeroizing<[u8; 32]>,
     writer_salt: [u8; 32],
     sequence: AtomicU64,
+    private_key_names: hmac::Key,
 }
 
 impl Cipher {
@@ -61,12 +77,20 @@ impl Cipher {
         master: Zeroizing<[u8; 32]>,
     ) -> Result<Self, Error> {
         let writer_salt = random()?;
+        let extract = hkdf::Salt::new(hkdf::HKDF_SHA256, &database_id).extract(master.as_ref());
+        let key_id_bytes = key_id.to_be_bytes();
+        let info: [&[u8]; 2] = [b"RUSerBox/client/private_key_names/v1", &key_id_bytes];
+        let private_key_names = extract
+            .expand(&info, hmac::HMAC_SHA256)
+            .map_err(|_| Error::Random)?
+            .into();
         Ok(Self {
             database_id,
             key_id,
             master,
             writer_salt,
             sequence: AtomicU64::new(0),
+            private_key_names,
         })
     }
 
@@ -91,6 +115,51 @@ impl Cipher {
         }
         let bytes = rkyv::to_bytes::<ArchiveError>(&wire.to_vec()).map_err(|_| Error::Archive)?;
         self.seal_archive(HOST_KEY, identity, bytes)
+    }
+
+    pub(super) fn private_key_name(&self, name: &str) -> hmac::Tag {
+        hmac::sign(&self.private_key_names, name.as_bytes())
+    }
+
+    pub(super) fn seal_private_key(&self, id: &str, value: &PrivateKey) -> Result<Vec<u8>, Error> {
+        if value
+            .key
+            .len()
+            .saturating_add(value.name.len())
+            .saturating_add(value.comment.as_ref().map_or(0, String::len))
+            > MAX_PRIVATE_KEY_CONTENT
+        {
+            return Err(Error::Bounds);
+        }
+        let mut archive = PrivateKeyArchive {
+            name: value.name.clone(),
+            key: value.key.to_string(),
+            comment: value.comment.clone(),
+            updated_at: value.updated_at,
+            rev: value.rev,
+        };
+        let bytes = rkyv::to_bytes::<ArchiveError>(&archive);
+        archive.key.zeroize();
+        self.seal_archive(
+            PRIVATE_KEY,
+            id.as_bytes(),
+            bytes.map_err(|_| Error::Archive)?,
+        )
+    }
+
+    pub(super) fn open_private_key(&self, id: &str, record: &[u8]) -> Result<PrivateKey, Error> {
+        self.read_archive(PRIVATE_KEY, id.as_bytes(), record, |aligned| {
+            let archive = rkyv::from_bytes::<PrivateKeyArchive, ArchiveError>(aligned)
+                .map_err(|_| Error::Archive)?;
+            Ok(PrivateKey {
+                id: id.to_owned(),
+                name: archive.name,
+                key: Zeroizing::new(archive.key),
+                comment: archive.comment,
+                updated_at: archive.updated_at,
+                rev: archive.rev,
+            })
+        })
     }
 
     fn seal_archive(

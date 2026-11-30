@@ -11,7 +11,7 @@ use ring::{
     aead,
     rand::{SecureRandom, SystemRandom},
 };
-use ruserbox_storage::{ClientStore, KeyError, KeyProvider, Setting};
+use ruserbox_storage::{ClientStore, KeyError, KeyProvider, PrivateKey, Setting};
 use rusqlite::{Connection, OpenFlags, ffi, limits::Limit};
 use zeroize::Zeroizing;
 
@@ -214,6 +214,40 @@ fn settings(
     Ok((count, skipped))
 }
 
+fn private_keys(
+    db: &Connection,
+    mut visit: impl FnMut(PrivateKey) -> Result<(), &'static str>,
+) -> Result<usize, &'static str> {
+    let mut query = db
+        .prepare(
+            "SELECT id,name,key,comment,updated_at,rev FROM private_key ORDER BY id COLLATE BINARY",
+        )
+        .map_err(|_| "unexpected private-key schema")?;
+    let mut rows = query.query([]).map_err(|_| "private-key read failed")?;
+    let mut count = 0;
+    let mut last_id = None;
+    while let Some(row) = rows.next().map_err(|_| "invalid private-key row")? {
+        let read_key = || -> rusqlite::Result<PrivateKey> {
+            Ok(PrivateKey {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                key: Zeroizing::new(row.get(2)?),
+                comment: row.get(3)?,
+                updated_at: row.get(4)?,
+                rev: row.get(5)?,
+            })
+        };
+        let key = read_key().map_err(|_| "invalid private-key field type")?;
+        if last_id.as_deref() == Some(key.id.as_str()) {
+            return Err("duplicate private-key ID");
+        }
+        last_id = Some(key.id.clone());
+        visit(key)?;
+        count += 1;
+    }
+    Ok(count)
+}
+
 fn check(path: &Path, password: &[u8]) -> Result<(), &'static str> {
     let source = open_snapshot(path, password)?;
     let scratch = tempfile::tempdir().map_err(|_| "cannot create private staging directory")?;
@@ -225,6 +259,11 @@ fn check(path: &Path, password: &[u8]) -> Result<(), &'static str> {
         store
             .put_setting(key, &value)
             .map_err(|_| "could not archive setting")
+    })?;
+    let key_count = private_keys(&source, |key| {
+        store
+            .put_private_key(&key)
+            .map_err(|_| "could not archive private key")
     })?;
     drop(store);
     let store = ClientStore::open(&client, &provider).map_err(|_| "cannot reopen trial store")?;
@@ -238,9 +277,32 @@ fn check(path: &Path, password: &[u8]) -> Result<(), &'static str> {
         }
         Ok(())
     })?;
+    private_keys(&source, |key| {
+        let copy = store
+            .private_key(&key.id)
+            .map_err(|_| "could not authenticate or validate private key")?
+            .ok_or("missing private key after reopen")?;
+        if copy.name != key.name
+            || copy.key.as_str() != key.key.as_str()
+            || copy.comment != key.comment
+            || copy.updated_at != key.updated_at
+            || copy.rev != key.rev
+        {
+            return Err("private key changed during import");
+        }
+        let named = store
+            .private_key_by_name(&key.name)
+            .map_err(|_| "could not resolve private-key name")?
+            .ok_or("missing private-key name after reopen")?;
+        if named.id != key.id {
+            return Err("private-key name resolved to the wrong ID after reopen");
+        }
+        Ok(())
+    })?;
     println!(
         "Verified {count} v44 settings and timestamps in a reopened redb staging database ({skipped} excluded as retired)."
     );
+    println!("Verified {key_count} v44 private keys, including stable IDs and sync metadata.");
     Ok(())
 }
 

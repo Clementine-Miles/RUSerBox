@@ -139,6 +139,10 @@ void main() {
                       .single['n']
                   as int;
           expect(expectedSettings, greaterThan(0));
+          final expectedKeys =
+              live.select('SELECT count(*) AS n FROM private_key').single['n']
+                  as int;
+          expect(expectedKeys, greaterThan(0));
           // A stale key restored after v44 must stay out of the new store.
           // Modify only this disposable, migrated copy of the release fixture.
           live.execute(
@@ -206,7 +210,8 @@ void main() {
             expect(
               report.trim(),
               'Verified $expectedSettings v44 settings and '
-              'timestamps in a reopened redb staging database (1 excluded as retired).',
+              'timestamps in a reopened redb staging database (1 excluded as retired).\n'
+              'Verified $expectedKeys v44 private keys, including stable IDs and sync metadata.',
             );
             expect(File(dst).readAsBytesSync(), orderedEquals(before));
           }
