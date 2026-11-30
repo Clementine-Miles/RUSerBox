@@ -12,7 +12,11 @@ russh spawns its network driver before returning its handle. The attempt retains
 
 The same connection factory starts a remote shell and an SFTP subsystem. PTY allocation and shell startup must be acknowledged within the connection deadline. The terminal task owns the channel and grid, keeps ordered input and replies in a bounded queue, and exposes an on-demand viewport snapshot and coalesced status updates. The caller chooses the terminal type. The OpenSSH fixture uses `vt100` for its narrow exchange.
 
-SFTP v3 runs on its own verified connection so transfer activity does not share the terminal's SSH channel. The raw `russh-sftp` API bounds incoming packets, reads one directory page at a time and streams downloads in 32 KiB requests. `raw-string` preserves filenames and handles byte for byte. Callers can stop a listing early and supply a download byte limit and a staging sink. Cancelling the attempt releases its transport and the remote handle. Upload, overwrite, privileged operations, SCP and SAF need their own implementation and tests.
+SFTP v3 runs on its own verified connection. The raw `russh-sftp` API bounds incoming packets, reads one directory page at a time and streams data in 32 KiB requests. `raw-string` preserves filenames and handles byte for byte. The caller supplies the byte limit and the staging sink for downloads.
+
+Uploads use an exclusive sibling file with mode 0600. Create-only publication requires `hardlink@openssh.com`, and confirmed replacement requires `posix-rename@openssh.com`. When the server supports `fsync@openssh.com`, the client requests it before closing the file. Replacement publishes the staged inode and its mode. Preserving the destination's owner, links and other metadata remains part of the remote editor compatibility work.
+
+The caller cancels an upload through its transfer token and awaits the outcome so the verified connection can close and remove staging. Lost connections can leave a reported staging path or an uncertain publish result. Reconcile the remote file before retrying. Privileged operations, SCP and Android SAF integration remain open.
 
 ## Trust and authentication
 

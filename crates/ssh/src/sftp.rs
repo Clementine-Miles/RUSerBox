@@ -11,6 +11,9 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::{AttemptId, Error, Phase, SessionLifetime, attempt::Attempt};
 
+mod upload;
+pub use upload::{UploadFailure, UploadMode, UploadOptions, UploadReceipt};
+
 const SFTP_VERSION: u32 = 3;
 const MAX_PATH_BYTES: usize = 4096;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -37,6 +40,8 @@ pub enum SftpError {
     Permission,
     #[error("remote operation is unavailable")]
     Unsupported,
+    #[error("the destination already exists")]
+    DestinationExists,
     #[error("remote SFTP operation failed")]
     Remote,
     #[error("invalid SFTP response")]
@@ -45,18 +50,36 @@ pub enum SftpError {
     Timeout,
     #[error("SFTP connection or transfer was cancelled")]
     Cancelled,
-    #[error("local transfer sink failed ({0:?})")]
+    #[error("local transfer I/O failed ({0:?})")]
     LocalIo(io::ErrorKind),
+    #[error("failed to generate a staging name")]
+    Random,
 }
 
 pub struct SftpSession {
     lifetime: SessionLifetime,
     raw: RawSftpSession,
+    extensions: UploadExtensions,
+}
+
+pub(super) struct NegotiatedSftp {
+    raw: RawSftpSession,
+    extensions: UploadExtensions,
+}
+
+struct UploadExtensions {
+    hardlink: bool,
+    posix_rename: bool,
+    fsync: bool,
 }
 
 impl SftpSession {
-    pub(super) fn new(lifetime: SessionLifetime, raw: RawSftpSession) -> Self {
-        Self { lifetime, raw }
+    pub(super) fn new(lifetime: SessionLifetime, transport: NegotiatedSftp) -> Self {
+        Self {
+            lifetime,
+            raw: transport.raw,
+            extensions: transport.extensions,
+        }
     }
 
     pub fn attempt_id(&self) -> AttemptId {
@@ -243,7 +266,7 @@ impl From<ClientError> for SftpError {
     }
 }
 
-pub(super) async fn start(mut channel: Channel<client::Msg>) -> Result<RawSftpSession, Error> {
+pub(super) async fn start(mut channel: Channel<client::Msg>) -> Result<NegotiatedSftp, Error> {
     channel.request_subsystem(true, "sftp").await?;
     loop {
         match channel.wait().await {
@@ -267,5 +290,18 @@ pub(super) async fn start(mut channel: Channel<client::Msg>) -> Result<RawSftpSe
     if version.version != SFTP_VERSION {
         return Err(Error::SftpVersion);
     }
-    Ok(raw)
+    let supports = |name| {
+        version
+            .extensions
+            .get(name)
+            .is_some_and(|value| value == "1")
+    };
+    Ok(NegotiatedSftp {
+        raw,
+        extensions: UploadExtensions {
+            hardlink: supports("hardlink@openssh.com"),
+            posix_rename: supports("posix-rename@openssh.com"),
+            fsync: supports("fsync@openssh.com"),
+        },
+    })
 }

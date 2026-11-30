@@ -2449,6 +2449,7 @@ dependencies = [
 name = "ruserbox-ssh"
 version = "0.1.0"
 dependencies = [
+ "ring",
  "russh",
  "russh-sftp",
  "thiserror 2.0.21",

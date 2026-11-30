@@ -602,6 +602,14 @@ async fn openssh_two_jumps_confirm_each_endpoint_and_stop_on_a_bad_middle_certif
 }
 
 impl OpenSsh {
+    fn enable_sftp(&self) {
+        let config = fs::read_to_string(&self.config).unwrap().replace(
+            "ForceCommand printf fixture-openssh",
+            "Subsystem sftp internal-sftp",
+        );
+        fs::write(&self.config, config).unwrap();
+    }
+
     async fn new() -> Self {
         let keys = tempfile::tempdir().unwrap();
         let dir = keys.path();
@@ -964,11 +972,7 @@ async fn openssh_sftp_streams_files_and_directory_pages_and_cancels_a_blocked_si
 
     let f = OpenSsh::new().await;
     f.certificate("127.0.0.1", "-1h:+1h", true, &[]);
-    let config = fs::read_to_string(&f.config).unwrap().replace(
-        "ForceCommand printf fixture-openssh",
-        "Subsystem sftp internal-sftp",
-    );
-    fs::write(&f.config, config).unwrap();
+    f.enable_sftp();
     let directory = f.keys.path().join("sftp-fixture");
     fs::create_dir(&directory).unwrap();
     let name = b"file-\xff";
@@ -1044,6 +1048,130 @@ async fn openssh_sftp_streams_files_and_directory_pages_and_cancels_a_blocked_si
     .await
     .unwrap();
     assert_eq!(result, Err(SftpError::Cancelled));
+    session.disconnect().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), sshd)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Linux OpenSSH sshd, ssh-keygen, and a usable local account"]
+async fn openssh_sftp_upload_publishes_atomically_and_cleans_failed_transfers() {
+    use ruserbox_ssh::{CancellationToken, SftpError, UploadMode, UploadOptions};
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let f = OpenSsh::new().await;
+    f.certificate("127.0.0.1", "-1h:+1h", true, &[]);
+    f.enable_sftp();
+    let directory = f.keys.path().join("upload-fixture");
+    fs::create_dir(&directory).unwrap();
+    let path = directory.join("destination");
+    let target = path.as_os_str().as_bytes();
+    let store = Arc::new(
+        ClientStore::create(&f.keys.path().join("client.redb"), &TestDevice::default()).unwrap(),
+    );
+    let (factory, prompts) = super::connection_factory(store);
+    drop(prompts);
+    let slot = SessionSlot::default();
+    let login = f.login().await;
+    let sshd = f.serve();
+    let mut session = factory
+        .open_sftp(&slot, login, ConnectionRoute::default(), &f.policy)
+        .await
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let options = |mode, max_bytes| UploadOptions {
+        mode,
+        max_bytes,
+        cancel: &cancel,
+    };
+
+    let bytes: Vec<u8> = (0..150_000).map(|value| (value % 251) as u8).collect();
+    // Simulate another caller claiming the filename while the upload is in progress.
+    let error = session
+        .upload(
+            target,
+            &mut bytes.as_slice(),
+            options(UploadMode::CreateNew, bytes.len() as u64),
+            |written| {
+                if written == 32 * 1024 {
+                    fs::write(&path, b"other writer").unwrap();
+                }
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.cause, SftpError::DestinationExists);
+    assert!(!error.publication_uncertain && error.remaining_staging.is_none());
+    assert_eq!(fs::read(&path).unwrap(), b"other writer");
+
+    let error = session
+        .upload(
+            target,
+            &mut bytes.as_slice(),
+            options(UploadMode::Replace, 12),
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.cause, SftpError::ByteLimit);
+    assert!(error.remaining_staging.is_none());
+    assert_eq!(fs::read(&path).unwrap(), b"other writer");
+
+    let mut progress = Vec::new();
+    let receipt = session
+        .upload(
+            target,
+            &mut bytes.as_slice(),
+            options(UploadMode::Replace, bytes.len() as u64),
+            |written| {
+                assert_eq!(fs::read(&path).unwrap(), b"other writer");
+                progress.push(written);
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt.bytes, bytes.len() as u64);
+    assert!(receipt.remaining_staging.is_none());
+    assert!(progress.len() > 1 && progress.is_sorted());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+
+    let created = directory.join(OsStr::from_bytes(b"another-file-\xff"));
+    let receipt = session
+        .upload(
+            created.as_os_str().as_bytes(),
+            &mut b"new data".as_slice(),
+            options(UploadMode::CreateNew, 8),
+            |_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt.bytes, 8);
+    assert!(receipt.remaining_staging.is_none());
+    assert_eq!(fs::read(&created).unwrap(), b"new data");
+
+    let (mut blocked, _producer) = tokio::io::duplex(1);
+    let transfer = session.upload(
+        target,
+        &mut blocked,
+        options(UploadMode::Replace, 100),
+        |_| {},
+    );
+    let signal = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        cancel.cancel();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(transfer, signal)
+    })
+    .await
+    .unwrap();
+    let error = result.unwrap_err();
+    assert_eq!(error.cause, SftpError::Cancelled);
+    assert!(error.remaining_staging.is_none());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
     session.disconnect().await.unwrap();
     tokio::time::timeout(Duration::from_secs(10), sshd)
         .await

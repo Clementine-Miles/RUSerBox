@@ -20,7 +20,10 @@ pub use auth::AgentBindingPolicy;
 pub use auth::{Credential, KeyboardChallenge, KeyboardQuestion};
 pub use pty::{PtyInput, PtyOutput, PtyRequest, PtySession, PtySize};
 pub use route::{ConnectionRoute, Login, ProxyLogin, Socks5Proxy};
-pub use sftp::{RemoteEntry, SftpError, SftpSession};
+pub use sftp::{
+    RemoteEntry, SftpError, SftpSession, UploadFailure, UploadMode, UploadOptions, UploadReceipt,
+};
+pub use tokio_util::sync::CancellationToken;
 use trust::Verifier;
 pub use trust::{HostAuthority, HostKeyPrompt, HostKeyPrompts, KnownHostKey, KnownHosts, PinScope};
 
@@ -314,10 +317,10 @@ impl ConnectionFactory {
         route: ConnectionRoute,
         policy: &ConnectionPolicy,
     ) -> Result<SftpSession, Error> {
-        let (lifetime, raw) = self
+        let (lifetime, transport) = self
             .open_session(slot, target, route, policy, Ok(()), sftp::start)
             .await?;
-        Ok(SftpSession::new(lifetime, raw))
+        Ok(SftpSession::new(lifetime, transport))
     }
 
     async fn open_session<T>(
