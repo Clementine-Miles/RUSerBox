@@ -70,6 +70,26 @@ pub fn attach_command(bin: &str, name: &str, create: bool) -> Option<String> {
     })
 }
 
+/// Recheck the name in the same launcher as the attach, so an already stale
+/// name cannot be resolved as a prefix or resurrect an exited session.
+pub fn attach_live_command(bin: &str, name: &str) -> Option<String> {
+    let attach = attach_command(bin, name, false)?;
+    let list = list_sessions_command(bin);
+    let guard = r#"while IFS= read -r line; do
+  case "$line" in
+    *' ago]'|*' ago] '|*' ago] (current)')
+      [ "${line% \[Created *}" = "$1" ] && exit 0 ;;
+  esac
+done
+printf '%s\n' 'No live Zellij session with the exact requested name.' >&2
+exit 1"#;
+    Some(format!(
+        "{list} | sh -c {} zellij {} && {attach}",
+        quote(guard),
+        quote(name)
+    ))
+}
+
 pub fn kill_session_command(bin: &str, name: &str) -> Option<String> {
     valid_name(name).then(|| format!("{} kill-session {}", quote(bin), quote(name)))
 }

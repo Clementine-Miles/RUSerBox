@@ -2431,6 +2431,7 @@ dependencies = [
  "ruserbox-ssh",
  "ruserbox-storage",
  "ruserbox-terminal",
+ "sbm_parser",
  "tempfile",
  "tokio",
  "x11-dl",

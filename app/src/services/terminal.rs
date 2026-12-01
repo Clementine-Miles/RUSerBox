@@ -232,8 +232,28 @@ impl TerminalTask {
         let pty = factory
             .open_pty(slot, login, route, policy, request)
             .await?;
+        Ok(Self::from_pty(pty, request.size, dimensions))
+    }
+
+    pub(super) async fn open_command(
+        factory: &ConnectionFactory,
+        slot: &SessionSlot,
+        login: Login,
+        route: ConnectionRoute,
+        policy: &ConnectionPolicy,
+        request: PtyRequest<'_>,
+        command: &str,
+    ) -> Result<(Self, TerminalControl), ruserbox_ssh::Error> {
+        let dimensions = dimensions(request.size).ok_or(ruserbox_ssh::Error::InvalidPty)?;
+        let pty = factory
+            .open_pty_command(slot, login, route, policy, request, command)
+            .await?;
+        Ok(Self::from_pty(pty, request.size, dimensions))
+    }
+
+    fn from_pty(pty: PtySession, size: PtySize, dimensions: Dimensions) -> (Self, TerminalControl) {
         let (controls, requests) = mpsc::channel(INPUT_QUEUE);
-        let (viewport, sizes) = watch::channel(request.size);
+        let (viewport, sizes) = watch::channel(size);
         let (status, view) = watch::channel(Status {
             phase: Phase::Connected,
             revision: 0,
@@ -241,13 +261,13 @@ impl TerminalTask {
             title: None,
         });
         let final_view = Arc::new(OnceLock::new());
-        Ok((
+        (
             Self {
                 pty,
                 terminal: Terminal::new(dimensions),
                 requests,
                 sizes,
-                initial_size: request.size,
+                initial_size: size,
                 status,
                 final_view: final_view.clone(),
             },
@@ -257,7 +277,7 @@ impl TerminalTask {
                 status: view,
                 final_view,
             },
-        ))
+        )
     }
 
     /// Runs on the application's Tokio runtime. Dropping the last control detaches the PTY.

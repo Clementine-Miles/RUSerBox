@@ -13,6 +13,8 @@ use ruserbox_storage::{ClientStore, KeyError, KeyProvider};
 use tokio::net::TcpListener;
 use zeroize::Zeroizing;
 
+mod zellij;
+
 // An opaque handle to process-local fixture keys. Android Keystore has its own device gate.
 type DeviceKeyId = ([u8; 16], u32);
 #[derive(Default)]
@@ -602,6 +604,15 @@ async fn openssh_two_jumps_confirm_each_endpoint_and_stop_on_a_bad_middle_certif
 }
 
 impl OpenSsh {
+    fn force_command_script(&self, script: &Path) {
+        let path = sbm_parser::script::shell_quote_unix(script.to_str().unwrap());
+        let config = fs::read_to_string(&self.config).unwrap().replace(
+            "ForceCommand printf fixture-openssh",
+            &format!("ForceCommand sh {path}"),
+        );
+        fs::write(&self.config, config).unwrap();
+    }
+
     fn enable_sftp(&self) {
         let config = fs::read_to_string(&self.config).unwrap().replace(
             "ForceCommand printf fixture-openssh",
@@ -740,6 +751,83 @@ impl OpenSsh {
             .unwrap();
         })
     }
+}
+
+#[tokio::test]
+#[ignore = "requires Linux OpenSSH sshd, ssh-keygen, and a usable local account"]
+async fn openssh_exec_bounds_output_and_reports_cancellation_after_submission() {
+    let f = OpenSsh::new().await;
+    f.certificate("127.0.0.1", "-1h:+1h", true, &[]);
+    let dir = f.keys.path();
+    let marker = dir.join("executions");
+    let script = dir.join("exec-fixture.sh");
+    let quoted_marker = sbm_parser::script::shell_quote_unix(marker.to_str().unwrap());
+    fs::write(
+        &script,
+        format!(
+            r#"case "$SSH_ORIGINAL_COMMAND" in
+  status) printf output; printf diagnostic >&2; exit 23 ;;
+  oversize) exec head -c 262145 /dev/zero ;;
+  interrupted) printf 'started\n' >> {quoted_marker}; exec sleep 2 ;;
+  *) exit 99 ;;
+esac"#
+        ),
+    )
+    .unwrap();
+    f.force_command_script(&script);
+    let store =
+        Arc::new(ClientStore::create(&dir.join("client.redb"), &TestDevice::default()).unwrap());
+    let (factory, prompts) = super::connection_factory(store);
+    drop(prompts);
+    let slot = SessionSlot::default();
+    let execute = async |command| {
+        factory
+            .execute(
+                &slot,
+                f.login().await,
+                ConnectionRoute::default(),
+                &f.policy,
+                command,
+            )
+            .await
+    };
+    let wait_peer = async |peer| {
+        tokio::time::timeout(Duration::from_secs(10), peer)
+            .await
+            .unwrap()
+    };
+
+    let peer = f.serve();
+    let output = execute("status").await.unwrap();
+    assert_eq!(output.exit_status, 23);
+    assert_eq!(output.stdout, b"output");
+    assert_eq!(output.stderr, b"diagnostic");
+    wait_peer(peer).await.unwrap();
+
+    let peer = f.serve();
+    assert_eq!(
+        execute("oversize").await.err(),
+        Some(ExecError::OutputLimit)
+    );
+    wait_peer(peer).await.unwrap();
+
+    let peer = f.serve();
+    let (outcome, ()) = tokio::join!(execute("interrupted"), async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !marker.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        slot.cancel();
+    });
+    assert_eq!(
+        outcome.err(),
+        Some(ExecError::Unconfirmed(Error::Cancelled))
+    );
+    wait_peer(peer).await.unwrap();
+    assert_eq!(fs::read_to_string(marker).unwrap(), "started\n");
 }
 
 #[tokio::test]

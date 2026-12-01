@@ -22,7 +22,7 @@ The audited Flutter baseline is `bb15c850b1400ae0c4948e06920fb83750dea02c`, veri
 | Dual transport, capability checks, SSH shell, Monitor PTY and TCP relay | `docs/ARCHITECTURE.md`, `docs/monitor-api.md`, `test/unit/ssh/{server_exec,server_tcp}_test.dart`, `test/unit/terminal/monitor_terminal_ws_test.dart`. Exercise SSH-only, agent-only and fallback paths separately. | SSH PTY is host verified. Monitor transport and capability fallback are open. |
 | Linux glibc, musl/BusyBox and BSD monitoring | `crates/sbm_parser/tests/{alpine_e2e,field_output,disk_sources,proc_compat}.rs` and their fixtures. Keep the unsupported Windows profile and its credentials. | Shared parser regressions and Debian native collection ran. The full remote interoperability matrix and native Windows profile import are open. |
 | CPU, memory, swap, disks, SMART, I/O, interfaces, GPU, battery, sensors, history, retention and alerts | `docs/monitor-api.md`, `test/unit/server/{disk_smart,status_history}_test.dart`, `test/e2e/monitor_overview_test.dart`. Distinguish missing device detail from a measured zero. | Linux basic collection and Monitor detail history are host verified. Full collection, alerts, API and Android display are open. |
-| Remote terminal, independent tabs, resize, keyboard modifiers and Zellij | `test/unit/terminal/{session_manager,zellij,virt_key_semantics}_test.dart`, `test/unit/ssh/terminal_session_resize_test.dart`. Verify attach/detach, Unicode IME and reconnect without command replay on a device. | Core reflow and PTY resize are host verified. Android workspace, complete foot behavior comparison, Zellij and reconnection are open. |
+| Remote terminal, independent tabs, resize, keyboard modifiers and Zellij | `test/unit/terminal/{session_manager,zellij,virt_key_semantics}_test.dart`, `test/unit/ssh/terminal_session_resize_test.dart`. Verify attach/detach, Unicode IME and reconnect without command replay on a device. | Core reflow, PTY resize and live Zellij reattachment over a new OpenSSH connection are host verified. Android workspace, persisted session recovery and full foot comparison are open. |
 | SFTP/SCP, replacement and privileged operations | `test/unit/file/{sftp_replace,sftp_file_backend,sftp_sudo,scp_protocol,scp_close}_test.dart`. Test SAF cancellation and interrupted large transfers before replacing the backend. | OpenSSH verifies listing, streaming in both directions, create-only publication and confirmed replacement. SCP, SAF, editor metadata and privileged operations are open. |
 | Docker/Podman, processes, systemd, users, firewall, storage, shares, cron and snippets | `test/unit/server/container_test.dart`, `crates/sbm_parser/tests/{proc_compat,service_compat,user_compat,firewall_change,cron_compat,snippet_compat}.rs` and the tests in `crates/sbm_parser/src/{storage,shares}.rs`. | Shared Rust regressions ran. Native administration workflows and their target coverage are open. |
 | Wake-on-LAN, YABS, iperf | Preserve configured MAC, destination and optional SecureOn password. Confirm receipt on a test LAN. Use `crates/sbm_parser/tests/bench_script.rs` and `crates/sbm_parser/src/iperf.rs` for benchmark launch, cancellation and results. | Benchmark script regressions ran. Native workflows and a Wake-on-LAN device test are open. |
@@ -58,7 +58,8 @@ Run from the repository root. Tini reaps detached benchmark children in containe
 tini -s -- cargo test --locked --workspace --no-fail-fast
 tini -s -- cargo test --locked --workspace --manifest-path packages/fl_lib/rust/Cargo.toml --no-fail-fast
 cargo test --locked -p ruserbox-ssh -p ruserbox-storage -p ruserbox
-cargo test --locked -p ruserbox openssh -- --ignored --nocapture
+cargo test --locked -p ruserbox openssh -- --ignored --skip zellij_keeps_live_pane --nocapture
+RUSERBOX_ZELLIJ=/path/to/zellij cargo test --locked -p ruserbox zellij_keeps_live_pane -- --ignored --nocapture
 xvfb-run -a -s '-screen 0 640x480x24' cargo test --locked -p ruserbox present_readback_and_resize -- --ignored --nocapture
 RUSERBOX_GLSLC=/path/to/glslc RUSERBOX_SPIRV_VAL=/path/to/spirv-val \
   xvfb-run -a -s '-screen 0 640x480x24' cargo test --locked -p ruserbox \
@@ -145,6 +146,12 @@ The terminal's selection and exact search use physical row and cell coordinates 
 Linux passed 38 terminal tests, five app tests and ten separate OpenSSH cases. The app PTY case checked copying and finding a wide character and rejecting its old revision after resize. Host and API 33 ARM64 Clippy passed. The Linux llvmpipe Dynamic Rendering and synchronization check passed, including SDF compute readback.
 
 The offline native development APK has application ID `tech.lolli.toolbox`, versionCode `193204`, min API 33, target API 36 and one `arm64-v8a` library. The package verifier checked the manifest, DEX, native entry points, debug signature and 16 KiB ELF and ZIP alignment. APK SHA-256 `c9d60bf5c7d147c19ab5a709f7994e6c912c23bf1fc2c7ab378dde99a3af2db3`. Debug certificate SHA-256 `20f52a6d36926ec3b089641ea3f482663c52c76f91dc298aad8c3760c03461d5`.
+
+## Remote Zellij checkpoint
+
+Twelve OpenSSH cases passed with an actual Zellij 0.46.1 executable running on the SSH fixture side. The test discovered the executable, created a named session in a path containing a space and apostrophe, detached the local terminal, rejected an incomplete name, reattached over a new verified connection and read the original pane's contents. A separate management connection terminated it. The fixture requires a Zellij executable and uses temporary socket and configuration directories. [Test release](https://github.com/zellij-org/zellij/releases/tag/v0.46.1)
+
+Short exec preserved separate output streams and exit status, enforced the output limit, and reported an unconfirmed outcome when the test cancelled after a side effect. The fixture observed one execution. Host and API 33 ARM64 Clippy passed.
 
 ## Remaining device checks
 

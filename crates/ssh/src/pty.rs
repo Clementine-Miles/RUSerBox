@@ -50,7 +50,7 @@ impl PtyRequest<'_> {
     }
 }
 
-/// A remote shell with acknowledged PTY allocation, owned by the connection attempt.
+/// A remote program with acknowledged PTY allocation, owned by the connection attempt.
 pub struct PtySession {
     lifetime: SessionLifetime,
     output: PtyOutput,
@@ -170,6 +170,7 @@ pub(super) struct StartupOutput {
 pub(super) async fn start(
     channel: &mut Channel<client::Msg>,
     request: PtyRequest<'_>,
+    command: Option<&str>,
 ) -> Result<StartupOutput, Error> {
     let size = request.size;
     let mut pending = StartupOutput::default();
@@ -185,8 +186,14 @@ pub(super) async fn start(
         )
         .await?;
     wait_for_reply(channel, &mut pending, Error::PtyRejected).await?;
-    channel.request_shell(true).await?;
-    wait_for_reply(channel, &mut pending, Error::ShellRejected).await?;
+    let rejected = if let Some(command) = command {
+        channel.exec(true, command).await?;
+        Error::ExecRejected
+    } else {
+        channel.request_shell(true).await?;
+        Error::ShellRejected
+    };
+    wait_for_reply(channel, &mut pending, rejected).await?;
     Ok(pending)
 }
 

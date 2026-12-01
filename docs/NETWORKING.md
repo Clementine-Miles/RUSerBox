@@ -10,7 +10,11 @@ russh spawns its network driver before returning its handle. The attempt retains
 
 ## Remote applications
 
-The same connection factory starts a remote shell and an SFTP subsystem. PTY allocation and shell startup must be acknowledged within the connection deadline. The terminal task owns the channel and grid, keeps ordered input and replies in a bounded queue, and exposes an on-demand viewport snapshot and coalesced status updates. The caller chooses the terminal type. The OpenSSH fixture uses `vt100` for its narrow exchange.
+The same connection factory starts a remote shell, PTY command, short exec or SFTP subsystem. PTY allocation and program startup must be acknowledged within the connection deadline. The terminal task owns the channel and grid, keeps ordered input and replies in a bounded queue, and exposes an on-demand viewport snapshot and coalesced status updates. The caller chooses the terminal type. The OpenSSH fixtures use `vt100` for their tested exchanges.
+
+Short exec uses a fresh verified connection, separate stdout and stderr, a shared 256 KiB output limit and a confirmed exit status. The connection deadline covers command execution. Losing the connection or cancelling after submission can leave the outcome unknown. The factory never repeats a command.
+
+The Zellij service reuses the existing CLI command generators for discovery, listing, named creation and termination. An attach-only request checks the exact live name in its remote launcher before handing off to the CLI. A concurrent remote session change can still race the CLI's own name lookup. Creation can set the remote working directory and remains subject to the host's Zellij configuration. No client startup snippet is replayed. Dropping the terminal control closes the attachment. Explicit termination uses a separate verified command. Android controls and storing the session association across process death remain open.
 
 SFTP v3 runs on its own verified connection. The raw `russh-sftp` API bounds incoming packets, reads one directory page at a time and streams data in 32 KiB requests. `raw-string` preserves filenames and handles byte for byte. The caller supplies the byte limit and the staging sink for downloads.
 

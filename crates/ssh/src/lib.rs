@@ -1,6 +1,7 @@
 //! Native SSH transport. All sessions run on the caller's Tokio runtime.
 mod attempt;
 mod auth;
+mod exec;
 mod pty;
 mod route;
 mod sftp;
@@ -18,6 +19,7 @@ pub use attempt::{AttemptId, Phase, SessionSlot, State};
 #[cfg(unix)]
 pub use auth::AgentBindingPolicy;
 pub use auth::{Credential, KeyboardChallenge, KeyboardQuestion};
+pub use exec::{ExecError, ExecOutput};
 pub use pty::{PtyInput, PtyOutput, PtyRequest, PtySession, PtySize};
 pub use route::{ConnectionRoute, Login, ProxyLogin, Socks5Proxy};
 pub use sftp::{
@@ -69,6 +71,10 @@ pub enum Error {
     PtyRejected,
     #[error("SSH server refused the remote shell request")]
     ShellRejected,
+    #[error("invalid SSH command")]
+    InvalidCommand,
+    #[error("SSH server refused the exec request")]
+    ExecRejected,
     #[error("SSH server refused the SFTP subsystem request")]
     SftpRejected,
     #[error("SFTP server did not negotiate version 3")]
@@ -292,15 +298,46 @@ impl ConnectionFactory {
         policy: &ConnectionPolicy,
         request: PtyRequest<'_>,
     ) -> Result<PtySession, Error> {
+        self.open_pty_with(slot, target, route, policy, request, None)
+            .await
+    }
+
+    /// Allocate a PTY and execute an explicit command on the verified remote host.
+    /// A timeout after submission can leave the remote operation's outcome unknown.
+    pub async fn open_pty_command(
+        &self,
+        slot: &SessionSlot,
+        target: Login,
+        route: ConnectionRoute,
+        policy: &ConnectionPolicy,
+        request: PtyRequest<'_>,
+        command: &str,
+    ) -> Result<PtySession, Error> {
+        self.open_pty_with(slot, target, route, policy, request, Some(command))
+            .await
+    }
+
+    async fn open_pty_with(
+        &self,
+        slot: &SessionSlot,
+        target: Login,
+        route: ConnectionRoute,
+        policy: &ConnectionPolicy,
+        request: PtyRequest<'_>,
+        command: Option<&str>,
+    ) -> Result<PtySession, Error> {
+        let validated = request
+            .validate()
+            .and_then(|()| command.map_or(Ok(()), exec::validate_command));
         let (lifetime, (channel, pending)) = self
             .open_session(
                 slot,
                 target,
                 route,
                 policy,
-                request.validate(),
+                validated,
                 async |mut channel| {
-                    let pending = pty::start(&mut channel, request).await?;
+                    let pending = pty::start(&mut channel, request, command).await?;
                     Ok((channel, pending))
                 },
             )
