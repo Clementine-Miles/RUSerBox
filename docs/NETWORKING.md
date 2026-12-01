@@ -38,4 +38,6 @@ The Unix agent credential takes an explicit absolute socket path that the applic
 
 SOCKS5 supports IPv4, IPv6 and proxy-resolved hostnames. A username/password configuration offers only that method. The client reads exactly the bind-address reply and leaves the SSH identification bytes in the stream. RFC 1929 transmits the proxy password on the connection to the proxy. Link-local IPv6 scope identifiers have no representation in a SOCKS5 IP address.
 
-Connection reuse, multiple authentication methods per login, forwarding listeners, trust replacement UI and Monitor fallback have separate gates. Migration of alternate jump candidates and local-process ProxyCommand profiles also remains open.
+The factory can also open an explicitly addressed `direct-tcpip` channel on a new verified route. The owner relays a caller-provided stream with bounded buffers and independent half-closes. Cancellation ends the SSH attempt. After both EOFs, the relay waits for the peer's channel close within the connection policy deadline so that queued data can drain.
+
+Connection reuse, multiple authentication methods per login, local listeners, remote forwarding, trust replacement UI and Monitor fallback have separate gates. Migration of alternate jump candidates and local-process ProxyCommand profiles also remains open.

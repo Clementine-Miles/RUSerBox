@@ -214,6 +214,7 @@ struct Peer {
     auth_calls: Arc<AtomicUsize>,
     auth_gate: Option<Arc<Notify>>,
     open_gate: Option<Arc<Notify>>,
+    direct_gate: Option<(Arc<Notify>, Arc<Notify>)>,
     refuse_channel: bool,
     pty: Option<PtyPeer>,
 }
@@ -294,6 +295,23 @@ impl server::Handler for Peer {
         if !self.refuse_channel {
             reply.accept().await;
         }
+        Ok(())
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        _: Channel<server::Msg>,
+        address: &str,
+        port: u32,
+        _: &str,
+        _: u32,
+        _: server::ChannelOpenHandle,
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        let (started, release) = self.direct_gate.as_ref().expect("unexpected TCP channel");
+        assert_eq!((address, port), ("only-on-server.invalid", 4321));
+        started.notify_one();
+        release.notified().await;
         Ok(())
     }
 
@@ -842,6 +860,45 @@ async fn auth_and_channel_failure_are_distinct_and_cancel_wakes_both_stages() {
         gate.notify_one();
         within(peer).await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn cancelling_unconfirmed_direct_tcpip_closes_the_transport() {
+    let f = Fixture::new().await;
+    f.pin(1);
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let peer = f.peer(
+        1,
+        Peer {
+            direct_gate: Some((started.clone(), release.clone())),
+            ..Default::default()
+        },
+    );
+    let open = f.factory.open_direct_tcpip(
+        &f.slot,
+        Login {
+            host: f.host.clone(),
+            user: "fixture".into(),
+            credential: password(),
+        },
+        ConnectionRoute::default(),
+        &f.policy,
+        "ONLY-ON-SERVER.invalid",
+        4321,
+    );
+    let (result, ()) = within(async {
+        tokio::join!(open, async {
+            started.notified().await;
+            assert_eq!(f.slot.subscribe().borrow().phase, Phase::OpeningChannel);
+            f.slot.cancel();
+        })
+    })
+    .await;
+    assert_eq!(result.err(), Some(Error::Cancelled));
+    assert_eq!(f.slot.subscribe().borrow().phase, Phase::Disconnected);
+    release.notify_one();
+    within(peer).await.unwrap();
 }
 
 #[tokio::test]

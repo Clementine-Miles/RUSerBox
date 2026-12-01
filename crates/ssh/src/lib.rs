@@ -2,6 +2,7 @@
 mod attempt;
 mod auth;
 mod exec;
+mod forwarding;
 mod pty;
 mod route;
 mod sftp;
@@ -20,6 +21,8 @@ pub use attempt::{AttemptId, Phase, SessionSlot, State};
 pub use auth::AgentBindingPolicy;
 pub use auth::{Credential, KeyboardChallenge, KeyboardQuestion};
 pub use exec::{ExecError, ExecOutput};
+use forwarding::open_tcp_channel;
+pub use forwarding::{DirectTcpip, ForwardError};
 pub use pty::{PtyInput, PtyOutput, PtyRequest, PtySession, PtySize};
 pub use route::{ConnectionRoute, Login, ProxyLogin, Socks5Proxy};
 pub use sftp::{
@@ -63,7 +66,7 @@ pub enum Error {
     AgentSigning,
     #[error("could not decode or unlock private key")]
     InvalidKey,
-    #[error("SSH session channel was refused")]
+    #[error("SSH channel was refused")]
     ChannelRejected,
     #[error("invalid SSH terminal type or dimensions")]
     InvalidPty,
@@ -204,10 +207,9 @@ pub struct ConnectionFactory {
     prompts: trust::PromptSender,
 }
 
-struct Connected {
+struct Authenticated {
     handle: client::Handle<Verifier>,
     parents: Vec<client::Handle<Verifier>>,
-    channel: Channel<client::Msg>,
 }
 
 /// A confirmed SSH session channel. The application service consumes its
@@ -360,6 +362,31 @@ impl ConnectionFactory {
         Ok(SftpSession::new(lifetime, transport))
     }
 
+    /// Open one TCP channel through a verified SSH endpoint and its configured route.
+    /// The SSH server resolves and connects to the destination. Protocols carried inside
+    /// the channel own any further peer verification.
+    pub async fn open_direct_tcpip(
+        &self,
+        slot: &SessionSlot,
+        target: Login,
+        route: ConnectionRoute,
+        policy: &ConnectionPolicy,
+        address: &str,
+        port: u16,
+    ) -> Result<DirectTcpip, Error> {
+        let (lifetime, channel) = self
+            .open_channel(
+                slot,
+                target,
+                route,
+                policy,
+                Endpoint::new(address, port),
+                async |handle, destination| open_tcp_channel(handle, &destination).await,
+            )
+            .await?;
+        Ok(DirectTcpip::new(lifetime, channel, policy.timeout))
+    }
+
     async fn open_session<T>(
         &self,
         slot: &SessionSlot,
@@ -369,16 +396,34 @@ impl ConnectionFactory {
         validated_request: Result<(), Error>,
         start: impl AsyncFnOnce(Channel<client::Msg>) -> Result<T, Error>,
     ) -> Result<(SessionLifetime, T), Error> {
+        self.open_channel(
+            slot,
+            target,
+            route,
+            policy,
+            validated_request,
+            async |handle, ()| start(handle.channel_open_session().await?).await,
+        )
+        .await
+    }
+
+    async fn open_channel<Request, Output>(
+        &self,
+        slot: &SessionSlot,
+        target: Login,
+        route: ConnectionRoute,
+        policy: &ConnectionPolicy,
+        validated_request: Result<Request, Error>,
+        start: impl AsyncFnOnce(&client::Handle<Verifier>, Request) -> Result<Output, Error>,
+    ) -> Result<(SessionLifetime, Output), Error> {
         let lease = slot.begin();
         let attempt = &lease.0;
         let establish = async {
-            validated_request?;
-            let Connected {
-                handle,
-                parents,
-                channel,
-            } = self.establish(attempt, target, route, policy).await?;
-            let started = start(channel).await?;
+            let request = validated_request?;
+            let Authenticated { handle, parents } =
+                self.establish(attempt, target, route, policy).await?;
+            attempt.phase(Phase::OpeningChannel)?;
+            let started = start(&handle, request).await?;
             Ok((handle, parents, started))
         };
         let result = tokio::select! {
@@ -417,7 +462,7 @@ impl ConnectionFactory {
         target: Login,
         route: ConnectionRoute,
         policy: &ConnectionPolicy,
-    ) -> Result<Connected, Error> {
+    ) -> Result<Authenticated, Error> {
         if policy.keepalive.is_some_and(|d| d.is_zero()) {
             return Err(Error::InvalidProfile);
         }
@@ -431,20 +476,12 @@ impl ConnectionFactory {
             let handle = self.login(attempt, stream, jump, policy).await?;
             attempt.phase(Phase::OpeningChannel)?;
             let next = &jumps.peek().unwrap_or(&target).host;
-            let tunnel = handle
-                .channel_open_direct_tcpip(next.address(), next.port().into(), "127.0.0.1", 0)
-                .await?;
+            let tunnel = open_tcp_channel(&handle, &next.endpoint).await?;
             stream = Box::new(tunnel.into_stream());
             parents.push(handle);
         }
         let handle = self.login(attempt, stream, target, policy).await?;
-        attempt.phase(Phase::OpeningChannel)?;
-        let channel = handle.channel_open_session().await?;
-        Ok(Connected {
-            handle,
-            parents,
-            channel,
-        })
+        Ok(Authenticated { handle, parents })
     }
 
     async fn login(

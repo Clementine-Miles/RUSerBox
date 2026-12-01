@@ -13,6 +13,7 @@ use ruserbox_storage::{ClientStore, KeyError, KeyProvider};
 use tokio::net::TcpListener;
 use zeroize::Zeroizing;
 
+mod forwarding;
 mod zellij;
 
 // An opaque handle to process-local fixture keys. Android Keystore has its own device gate.
@@ -705,12 +706,13 @@ impl OpenSsh {
     }
 
     fn permit_hop_to(&self, next: &Self) {
+        self.permit_loopback_port(next.host.port());
+    }
+
+    fn permit_loopback_port(&self, port: u16) {
         let text = fs::read_to_string(&self.config).unwrap().replace(
             "DisableForwarding yes",
-            &format!(
-                "AllowTcpForwarding local\nPermitOpen 127.0.0.1:{}",
-                next.host.port()
-            ),
+            &format!("AllowTcpForwarding local\nPermitOpen 127.0.0.1:{port}"),
         );
         fs::write(&self.config, text).unwrap();
     }

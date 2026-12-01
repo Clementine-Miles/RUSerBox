@@ -161,6 +161,10 @@ Twelve OpenSSH cases passed with an actual Zellij 0.46.1 executable running on t
 
 Short exec preserved separate output streams and exit status, enforced the output limit, and reported an unconfirmed outcome when the test cancelled after a side effect. The fixture observed one execution. Host and API 33 ARM64 Clippy passed.
 
+## Direct TCP forwarding checkpoint
+
+Linux passed 17 SSH loopback tests and 15 separately selected OpenSSH 10.0p2 cases. The direct-channel cases sent binary data through a verified jump route, exercised both TCP half-close orders, enforced the server's destination allowlist and cancelled a blocked relay. Host Clippy passed. The client API starts one direct channel on a verified route. Listener management remains open.
+
 ## Native document picker checkpoint
 
 The Kotlin-free development target can request a readable or newly created
