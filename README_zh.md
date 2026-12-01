@@ -2,11 +2,12 @@
 
 # RUSerBox
 
-RUSerBox 是基于 ServerBox 的 Android 服务器管理应用。已发布客户端使用 Flutter、Rust 和 Kotlin。[ServerBox](https://github.com/lollipopkit/flutter_server_box)
+RUSerBox 基于 ServerBox，开发 Rust 原生 Android 远程服务器管理工作区和可独立部署的 Linux Monitor。[ServerBox](https://github.com/lollipopkit/flutter_server_box)
 
-- **安装**　下载 arm64 APK，适用于 Android 7.0（API 24）及以上。覆盖升级需要相同的签名谱系和应用 ID `tech.lolli.toolbox`。[发布页](https://github.com/Clementine-Miles/RUSerBox/releases)
-- **功能**　SSH、SFTP/SCP、Zellij 会话、服务器监控、本地 Shell 和 PRoot，以及加密数据库、生物识别锁、age 备份和 WebDAV 同步。[完整功能列表](README.md#features)
-- **外观**　经典 Gruvbox（中对比度）和 Gruvbox Material（硬／中／软），绿色或蓝色强调色，浅色／深色／跟随系统。终端可选 Hack 或 JetBrainsMono Nerd Font。
-- **开发**　[构建](docs/BUILDING.md) · [架构](docs/ARCHITECTURE.md) · [存储](docs/STORAGE.md) · [V9 验收记录](docs/TESTING.md)
+Android 开发版本面向 ARM64 和 API 33 以上设备，使用 NativeActivity 和 Vulkan 1.3。SSH、SFTP、终端状态、字体处理与加密存储由 Rust 库提供。当前界面验证了 Vulkan 绘制，完整交互工作区仍在开发。[架构](docs/ARCHITECTURE.md) · [构建](docs/BUILDING.md)
 
-许可证为 AGPL v3。[LICENSE](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)
+Monitor 可独立构建，通过现有 HTTP 协议提供需验证身份的实时指标和历史查询，并使用 redb 持久化。[Monitor API](docs/monitor-api.md) · [部署](docs/BUILDING.md#independent-linux-monitor)
+
+历史客户端可从 `3b589fb31c52cbeb1bad4bdcea796e9976512785` 复现，用于运行旧版回归或生成加密迁移快照。[迁移与回退](docs/BUILDING.md#legacy-rollback-checkout) · [历史版本](https://github.com/Clementine-Miles/RUSerBox/releases)
+
+[测试](docs/TESTING.md) · [安全](SECURITY.md) · [AGPL-3.0](LICENSE) · [第三方许可](THIRD_PARTY_NOTICES.md)

@@ -1,6 +1,6 @@
 version: 2
 
-# One group per ecosystem (`rust`, `flutter`, `github-actions`): a review of
+# One group per ecosystem (`rust`, `github-actions`): a review of
 # a dependency bump needs everything that moves together.
 #
 # `cooldown: default-days: 7` on each of them is the same week that
@@ -26,16 +26,6 @@ updates:
       default-days: 7
     groups:
       rust:
-        patterns:
-          - "*"
-  - package-ecosystem: pub
-    directory: "/"
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 7
-    groups:
-      flutter:
         patterns:
           - "*"
 

@@ -106,3 +106,8 @@ SOFTWARE.
 
 `russh-sftp` 4.0.0 carries the Apache License, Version 2.0.
 [License](third_party/licenses/russh-sftp/LICENSE) · [Source](https://github.com/AspectUnk/russh-sftp)
+
+## Sync and backup
+
+The portable sync crates retain the GPL-3.0-only license of the original
+`fl_lib` Rust components. [Merge rules license](crates/sync/LICENSE) · [Sync engine license](crates/sync_engine/LICENSE)

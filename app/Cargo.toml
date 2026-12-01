@@ -44,6 +44,7 @@ zeroize = "1"
 package = "tech.lolli.toolbox"
 build_targets = ["aarch64-linux-android"]
 assets = "../android/native-assets"
+resources = "../android/res"
 java_sources = "../android/java"
 manifest_override = "AndroidManifest.xml"
 

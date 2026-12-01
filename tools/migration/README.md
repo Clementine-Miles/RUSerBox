@@ -27,10 +27,12 @@ The release uses SQLite 3.54.0 and SQLite3MultipleCiphers 2.6.1. Keep upstream's
 
 ## Verify the historical fixtures
 
-From a Flutter checkout configured according to [BUILDING.md](../../docs/BUILDING.md), run:
+Build the checker first. Open the separate [legacy checkout](../../docs/BUILDING.md#legacy-rollback-checkout)
+at `3b589fb31c52cbeb1bad4bdcea796e9976512785`. Run this from that checkout,
+with the absolute path to the checker from the native tree.
 
 ```sh
-RUSERBOX_V44_CHECKER="$PWD/tools/migration/target/debug/ruserbox-check-v44" \
+RUSERBOX_V44_CHECKER=/path/to/RUSerBox/tools/migration/target/debug/ruserbox-check-v44 \
   flutter test --no-pub -r expanded test/migration/hive_release_migration_test.dart \
     --name 'encrypted v44 migration snapshot'
 ```

@@ -1,15 +1,11 @@
-## What this changes
+## Change
 
-<!-- What it does, and why. If it fixes an issue: Fixes #123 -->
+<!-- Describe the behavior, scope, and any data compatibility impacts. -->
 
-## How it was tested
+## Verification
 
-<!-- Device / Android version, or which tests cover it. -->
+<!-- Name checks that ran and separate host, package, and runtime observations. -->
 
-## Checklist
-
-- [ ] `make analyze` and `make test` pass
-- [ ] `make gen` was run, if any model / ARB file changed
-- [ ] `make test-rust` passes, if anything under `crates/` changed
-- [ ] `make build-android` passes (APK verified), if build files changed
-- [ ] No formatter was run over untouched code
+- [ ] Locked Rust tests and applicable Clippy checks passed.
+- [ ] Android changes passed native cross-check and APK verification.
+- [ ] Historical fixture bytes were preserved.

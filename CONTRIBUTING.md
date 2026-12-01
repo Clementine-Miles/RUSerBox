@@ -1,15 +1,13 @@
 # Contributing
 
-- Read [docs/BUILDING.md](docs/BUILDING.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-- Server commands and their parsers belong in Rust (`crates/sbm_parser`), exposed
-  through `crates/sbm_ffi`; Dart never builds a command or parses output.
-- A storage change follows [docs/STORAGE.md](docs/STORAGE.md): a schema step,
-  `SchemaVersion.current`, `kSchemaMigrations`, and a permanent test.
-- Generated code (`lib/src/rust`, `*.g.dart`, `*.freezed.dart`,
-  `lib/generated/l10n`, `lib/data/res/gruvbox_palettes.g.dart`) is regenerated,
-  never edited.
-- UI strings go in `lib/l10n/app_en.arb` (and the other locales), then
-  `flutter gen-l10n`.
-- Before a pull request: `flutter analyze lib test`, `flutter test`,
-  `cargo test --workspace`, and for Android changes
-  `(cd android && ./gradlew :app:testDebugUnitTest -x :app:compileFlutterBuildDebug)`.
+Keep Android framework callbacks in `android/java/`. The Android application
+services, independently testable cores and Linux Monitor communicate through
+their Rust interfaces and the shared wire protocol. [Architecture](docs/ARCHITECTURE.md)
+
+Run locked host tests and Clippy. For Android integration changes,
+run `scripts/build-native-apk.sh check` and `scripts/build-native-apk.sh debug`.
+Report package and runtime observations separately. [Testing](docs/TESTING.md)
+
+Keep genuine historical fixtures byte-identical. Use the legacy checkout
+to reproduce historical behavior and the isolated checker for encrypted
+v44 snapshots. [Migration](tools/migration/README.md)

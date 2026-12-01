@@ -1,5 +1,9 @@
 # Storage
 
+The v44 layout and sync rules below describe the historical migration input.
+Use the original adapters in the [legacy checkout](BUILDING.md#legacy-rollback-checkout).
+
+
 One encrypted SQLite file, not Hive. `KvStore` in fl_lib is `sealed`, so a new key-value backend goes there as another `part of 'iface.dart'`, not in this repo.
 
 - **Two shapes, and which a store uses is a decision.** `setting` and `history` are rows in the shared `kv(store, key, value, updated_at)` table with JSON values — unrelated preferences with nothing queried by field, where adding one stays a one-line change. Everything with relations owns a table: `server`, `private_key`, `snippet`, `port_forward`, `conn_stat` and their children. The synced kv stores are listed in `SyncedStores.byName`. Saved sudo passwords, key passphrases and the WebDAV the backup syncs to (`SyncRemotes`) are kv stores too (`secret.dart`); which remote syncs stays a device-local pref. **What syncs is grouped by `SyncCategory`** (`lib/core/sync/category.dart`), one switch per kind on each device; a record of a kind turned off is kept as it came (`sync_passed`) and carried on in this device's snapshots. Finished benchmarks are records of their own (`BenchmarkStore.c`), stamped by what changed (`SyncRecorder.stampChanged`), and go through the log syncs only.

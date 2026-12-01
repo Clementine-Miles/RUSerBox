@@ -2,6 +2,10 @@
 
 ## Rollback point
 
+The legacy client, migration tests and fixture generators are available at
+`3b589fb31c52cbeb1bad4bdcea796e9976512785`. Paths to Dart tests and platform
+components below refer to that historical tree. [Legacy checkout](BUILDING.md#legacy-rollback-checkout)
+
 The audited Flutter baseline is `bb15c850b1400ae0c4948e06920fb83750dea02c`, verified against `origin/main` on 2026-11-28. Check out that commit and run `git submodule update --init` to reproduce the source. Test installed upgrades on a dedicated device with a recoverable encrypted export.
 
 | Property | Baseline |
@@ -31,7 +35,7 @@ The audited Flutter baseline is `bb15c850b1400ae0c4948e06920fb83750dea02c`, veri
 | Encrypted DB, biometric lock, historical import and unsupported data | `docs/STORAGE.md`, `test/widget/bio_auth_lock_test.dart`, `test/migration/hive_release_migration_test.dart`, `test/fixtures/hive_v{1466,1480,1491}/`. Verify key cancellation, invalidation and interrupted import against preserved originals. | Host tests cover a subset of v44 entities and Android includes the wrapping adapter. Full activation, device Keystore and upgrade recovery are open. |
 | age export/import, WebDAV, revisions, tombstones, categories and pass-through | `packages/fl_lib/rust`, `test/unit/store/{backup_v2,tombstone,segment_sync}_test.dart`, `test/e2e/{backup_sync,segment_sync}_test.dart`. Preserve IDs, child records, enum names and device-local timestamps. Test against an old peer. | Legacy backup/sync Rust and fixture tests ran. Native restore and peer synchronization are open. |
 
-The rollback build includes local shell, PTY and PRoot. V10 retires those on-device features after acceptance. It preserves remote PTY, BusyBox compatibility, SSH Agent and SAF. Historical migrations and their fixtures remain regression inputs.
+The rollback build includes local shell, PTY and PRoot. The native source tree has retired those on-device features. It preserves remote PTY, BusyBox compatibility, SSH Agent and SAF. Historical migrations and their fixtures remain regression inputs.
 
 ## Upstream references
 
@@ -56,7 +60,6 @@ Run from the repository root. Tini reaps detached benchmark children in containe
 
 ```sh
 tini -s -- cargo test --locked --workspace --no-fail-fast
-tini -s -- cargo test --locked --workspace --manifest-path packages/fl_lib/rust/Cargo.toml --no-fail-fast
 cargo test --locked -p ruserbox-ssh -p ruserbox-storage -p ruserbox
 cargo test --locked -p ruserbox openssh -- --ignored --skip zellij_keeps_live_pane --nocapture
 RUSERBOX_ZELLIJ=/path/to/zellij cargo test --locked -p ruserbox zellij_keeps_live_pane -- --ignored --nocapture
@@ -69,9 +72,6 @@ RUSERBOX_FOOT_ARCHIVE=/path/to/foot_1.28.0.orig.tar.xz \
 cargo test --locked -p sbm_native -p server_box_monitor
 cargo clippy --locked -p ruserbox -p ruserbox-ssh -p ruserbox-storage --all-targets -- -D warnings
 cargo ndk -t arm64-v8a --platform 33 clippy --locked --manifest-path app/Cargo.toml -- -D warnings
-flutter analyze --no-pub lib test integration_test
-flutter test --no-pub -r expanded test/unit/store/db_rescue_test.dart \
-  test/migration/hive_release_migration_test.dart test/widget/backup_password_mismatch_test.dart
 ```
 
 Build and verify the APK using the commands in the build guide. For the fixture command, set `RUSERBOX_V44_CHECKER` to the path of the isolated checker built against SQLite3MultipleCiphers 2.6.1. [Native build](BUILDING.md#native-android-development-target) · [Checker build](../tools/migration/README.md#build-on-linux)
@@ -197,6 +197,15 @@ including the bundled font notice, JNI export and 16 KiB alignment. APK SHA-256
 The following integration checkpoint passed 1,465 locked workspace tests on
 Linux, with 31 ignored. This includes the 15 font-crate tests and the new
 bounded MSDF edge-coloring cases. API 33 ARM64 Clippy passed on this tree.
+
+## Native source cutover checkpoint
+
+The cutover removes tracked Dart sources, Flutter Rust Bridge, the Dart submodules and the Flutter/Gradle build from the active tree. The complete Flutter client and its build instructions remain available at `3b589fb31c52cbeb1bad4bdcea796e9976512785`. The retained migration fixtures match that revision byte for byte.
+
+- `tini -s -- cargo test --locked --workspace --no-fail-fast` with `RUST_TEST_THREADS=2` passed 1,470 tests, with 31 ignored.
+- `cargo clippy --locked --workspace --all-targets -- -D warnings` passed. The regular Android ARM64 dependency graph contains no Flutter Rust Bridge, SQLite or SQLx. The isolated historical checker still uses SQLite3MultipleCiphers.
+- The Rust backup reader decoded the retained AGE, PBKDF2-SHA256 and AES-256-GCM fixtures. Lossless import into all native repositories and WebDAV integration remain open.
+- `scripts/build-native-apk.sh debug` produced the debug-signed ARM64 APK `193207`. Manifest, DEX, signature, ELF and ZIP alignment verification passed. SHA-256 `f32be43e7f0a0977fa28e1e095140e6c981802a0844532a0583f8c0bd1fe72a0`.
 
 ## Remaining device checks
 

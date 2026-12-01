@@ -1,3 +1,5 @@
+The Dart tests and generators named here are available at the [legacy checkpoint](https://github.com/Clementine-Miles/RUSerBox/tree/3b589fb31c52cbeb1bad4bdcea796e9976512785/test). The native tests use the same backup fixtures.
+
 # Backups as the builds that wrote them wrote them (`backup/`)
 
 Input for `test/unit/store/backup_age_test.dart`: one backup (`backup_v4.json`,
@@ -65,9 +67,7 @@ they open there and nowhere else.
 
 ## Regenerating, or adding a fixture for another release
 
-`gen_fixture.dart.txt` is the generator. It is `.txt` rather than `.dart`
-because it is written against v1.0.1466's APIs and would fail `flutter analyze`
-in this tree.
+The legacy checkout contains `gen_fixture.dart.txt` for each source release.
 
 ```sh
 git worktree add /tmp/sb1466 v1.0.1466

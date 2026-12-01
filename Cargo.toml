@@ -1,21 +1,21 @@
 # Native Android, portable cores, and Monitor components.
-# The Flutter release continues to build sbm_ffi through hook/build.dart.
 [workspace]
 resolver = "2"
 members = [
     "app",
     "crates/fonts",
-    "crates/sbm_ffi",
     "crates/sbm_native",
     "crates/sbm_parser",
     "crates/sbm_redfish",
     "crates/sbm_virt",
     "crates/ssh",
     "crates/storage",
+    "crates/sync",
+    "crates/sync_engine",
     "crates/terminal",
     "monitor",
 ]
-exclude = [".pub-cache", "tools/migration"]
+exclude = ["tools/migration"]
 
 [profile.release]
 strip = true
@@ -25,9 +25,9 @@ strip = true
 [profile.release.build-override]
 strip = false
 
-# `sbm_ffi` keeps its symbols: Gradle's `debugSymbolLevel 'SYMBOL_TABLE'`
-# (android/app/build.gradle) extracts them into the native debug symbols
-# archive and strips the library on its way into the APK, so the shipped .so
-# is no larger while native crash tombstones stay resolvable.
-[profile.release.package.sbm_ffi]
-strip = false
+# The sync key and backup tests exercise actual password-based age envelopes.
+[profile.dev.package."scrypt:0.11.0"]
+opt-level = 3
+
+[profile.dev.package."salsa20:0.10.2"]
+opt-level = 3
