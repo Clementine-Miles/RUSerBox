@@ -1,7 +1,6 @@
 pub mod services;
 
-#[cfg(any(target_os = "android", test))]
-mod theme;
+pub mod theme;
 
 #[cfg(any(target_os = "android", test))]
 mod platform {

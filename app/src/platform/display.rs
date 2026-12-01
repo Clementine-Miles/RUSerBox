@@ -173,11 +173,13 @@ impl Presentation {
             self.schedule(state.generation, Job::Resize(old, size));
             return None;
         }
-        let background = match app.config().ui_mode_night() {
-            UiModeNight::No => crate::theme::LIGHT_SURFACE,
-            _ => crate::theme::DARK_SURFACE,
+        use crate::theme::{Brightness, Theme};
+        let brightness = match app.config().ui_mode_night() {
+            UiModeNight::No => Brightness::Light,
+            _ => Brightness::Dark,
         };
-        match display.renderer.draw(background) {
+        let palette = Theme::default().resolve(brightness);
+        match display.renderer.draw(palette.surfaces) {
             Ok(Outcome::Presented) => {
                 if !display.reported {
                     status(

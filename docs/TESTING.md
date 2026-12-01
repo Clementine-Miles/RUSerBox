@@ -207,6 +207,14 @@ The cutover removes tracked Dart sources, Flutter Rust Bridge, the Dart submodul
 - The Rust backup reader decoded the retained AGE, PBKDF2-SHA256 and AES-256-GCM fixtures. Lossless import into all native repositories and WebDAV integration remain open.
 - `scripts/build-native-apk.sh debug` produced the debug-signed ARM64 APK `193207`. Manifest, DEX, signature, ELF and ZIP alignment verification passed. SHA-256 `f32be43e7f0a0977fa28e1e095140e6c981802a0844532a0583f8c0bd1fe72a0`.
 
+## Native Gruvbox checkpoint
+
+The native palette resolves all 16 historical combinations, with the original Gruvbox family using medium contrast. Android's system appearance drives foreground and canvas colors. The theme module also resolves terminal ANSI, extended and true-color values and preserves the chart accents.
+
+- `cargo test --locked -p ruserbox` passed 10 tests, with 16 ignored. Host Clippy with `sdf-validation` and ARM64-target Clippy passed.
+- The Linux Vulkan readback test verified the actual light and dark foreground pixels, the SDF glyph hole and the surface resize with Khronos synchronization validation enabled.
+- The ARM64 debug-signed APK `193208` passed package verification. SHA-256 `8850d91d30a12edf606e30353b32e04690b6bccceede1385210c3f4dbf8c8de8`.
+
 ## Remaining device checks
 
 The recorded runs had no Android device attached. Check installation and upgrade with the release signing lineage, Vulkan features and synchronization logs, rotation/background/resume, `uiMode`, physical keys and Chinese IME, accessibility, SAF, Android Keystore, cross-signature import and power-loss recovery. Release Vulkan support for devices without presentation fences remains open. [Graphics](GRAPHICS.md#presentation-completion)

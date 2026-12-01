@@ -180,7 +180,10 @@ impl Renderer {
         Ok(())
     }
 
-    pub fn draw(&mut self, background: [u8; 3]) -> std::result::Result<Outcome, vk::Result> {
+    pub fn draw(
+        &mut self,
+        colors: crate::theme::Surfaces,
+    ) -> std::result::Result<Outcome, vk::Result> {
         let Some(chain) = &self.chain else {
             return Ok(Outcome::ZeroExtent);
         };
@@ -216,7 +219,7 @@ impl Renderer {
                 frame.cmd,
                 chain,
                 i,
-                background,
+                colors,
                 #[cfg(any(
                     target_os = "android",
                     all(test, target_os = "linux", feature = "sdf-validation")
@@ -276,7 +279,7 @@ fn record(
     cmd: vk::CommandBuffer,
     chain: &Swapchain,
     index: usize,
-    background: [u8; 3],
+    colors: crate::theme::Surfaces,
     #[cfg(any(
         target_os = "android",
         all(test, target_os = "linux", feature = "sdf-validation")
@@ -304,7 +307,7 @@ fn record(
             &[],
             &[begin],
         );
-        let [r, g, b] = attachment_rgb(chain.format, background);
+        let [r, g, b] = attachment_rgb(chain.format, colors.canvas);
         let clear = vk::ClearValue {
             color: vk::ClearColorValue {
                 float32: [r, g, b, 1.0],
@@ -333,12 +336,11 @@ fn record(
             all(test, target_os = "linux", feature = "sdf-validation")
         ))]
         if let Some(glyph) = glyph {
-            let foreground = if background == crate::theme::LIGHT_SURFACE {
-                crate::theme::DARK_SURFACE
-            } else {
-                crate::theme::LIGHT_SURFACE
-            };
-            glyph.draw(cmd, chain.size, attachment_rgb(chain.format, foreground));
+            glyph.draw(
+                cmd,
+                chain.size,
+                attachment_rgb(chain.format, colors.foreground),
+            );
         }
         dev.cmd_end_rendering(cmd);
         let end = barrier

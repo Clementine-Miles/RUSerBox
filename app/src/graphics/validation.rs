@@ -129,7 +129,7 @@ fn present_color(
     window: &TestWindow,
     renderer: &mut Renderer,
     extent: vk::Extent2D,
-    color: [u8; 3],
+    colors: crate::theme::Surfaces,
 ) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -137,14 +137,15 @@ fn present_color(
             Instant::now() < deadline,
             "acquire/present did not make progress"
         );
-        match renderer.draw(color).unwrap() {
+        match renderer.draw(colors).unwrap() {
             Outcome::Presented => break,
             Outcome::Busy => thread::sleep(Duration::from_millis(1)),
             Outcome::Reconfigure => renderer.resize(extent).unwrap(),
             Outcome::ZeroExtent => panic!("unexpected zero extent"),
         }
     }
-    let expected = u32::from_be_bytes([0, color[0], color[1], color[2]]) as u64;
+    let [r, g, b] = colors.canvas;
+    let expected = u64::from(u32::from_be_bytes([0, r, g, b]));
     // Presentation can finish after graphics. Check the far edge of the new extent too.
     while [
         window.pixel(0, 0),
@@ -162,6 +163,10 @@ fn present_color(
 #[test]
 #[ignore = "requires an unobscured 24-bit X11 test display, Vulkan 1.3 and Khronos validation layers"]
 fn present_readback_and_resize_with_sync_validation() {
+    use crate::theme::{Brightness, Surfaces, Theme};
+
+    let dark = Theme::default().resolve(Brightness::Dark).surfaces;
+    let light = Theme::default().resolve(Brightness::Light).surfaces;
     let window = TestWindow::new();
     let owner = InstanceOwner::new(khr::xlib_surface::NAME).unwrap();
     let issues = AtomicUsize::new(0);
@@ -190,12 +195,15 @@ fn present_readback_and_resize_with_sync_validation() {
             renderer.resize(size(w, h)).unwrap();
         }
         for n in 0..8 {
-            let color = match n {
-                0 => crate::theme::DARK_SURFACE,
-                1 => crate::theme::LIGHT_SURFACE,
-                _ => [8 + n, 23 + round as u8, 180 + n],
+            let colors = match n {
+                0 => dark,
+                1 => light,
+                _ => Surfaces {
+                    canvas: [8 + n, 23 + round as u8, 180 + n],
+                    ..dark
+                },
             };
-            present_color(&window, &mut renderer, size(w, h), color);
+            present_color(&window, &mut renderer, size(w, h), colors);
         }
     }
     // Submit without pixel readback between frames, then immediately retire
@@ -204,7 +212,11 @@ fn present_readback_and_resize_with_sync_validation() {
     let mut sent = 0;
     while sent < 64 {
         assert!(Instant::now() < deadline);
-        match renderer.draw([sent, 0, 0]).unwrap() {
+        let colors = Surfaces {
+            canvas: [sent, 0, 0],
+            ..dark
+        };
+        match renderer.draw(colors).unwrap() {
             Outcome::Presented => sent += 1,
             Outcome::Busy => thread::sleep(Duration::from_millis(1)),
             Outcome::Reconfigure => renderer.resize(size(192, 96)).unwrap(),
@@ -224,16 +236,10 @@ fn present_readback_and_resize_with_sync_validation() {
     .unwrap();
     assert!(Arc::ptr_eq(&ctx, &renderer.ctx));
     drop(ctx);
-    present_color(
-        &replacement,
-        &mut renderer,
-        extent,
-        crate::theme::LIGHT_SURFACE,
-    );
+    present_color(&replacement, &mut renderer, extent, light);
     #[cfg(feature = "sdf-validation")]
     {
         use super::{preview, sdf::GlyphField, sdf_validation};
-        use crate::theme::{DARK_SURFACE, LIGHT_SURFACE};
 
         sdf_validation::check(&renderer.ctx);
         let glyph = GlyphField::new(
@@ -244,13 +250,11 @@ fn present_readback_and_resize_with_sync_validation() {
         .unwrap();
         renderer.set_glyph(glyph).unwrap();
         let packed = |[r, g, b]: [u8; 3]| u64::from(u32::from_be_bytes([0, r, g, b]));
-        for (background, foreground) in
-            [(DARK_SURFACE, LIGHT_SURFACE), (LIGHT_SURFACE, DARK_SURFACE)]
-        {
-            present_color(&replacement, &mut renderer, extent, background);
-            assert_eq!(replacement.pixel(8, 8), packed(foreground));
-            assert_eq!(replacement.pixel(15, 15), packed(background));
-            assert_ne!(replacement.pixel(4, 8), packed(background));
+        for colors in [dark, light] {
+            present_color(&replacement, &mut renderer, extent, colors);
+            assert_eq!(replacement.pixel(8, 8), packed(colors.foreground));
+            assert_eq!(replacement.pixel(15, 15), packed(colors.canvas));
+            assert_ne!(replacement.pixel(4, 8), packed(colors.canvas));
         }
         let extent = size(64, 48);
         unsafe {
@@ -263,16 +267,16 @@ fn present_readback_and_resize_with_sync_validation() {
             (replacement.x.XSync)(replacement.display, 0);
         }
         renderer.resize(extent).unwrap();
-        present_color(&replacement, &mut renderer, extent, DARK_SURFACE);
-        assert_eq!(replacement.pixel(8, 8), packed(LIGHT_SURFACE));
+        present_color(&replacement, &mut renderer, extent, dark);
+        assert_eq!(replacement.pixel(8, 8), packed(dark.foreground));
 
         let title = preview::title(renderer.ctx.clone()).unwrap();
         renderer.set_glyph(title).unwrap();
-        present_color(&replacement, &mut renderer, extent, LIGHT_SURFACE);
+        present_color(&replacement, &mut renderer, extent, light);
         let lit = (8..36)
             .step_by(2)
             .flat_map(|y| (8..62).step_by(2).map(move |x| (x, y)))
-            .filter(|&(x, y)| replacement.pixel(x, y) == packed(DARK_SURFACE))
+            .filter(|&(x, y)| replacement.pixel(x, y) == packed(light.foreground))
             .count();
         assert!(
             lit > 12,
