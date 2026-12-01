@@ -143,6 +143,18 @@ Reading status, metrics, history, velocity and capabilities
 needs a login or a watch token. A watch token can do nothing else; every other
 endpoint answers it `401`.
 
+`GET /api/v1/velocity` reports `network` rates and cumulative byte totals,
+`cpu_usage_percent`, a response timestamp, and `is_ready`. A measured idle
+rate is zero. A missing or reset rate is `null`. Before the first usable
+sample, or after the live sample becomes stale, `is_ready` is false and live
+values are `null`.
+
+`GET /api/v1/velocity/history?limit=<n>` returns recent sampling timestamps,
+`network_rx_speed`, `network_tx_speed`, and `cpu_usage_percent`. Rates use
+bytes per second. The latest 1,000 entries are kept in memory and a restart
+clears this short history. Omit `limit` to read all available entries or use
+`limit=0` for an empty result. The longer `/metrics/history` stays durable.
+
 ### Signing in and the password
 
 | Endpoint | Body |

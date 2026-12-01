@@ -16,7 +16,7 @@ use tokio::{
     time::{self, MissedTickBehavior},
 };
 
-use super::history::History;
+use super::{LIVE_SAMPLE_MAX_AGE, history::History, velocity};
 
 mod counters;
 mod devices;
@@ -25,6 +25,7 @@ pub(super) struct Snapshot {
     pub taken: Instant,
     pub status: Value,
     pub metrics: Value,
+    velocity: velocity::Sample,
 }
 
 struct Collection {
@@ -42,7 +43,11 @@ struct Collector {
     rounds: u64,
 }
 
-pub(super) async fn run(output: watch::Sender<Option<Arc<Snapshot>>>, history: Arc<History>) {
+pub(super) async fn run(
+    output: watch::Sender<Option<Arc<Snapshot>>>,
+    history: Arc<History>,
+    velocity: Arc<velocity::Velocity>,
+) {
     let mut collector = Collector::default();
     let mut interval = time::interval(Duration::from_secs(5));
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -80,6 +85,7 @@ pub(super) async fn run(output: watch::Sender<Option<Arc<Snapshot>>>, history: A
         };
         collector = state;
         if let Some(snapshot) = snapshot {
+            velocity.record(snapshot.velocity);
             output.send_replace(Some(Arc::new(snapshot)));
         }
     }
@@ -110,18 +116,26 @@ fn snapshot(
     let mem = now.mem.filter(|memory| memory.total != 0)?;
     let aggregate = now.cpu.iter().find(|core| core.id == "cpu")?;
     let cpu_usage = cpu_percent(previous, aggregate)?;
+    let mut measured_cores = 0u32;
+    let mut usage_sum = 0.0f32;
     let cores = now
         .cpu
         .iter()
         .filter(|core| core.id != "cpu")
         .map(|core| {
+            let usage = cpu_percent(previous, core);
+            if let Some(usage) = usage {
+                measured_cores += 1;
+                usage_sum += usage as f32;
+            }
             json!({
                 "used": core.total().saturating_sub(core.idle),
                 "total": core.total(),
-                "usage_percent": cpu_percent(previous, core),
+                "usage_percent": usage,
             })
         })
         .collect::<Vec<_>>();
+    let cpu_usage_percent = (measured_cores > 0).then(|| usage_sum / measured_cores as f32);
     let at = Utc::now();
     let timestamp = at.to_rfc3339();
     let name = now.host.as_deref().unwrap_or("Monitor");
@@ -135,7 +149,9 @@ fn snapshot(
     let disk_free = disk.avail.saturating_mul(1024);
     let disk_details = devices::disk_details(&now.disks);
     let network = counters::network(now);
+    let previous_network = counters::network(previous);
     let network_bytes = counters::sum(&network);
+    let network_rate = counters::rates(&previous_network, &network, elapsed);
     let [rx, tx] = network_bytes.unwrap_or_else(|| {
         network.values().fold([0u64; 2], |total, row| {
             [
@@ -247,7 +263,7 @@ fn snapshot(
             .filter(|value| (0..=100).contains(value))
             .map(|value| value as f64),
         network_bytes,
-        network_rate: counters::rates(&counters::network(previous), &network, elapsed),
+        network_rate,
         diskio_bytes: counters::sum(&diskio_counters),
         diskio_rate: counters::rates(&counters::diskio(previous), &diskio_counters, elapsed),
     };
@@ -256,6 +272,18 @@ fn snapshot(
             taken,
             status,
             metrics,
+            velocity: velocity::Sample {
+                taken,
+                timestamp: at,
+                network_rate,
+                network_total: network_bytes,
+                cpu_usage_percent,
+                is_ready: cpu_usage_percent.is_some()
+                    && network_bytes.is_some()
+                    && counters::sum(&previous_network).is_some()
+                    && !elapsed.is_zero()
+                    && elapsed < LIVE_SAMPLE_MAX_AGE,
+            },
         },
         timestamp_ms: at.timestamp_millis(),
         aggregate,

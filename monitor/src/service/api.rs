@@ -17,8 +17,10 @@ use tokio::{
 use zeroize::Zeroizing;
 
 use super::{
+    LIVE_SAMPLE_MAX_AGE,
     collector::Snapshot,
     history::{History, Window},
+    velocity::Velocity,
 };
 use crate::control::{Access, Control, Error};
 
@@ -31,6 +33,7 @@ pub(super) struct State {
     history: Arc<History>,
     history_workers: Arc<Semaphore>,
     snapshot: watch::Receiver<Option<Arc<Snapshot>>>,
+    velocity: Arc<Velocity>,
 }
 
 impl State {
@@ -38,6 +41,7 @@ impl State {
         control: Control,
         snapshot: watch::Receiver<Option<Arc<Snapshot>>>,
         history: Arc<History>,
+        velocity: Arc<Velocity>,
     ) -> Self {
         Self {
             control: Arc::new(control),
@@ -45,6 +49,7 @@ impl State {
             history,
             history_workers: Arc::new(Semaphore::new(2)),
             snapshot,
+            velocity,
         }
     }
 
@@ -165,12 +170,21 @@ impl State {
                     };
                 Ok(response)
             }
+            (&Method::GET, "/api/v1/velocity") => {
+                self.access(req.headers()).await?;
+                Ok(json_reply(StatusCode::OK, self.velocity.current()))
+            }
+            (&Method::GET, "/api/v1/velocity/history") => {
+                self.access(req.headers()).await?;
+                let query = req.uri().query().unwrap_or("");
+                Ok(json_reply(StatusCode::OK, self.velocity.history(query)))
+            }
             (&Method::GET, "/api/v1/status" | "/api/v1/metrics") => {
                 self.access(req.headers()).await?;
                 let sample = self.snapshot.borrow();
                 let Some(snapshot) = sample
                     .as_ref()
-                    .filter(|sample| sample.taken.elapsed() < Duration::from_secs(30))
+                    .filter(|sample| sample.taken.elapsed() < LIVE_SAMPLE_MAX_AGE)
                 else {
                     return Ok(json_reply(
                         StatusCode::SERVICE_UNAVAILABLE,

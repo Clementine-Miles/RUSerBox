@@ -1,6 +1,7 @@
 mod api;
 mod collector;
 mod history;
+mod velocity;
 
 pub(crate) use history::{DEFAULT_RETENTION_DAYS, History, MAX_RETENTION_DAYS};
 
@@ -19,6 +20,7 @@ use tokio_rustls::TlsAcceptor;
 use crate::control::Control;
 
 const MAX_CONNECTIONS: usize = 64;
+const LIVE_SAMPLE_MAX_AGE: Duration = Duration::from_secs(30);
 
 pub(crate) async fn run(
     listener: TcpListener,
@@ -33,9 +35,10 @@ pub(crate) async fn run(
         ));
     }
     let history = Arc::new(history);
+    let velocity = Arc::new(velocity::Velocity::default());
     let (snapshots, snapshot) = watch::channel(None);
-    let sampler = tokio::spawn(collector::run(snapshots, history.clone()));
-    let state = api::State::new(control, snapshot, history);
+    let sampler = tokio::spawn(collector::run(snapshots, history.clone(), velocity.clone()));
+    let state = api::State::new(control, snapshot, history, velocity);
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let result = loop {
         let (socket, peer) = match listener.accept().await {
