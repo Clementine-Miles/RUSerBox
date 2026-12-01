@@ -102,6 +102,12 @@ SOFTWARE.
   design reference. Copyright (c) 2014–2025 Viktor Chlumsky.
   [MIT notice](crates/fonts/licenses/msdfgen-MIT.txt) · [Source](https://github.com/Chlumsky/msdfgen/tree/1874bcf7d9624ccc85b4bc9a85d78116f690f35b)
 
+## Native GUI
+
+The Android application uses egui 0.36.2 under MIT or Apache-2.0 and
+egui-ash-renderer 0.13.0 under MIT. The included epaint font files carry the Hack,
+Ubuntu, Noto Emoji and emoji icon font notices. [egui](https://github.com/emilk/egui) · [Renderer and font notices](android/native-assets/notices/egui/)
+
 ## SFTP
 
 `russh-sftp` 4.0.0 carries the Apache License, Version 2.0.

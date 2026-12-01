@@ -11,10 +11,10 @@ use super::window::WindowState;
 use crate::graphics::{
     context::{Context, InstanceOwner, Result},
     frame::{Outcome, Renderer},
+    gui::TextureSet,
     surface::Surface,
 };
 use android_activity::AndroidApp;
-use android_activity::ndk::configuration::UiModeNight;
 use android_activity::ndk::native_window::NativeWindow;
 use ash::{khr, vk};
 
@@ -28,6 +28,7 @@ struct Display {
 enum Job {
     Create(u64, NativeWindow, vk::Extent2D, Option<Arc<Context>>),
     Resize(Box<Display>, vk::Extent2D),
+    GuiTextures(Box<Display>, TextureSet),
     Detach(Box<Display>),
     Discard(Box<Display>),
 }
@@ -58,6 +59,10 @@ impl Job {
             Self::Resize(mut display, size) => {
                 display.renderer.resize(size)?;
                 display.size = size;
+                Ok(Completed::Attached(display))
+            }
+            Self::GuiTextures(mut display, textures) => {
+                display.renderer.upload_gui(&textures)?;
                 Ok(Completed::Attached(display))
             }
             Self::Detach(display) => Ok(Completed::Detached(display.renderer.detach()?)),
@@ -116,7 +121,12 @@ impl Presentation {
         self.recoveries = 0;
     }
 
-    pub fn step(&mut self, app: &AndroidApp, state: &mut WindowState) -> Option<Duration> {
+    pub fn step(
+        &mut self,
+        app: &AndroidApp,
+        state: &mut WindowState,
+        ui: &mut crate::ui::AppUi,
+    ) -> Option<Duration> {
         if let Some(generation) = self.pending {
             match self.results.as_ref().unwrap().try_recv() {
                 Err(TryRecvError::Empty) => return None,
@@ -148,8 +158,11 @@ impl Presentation {
             self.schedule(old.generation, Job::Detach(old));
             return None;
         }
+        if state.can_render() && ui.next_repaint().is_some_and(|time| time.is_zero()) {
+            state.redraw();
+        }
         if !state.needs_frame() {
-            return None;
+            return state.can_render().then(|| ui.next_repaint()).flatten();
         }
         let window = app.native_window()?;
         let size = vk::Extent2D {
@@ -168,18 +181,25 @@ impl Presentation {
             return None;
         };
         if display.size != size || self.reconfigure {
+            ui.invalidate();
             self.reconfigure = false;
             let old = self.live.take().unwrap();
             self.schedule(state.generation, Job::Resize(old, size));
             return None;
         }
-        use crate::theme::{Brightness, Theme};
-        let brightness = match app.config().ui_mode_night() {
-            UiModeNight::No => Brightness::Light,
-            _ => Brightness::Dark,
+        let paint = match ui.paint(app, size) {
+            Ok(paint) => paint,
+            Err(error) => return self.failed(app, state, &*error),
         };
-        let palette = Theme::default().resolve(brightness);
-        match display.renderer.draw(palette.surfaces) {
+        if !display.renderer.gui_ready(&paint.gui.textures) {
+            let old = self.live.take().unwrap();
+            self.schedule(
+                state.generation,
+                Job::GuiTextures(old, paint.gui.textures.clone()),
+            );
+            return None;
+        }
+        match display.renderer.draw_gui(paint.colors, &paint.gui) {
             Ok(Outcome::Presented) => {
                 if !display.reported {
                     status(
@@ -190,7 +210,7 @@ impl Presentation {
                 }
                 self.recoveries = 0;
                 state.rendered();
-                None
+                ui.next_repaint()
             }
             Ok(Outcome::Busy) => Some(Duration::from_millis(8)),
             Ok(Outcome::Reconfigure) => {
@@ -206,7 +226,7 @@ impl Presentation {
             Err(err) => {
                 let old = self.live.take().unwrap();
                 self.schedule(state.generation, Job::Discard(old));
-                self.failed(app, state, &err)
+                self.failed(app, state, &*err)
             }
         }
     }

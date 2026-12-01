@@ -6,6 +6,12 @@ pub mod surface;
     target_os = "android",
     all(test, target_os = "linux", feature = "sdf-validation")
 ))]
+pub(crate) mod gui;
+
+#[cfg(any(
+    target_os = "android",
+    all(test, target_os = "linux", feature = "sdf-validation")
+))]
 mod preview;
 #[cfg(any(
     target_os = "android",

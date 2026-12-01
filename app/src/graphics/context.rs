@@ -90,7 +90,7 @@ pub struct Context {
         target_os = "android",
         all(test, target_os = "linux", feature = "sdf-validation")
     ))]
-    allocator: std::sync::Mutex<Option<gpu_allocator::vulkan::Allocator>>,
+    allocator: Option<Arc<std::sync::Mutex<gpu_allocator::vulkan::Allocator>>>,
 }
 
 impl Context {
@@ -211,13 +211,13 @@ impl Context {
                     target_os = "android",
                     all(test, target_os = "linux", feature = "sdf-validation")
                 ))]
-                allocator: std::sync::Mutex::new(None),
+                allocator: None,
             };
             #[cfg(any(
                 target_os = "android",
                 all(test, target_os = "linux", feature = "sdf-validation")
             ))]
-            {
+            let context = {
                 use gpu_allocator::{
                     AllocationSizes,
                     vulkan::{Allocator, AllocatorCreateDesc},
@@ -230,8 +230,10 @@ impl Context {
                     buffer_device_address: false,
                     allocation_sizes: AllocationSizes::new(4 * 1024 * 1024, 4 * 1024 * 1024),
                 })?;
-                *context.allocator.lock().unwrap() = Some(allocator);
-            }
+                let mut context = context;
+                context.allocator = Some(Arc::new(std::sync::Mutex::new(allocator)));
+                context
+            };
             return Ok(Arc::new(context));
         }
         if let Some(name) = probe_only {
@@ -250,9 +252,9 @@ impl Context {
     ) -> Result<gpu_allocator::vulkan::Allocation> {
         Ok(self
             .allocator
-            .lock()
+            .as_ref()
             .unwrap()
-            .as_mut()
+            .lock()
             .unwrap()
             .allocate(description)?)
     }
@@ -264,11 +266,23 @@ impl Context {
     pub(super) fn free(&self, allocation: gpu_allocator::vulkan::Allocation) {
         let mut guard = self
             .allocator
+            .as_ref()
+            .unwrap()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Err(error) = guard.as_mut().unwrap().free(allocation) {
+        if let Err(error) = guard.free(allocation) {
             eprintln!("could not free Vulkan allocation: {error}");
         }
+    }
+
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", feature = "sdf-validation")
+    ))]
+    pub(super) fn shared_allocator(
+        &self,
+    ) -> Arc<std::sync::Mutex<gpu_allocator::vulkan::Allocator>> {
+        self.allocator.as_ref().unwrap().clone()
     }
 }
 
@@ -278,10 +292,7 @@ impl Drop for Context {
             target_os = "android",
             all(test, target_os = "linux", feature = "sdf-validation")
         ))]
-        self.allocator
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        self.allocator.take();
         unsafe { self.device.destroy_device(None) }
     }
 }

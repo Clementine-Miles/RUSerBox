@@ -6,6 +6,12 @@ use super::{
     surface::{Surface, Swapchain, color_range},
 };
 
+#[cfg(any(
+    target_os = "android",
+    all(test, target_os = "linux", feature = "sdf-validation")
+))]
+use super::gui::{GuiFrame, GuiRenderer, TextureSet};
+
 struct Frame {
     ctx: Arc<Context>,
     pool: vk::CommandPool,
@@ -79,6 +85,11 @@ pub struct Renderer {
         all(test, target_os = "linux", feature = "sdf-validation")
     ))]
     glyph: Option<super::sdf::GlyphField>,
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", feature = "sdf-validation")
+    ))]
+    gui: Option<GuiRenderer>,
     pub ctx: Arc<Context>,
     surface: Surface,
     frame: usize,
@@ -110,6 +121,11 @@ impl Renderer {
                 all(test, target_os = "linux", feature = "sdf-validation")
             ))]
             glyph: None,
+            #[cfg(any(
+                target_os = "android",
+                all(test, target_os = "linux", feature = "sdf-validation")
+            ))]
+            gui: None,
             ctx,
             surface,
             frame: 0,
@@ -180,10 +196,73 @@ impl Renderer {
         Ok(())
     }
 
-    pub fn draw(
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", feature = "sdf-validation")
+    ))]
+    pub fn gui_ready(&self, textures: &TextureSet) -> bool {
+        let Some(chain) = &self.chain else {
+            return true;
+        };
+        self.gui
+            .as_ref()
+            .is_some_and(|gui| gui.format == chain.format && gui.has_textures(textures))
+    }
+
+    /// Takes exclusive ownership of the graphics queue off the looper.
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", feature = "sdf-validation")
+    ))]
+    pub fn upload_gui(&mut self, textures: &TextureSet) -> Result<()> {
+        let Some(chain) = &self.chain else {
+            return Ok(());
+        };
+        let fences = self.frames.each_ref().map(|frame| frame.fence);
+        // The texture and pipeline are used by graphics, independent of presentation.
+        unsafe { self.ctx.device.wait_for_fences(&fences, true, u64::MAX)? };
+        if self
+            .gui
+            .as_ref()
+            .is_none_or(|gui| gui.format != chain.format)
+        {
+            self.gui = Some(GuiRenderer::new(&self.ctx, chain.format)?);
+        }
+        self.gui
+            .as_mut()
+            .unwrap()
+            .upload(&self.ctx, self.frames[0].pool, textures)
+    }
+
+    #[cfg(test)]
+    pub fn draw(&mut self, colors: crate::theme::Surfaces) -> Result<Outcome> {
+        self.draw_inner(
+            colors,
+            #[cfg(any(
+                target_os = "android",
+                all(target_os = "linux", feature = "sdf-validation")
+            ))]
+            None,
+        )
+    }
+
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", feature = "sdf-validation")
+    ))]
+    pub fn draw_gui(&mut self, colors: crate::theme::Surfaces, gui: &GuiFrame) -> Result<Outcome> {
+        self.draw_inner(colors, Some(gui))
+    }
+
+    fn draw_inner(
         &mut self,
         colors: crate::theme::Surfaces,
-    ) -> std::result::Result<Outcome, vk::Result> {
+        #[cfg(any(
+            target_os = "android",
+            all(test, target_os = "linux", feature = "sdf-validation")
+        ))]
+        gui_frame: Option<&GuiFrame>,
+    ) -> Result<Outcome> {
         let Some(chain) = &self.chain else {
             return Ok(Outcome::ZeroExtent);
         };
@@ -196,6 +275,19 @@ impl Renderer {
         {
             return Ok(Outcome::Busy);
         }
+        #[cfg(any(
+            target_os = "android",
+            all(test, target_os = "linux", feature = "sdf-validation")
+        ))]
+        let overlay = if let Some(data) = gui_frame {
+            let gui = self.gui.as_mut().ok_or("egui renderer is unavailable")?;
+            if !gui.ready(data, dev)? {
+                return Ok(Outcome::Busy);
+            }
+            Some((gui, data, frame.fence))
+        } else {
+            None
+        };
         let (index, suboptimal) = match unsafe {
             chain
                 .api
@@ -204,7 +296,7 @@ impl Renderer {
             Ok(result) => result,
             Err(vk::Result::NOT_READY | vk::Result::TIMEOUT) => return Ok(Outcome::Busy),
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => return Ok(Outcome::Reconfigure),
-            Err(err) => return Err(err),
+            Err(err) => return Err(err.into()),
         };
         let i = index as usize;
         unsafe {
@@ -214,7 +306,7 @@ impl Renderer {
                 &vk::CommandBufferBeginInfo::default()
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
-            record(
+            let recorded = record(
                 dev,
                 frame.cmd,
                 chain,
@@ -225,7 +317,23 @@ impl Renderer {
                     all(test, target_os = "linux", feature = "sdf-validation")
                 ))]
                 self.glyph.as_ref(),
+                #[cfg(any(
+                    target_os = "android",
+                    all(test, target_os = "linux", feature = "sdf-validation")
+                ))]
+                overlay,
             );
+            if let Err(error) = recorded {
+                // A failed encoder still owns an acquired image. Consume the
+                // acquire signal before the maintenance worker destroys the swapchain.
+                let acquire = [frame.acquired];
+                let stages = [vk::PipelineStageFlags::TOP_OF_PIPE];
+                let cancel = vk::SubmitInfo::default()
+                    .wait_semaphores(&acquire)
+                    .wait_dst_stage_mask(&stages);
+                dev.queue_submit(self.ctx.graphics, &[cancel], vk::Fence::null())?;
+                return Err(error);
+            }
             dev.end_command_buffer(frame.cmd)?;
             // Delay reset until acquire and recording have succeeded. A failed
             // submit poisons this renderer and its caller retires it.
@@ -268,7 +376,7 @@ impl Renderer {
             match result {
                 Ok(false) if !suboptimal => Ok(Outcome::Presented),
                 Ok(_) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => Ok(Outcome::Reconfigure),
-                Err(err) => Err(err),
+                Err(err) => Err(err.into()),
             }
         }
     }
@@ -285,7 +393,12 @@ fn record(
         all(test, target_os = "linux", feature = "sdf-validation")
     ))]
     glyph: Option<&super::sdf::GlyphField>,
-) {
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", feature = "sdf-validation")
+    ))]
+    gui: Option<(&mut GuiRenderer, &GuiFrame, vk::Fence)>,
+) -> Result<()> {
     let barrier = vk::ImageMemoryBarrier::default()
         .image(chain.images[index])
         .subresource_range(color_range())
@@ -342,6 +455,13 @@ fn record(
                 attachment_rgb(chain.format, colors.foreground),
             );
         }
+        #[cfg(any(
+            target_os = "android",
+            all(test, target_os = "linux", feature = "sdf-validation")
+        ))]
+        if let Some((gui, data, fence)) = gui {
+            gui.record(cmd, chain.size, fence, data)?;
+        }
         dev.cmd_end_rendering(cmd);
         let end = barrier
             .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
@@ -357,14 +477,19 @@ fn record(
             &[end],
         );
     }
+    Ok(())
+}
+
+pub(super) fn is_srgb(format: vk::Format) -> bool {
+    matches!(
+        format,
+        vk::Format::R8G8B8A8_SRGB | vk::Format::B8G8R8A8_SRGB
+    )
 }
 
 fn attachment_rgb(format: vk::Format, rgb: [u8; 3]) -> [f32; 3] {
     // sRGB attachments encode linear input. UNORM attachments take display values.
-    let linearize = matches!(
-        format,
-        vk::Format::R8G8B8A8_SRGB | vk::Format::B8G8R8A8_SRGB
-    );
+    let linearize = is_srgb(format);
     rgb.map(|channel| {
         let c = f32::from(channel) / 255.0;
         if !linearize {

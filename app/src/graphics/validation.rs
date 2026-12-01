@@ -285,10 +285,69 @@ fn present_readback_and_resize_with_sync_validation() {
         eprintln!(
             "direct swapchain SDF rendering preserved the hole, survived resize, changed theme colors, and clipped the shaped title"
         );
+        gui_overlay(&replacement, &mut renderer, extent, light);
     }
     drop(renderer);
     unsafe {
         debug.destroy_debug_utils_messenger(messenger, None);
     }
     assert_eq!(issues.load(Ordering::Relaxed), 0);
+}
+
+#[cfg(feature = "sdf-validation")]
+fn gui_overlay(
+    window: &TestWindow,
+    renderer: &mut Renderer,
+    extent: vk::Extent2D,
+    colors: crate::theme::Surfaces,
+) {
+    use crate::graphics::gui::{GuiTextures, MAX_TEXTURE_SIDE};
+    use egui::{Color32, RawInput, Rect, pos2, vec2};
+
+    let ctx = egui::Context::default();
+    let mut textures = GuiTextures::default();
+    for (label, ink, expected) in [
+        ("A", Color32::RED, 0xff0000),
+        ("㐀ßM", Color32::BLUE, 0x0000ff),
+    ] {
+        let output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    pos2(0.0, 0.0),
+                    vec2(extent.width as f32, extent.height as f32),
+                )),
+                max_texture_side: Some(MAX_TEXTURE_SIDE),
+                ..Default::default()
+            },
+            |ui| {
+                ui.label(label);
+                ui.painter().rect_filled(
+                    Rect::from_min_max(pos2(20.0, 15.0), pos2(38.0, 32.0)),
+                    0.0,
+                    ink,
+                );
+            },
+        );
+        let frame = textures.frame(&ctx, output).unwrap();
+        if !renderer.gui_ready(&frame.textures) {
+            renderer.upload_gui(&frame.textures).unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < deadline);
+            match renderer.draw_gui(colors, &frame).unwrap() {
+                Outcome::Presented => break,
+                Outcome::Busy => thread::sleep(Duration::from_millis(1)),
+                Outcome::Reconfigure => renderer.resize(extent).unwrap(),
+                Outcome::ZeroExtent => panic!("egui overlay viewport is empty"),
+            }
+        }
+        while window.pixel(28, 22) != expected {
+            assert!(
+                Instant::now() < deadline,
+                "egui did not compose into the acquired image"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
 }

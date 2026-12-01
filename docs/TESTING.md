@@ -223,6 +223,13 @@ Each tab uses its own verified SSH attempt and terminal task. The workspace boun
 - `cargo test --locked -p ruserbox openssh -- --ignored --nocapture` passed 16 separate OpenSSH tests on Linux with Zellij 0.46.1. Two verified connections to the same host exchanged independent input, retained the disconnected screen and kept the other tab connected. A Zellij pane survived a local tab close, accepted a fresh verified attachment and stopped after an explicit termination request.
 - The debug-signed ARM64 APK `193209` passed package verification. SHA-256 `fe90501288d2dbafa0bc3918f2ff830830c05ac3aa454f03b784a3e5e9502ef1`.
 
+## egui swapchain checkpoint
+
+The Android build composes egui appearance controls and the GPU SDF title in one dynamic-rendering pass. It passes touch input through the NativeActivity event loop and rebuilds the shared theme when the user changes appearance.
+
+- The egui texture test verified that a partial update preserves old pixels and the complete image seen by the prior frame. The Linux Vulkan presentation test used llvmpipe and Khronos synchronization validation. It read both overlay colors from the final swapchain image while retaining the existing SDF and resize checks.
+- Host Clippy with `sdf-validation` and Android-target Clippy passed. The ARM64 debug APK `193210` passed package verification. SHA-256 `9ffe235d806f7c622b9ea2c92f91ec1b5f6ad1d9cfc46ca82dae1baf368dc0ba`.
+
 ## Remaining device checks
 
 The recorded runs had no Android device attached. Check installation and upgrade with the release signing lineage, Vulkan features and synchronization logs, rotation/background/resume, `uiMode`, physical keys and Chinese IME, accessibility, SAF, Android Keystore, cross-signature import and power-loss recovery. Release Vulkan support for devices without presentation fences remains open. [Graphics](GRAPHICS.md#presentation-completion)

@@ -7,7 +7,8 @@ workspace. [Building](BUILDING.md) · [Current evidence](TESTING.md)
 | Source | Responsibility |
 | --- | --- |
 | `app/src/platform` and `android/java` | NativeActivity lifecycle, JNI, system fonts, Keystore and SAF |
-| `app/src/graphics` | Vulkan context, swapchain, synchronization and the GPU SDF development display |
+| `app/src/graphics` | Shared Vulkan context, swapchain, synchronization, GPU SDF and egui composition |
+| `app/src/ui` | egui application layout, appearance controls and touch handling |
 | `app/src/services` | Verified SSH operations, SFTP, bounded terminal tab ownership, terminal snapshots and Zellij |
 | `crates/terminal` | Deterministic parser, grid, scrollback, selection, input encoding and replies |
 | `crates/fonts` | HarfRust and Fontations shaping and outlines, including MSDF edge coloring |

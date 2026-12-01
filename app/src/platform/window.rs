@@ -28,7 +28,11 @@ impl WindowState {
         self.dirty = false;
     }
     pub fn needs_frame(&self) -> bool {
-        self.resumed && self.available && self.dirty
+        self.can_render() && self.dirty
+    }
+
+    pub fn can_render(&self) -> bool {
+        self.resumed && self.available
     }
 }
 
