@@ -2,7 +2,7 @@ use std::{num::NonZeroU64, path::Path};
 
 use redb::{
     Database, ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata,
-    TableDefinition,
+    TableDefinition, WriteTransaction,
 };
 
 use super::samples::SAMPLES;
@@ -122,6 +122,19 @@ impl MetricsStore {
     /// Persist new stretches and extensions in one transaction. Identical
     /// records are idempotent. An older update cannot shorten a durable stretch.
     pub fn store_batch(&self, stretches: &[Stretch]) -> Result<(), Error> {
+        if stretches.is_empty() {
+            return Ok(());
+        }
+        let tx = self.db.begin_write().map_err(db)?;
+        self.write_stretches(&tx, stretches)?;
+        tx.commit().map_err(db)
+    }
+
+    pub(super) fn write_stretches(
+        &self,
+        tx: &WriteTransaction,
+        stretches: &[Stretch],
+    ) -> Result<(), Error> {
         if stretches.len() > MAX_WRITE_BATCH {
             return Err(Error::Capacity);
         }
@@ -131,7 +144,6 @@ impl MetricsStore {
         stretches
             .iter()
             .try_for_each(|stretch| validate(stretch).map(|_| ()))?;
-        let tx = self.db.begin_write().map_err(db)?;
         {
             let mut meta = tx.open_table(METADATA).map_err(db)?;
             let mut primary = tx.open_table(STRETCHES).map_err(db)?;
@@ -185,7 +197,7 @@ impl MetricsStore {
                     .map_err(db)?;
             }
         }
-        tx.commit().map_err(db)
+        Ok(())
     }
 
     /// Attach duration-weighted device readings only to requested buckets.
@@ -289,7 +301,7 @@ fn longest_stretch(table: &impl ReadableTable<&'static str, u64>) -> Result<i64,
         .ok_or(Error::InconsistentIndex)
 }
 
-fn validate(stretch: &Stretch) -> Result<i64, Error> {
+pub(super) fn validate(stretch: &Stretch) -> Result<i64, Error> {
     let duration = stretch
         .end_ms
         .checked_sub(stretch.start_ms)

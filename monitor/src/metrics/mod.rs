@@ -4,10 +4,12 @@ mod archive;
 mod history;
 mod samples;
 mod store;
+mod stretches;
 
 pub use history::{HistoryBucket, HistoryQuery, MAX_HISTORY_BUCKETS};
 pub use samples::{Aggregate, HistoryPoint};
 pub use store::{Error, MAX_WRITE_BATCH, MetricsStore};
+pub use stretches::{INTERFACE_FLOOR_BPS, StretchTracker};
 
 /// A device reading kept from `start_ms` to `end_ms`, both Unix milliseconds.
 /// Equal endpoints represent the initial observation of a new stretch.

@@ -7,6 +7,7 @@ use sbm_parser::protocol::{
 };
 use server_box_monitor::metrics::{
     Aggregate, Error, HistoryPoint, MAX_HISTORY_BUCKETS, MAX_WRITE_BATCH, MetricsStore, Reading,
+    StretchTracker,
 };
 
 pub(crate) const DEFAULT_RETENTION_DAYS: u32 = 30;
@@ -46,8 +47,14 @@ impl History {
         })
     }
 
-    pub fn store(&self, now_ms: i64, values: Aggregate) -> Result<(), Error> {
-        self.store.store_sample(now_ms, values)
+    pub fn store(
+        &self,
+        tracker: &mut StretchTracker,
+        now_ms: i64,
+        values: Aggregate,
+        readings: Vec<(String, Reading)>,
+    ) -> Result<(), Error> {
+        tracker.record(&self.store, now_ms, values, readings)
     }
 
     pub fn prune(&self, now_ms: i64) -> Result<(), Error> {

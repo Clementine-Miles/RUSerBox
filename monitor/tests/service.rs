@@ -214,7 +214,23 @@ fn linux_service_checks_protocol_scopes_live_metrics_and_durable_revocation() {
         chrono::DateTime::parse_from_rfc3339(points[0]["timestamp"].as_str().unwrap()).unwrap();
     assert_eq!(timestamp.timestamp_millis(), sampled_at.timestamp_millis());
     assert!(points[0]["cpu"].is_number());
-    assert!(points[0].get("gpus").is_none() || points[0]["gpus"].is_array());
+    if let Some(mount) = metrics["disk_details"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mount| mount["total"].as_u64().unwrap() > 0 && mount["mount"] != "")
+    {
+        assert!(
+            points[0]["mounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|stored| {
+                    stored["mount"] == mount["mount"] && stored["total"] == mount["total"]
+                })
+        );
+        assert_eq!(mount["total"].as_u64().unwrap() % 1024, 0);
+    }
     assert_eq!(
         service.read("/api/v1/metrics/history?from=0&to=1", watch).1,
         json!([]),

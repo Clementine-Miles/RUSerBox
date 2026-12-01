@@ -10,7 +10,7 @@ use sbm_parser::{
     types::{CpuCore, disk_total},
 };
 use serde_json::{Value, json};
-use server_box_monitor::metrics::Aggregate;
+use server_box_monitor::metrics::{Aggregate, Reading, StretchTracker};
 use tokio::{
     sync::watch,
     time::{self, MissedTickBehavior},
@@ -19,6 +19,7 @@ use tokio::{
 use super::history::History;
 
 mod counters;
+mod devices;
 
 pub(super) struct Snapshot {
     pub taken: Instant,
@@ -26,9 +27,17 @@ pub(super) struct Snapshot {
     pub metrics: Value,
 }
 
+struct Collection {
+    snapshot: Snapshot,
+    timestamp_ms: i64,
+    aggregate: Aggregate,
+    devices: Vec<(String, Reading)>,
+}
+
 #[derive(Default)]
 struct Collector {
     native: NativeState,
+    stretches: StretchTracker,
     previous: Option<(Instant, ServerStatus)>,
     rounds: u64,
 }
@@ -46,12 +55,23 @@ pub(super) async fn run(output: watch::Sender<Option<Arc<Snapshot>>>, history: A
             {
                 eprintln!("Monitor history cleanup failed: {error}");
             }
-            let snapshot = collector.sample().map(|(snapshot, at, aggregate)| {
-                if let Err(error) = history.store(at, aggregate) {
-                    eprintln!("Monitor sample could not be saved: {error}");
+            let snapshot = match collector.sample() {
+                Some(frame) => {
+                    if let Err(error) = history.store(
+                        &mut collector.stretches,
+                        frame.timestamp_ms,
+                        frame.aggregate,
+                        frame.devices,
+                    ) {
+                        eprintln!("Monitor sample could not be saved: {error}");
+                    }
+                    Some(frame.snapshot)
                 }
-                snapshot
-            });
+                None => {
+                    collector.stretches.clear();
+                    None
+                }
+            };
             (collector, snapshot)
         })
         .await;
@@ -66,7 +86,7 @@ pub(super) async fn run(output: watch::Sender<Option<Arc<Snapshot>>>, history: A
 }
 
 impl Collector {
-    fn sample(&mut self) -> Option<(Snapshot, i64, Aggregate)> {
+    fn sample(&mut self) -> Option<Collection> {
         if self.rounds.is_multiple_of(12) {
             sbm_native::refresh_block_devices(&mut self.native);
         }
@@ -86,7 +106,7 @@ fn snapshot(
     now: &ServerStatus,
     taken: Instant,
     elapsed: Duration,
-) -> Option<(Snapshot, i64, Aggregate)> {
+) -> Option<Collection> {
     let mem = now.mem.filter(|memory| memory.total != 0)?;
     let aggregate = now.cpu.iter().find(|core| core.id == "cpu")?;
     let cpu_usage = cpu_percent(previous, aggregate)?;
@@ -110,20 +130,10 @@ fn snapshot(
     let mem_free = mem_free.min(mem.total).saturating_mul(1024);
     let mem_used = mem_total.saturating_sub(mem_free);
     let disk = disk_total(&now.disks, false);
-    let disk_details = now
-        .disks
-        .iter()
-        .map(|disk| {
-            json!({
-                "path": disk.path,
-                "mount": disk.mount,
-                "fs_type": disk.fs_type,
-                "used": disk.used,
-                "total": disk.size,
-                "usage_percent": disk.used_percent,
-            })
-        })
-        .collect::<Vec<_>>();
+    let disk_used = disk.used.saturating_mul(1024);
+    let disk_size = disk.size.saturating_mul(1024);
+    let disk_free = disk.avail.saturating_mul(1024);
+    let disk_details = devices::disk_details(&now.disks);
     let network = counters::network(now);
     let network_bytes = counters::sum(&network);
     let [rx, tx] = network_bytes.unwrap_or_else(|| {
@@ -177,7 +187,7 @@ fn snapshot(
     });
     let memory_usage = percent(mem_used, mem_total);
     let disk_usage = percent(disk.used, disk.size);
-    let metrics = json!({
+    let mut metrics = json!({
         "timestamp": timestamp,
         "server_name": name,
         "cpu_usage": cpu_usage,
@@ -190,7 +200,7 @@ fn snapshot(
         },
         "swap_areas": now.swap_areas,
         "disk": {
-            "total": disk.size, "used": disk.used, "free": disk.avail, "usage_percent": disk_usage,
+            "total": disk_size, "used": disk_used, "free": disk_free, "usage_percent": disk_usage,
         },
         "disk_details": disk_details,
         "block_devices": now.block_devices,
@@ -209,11 +219,17 @@ fn snapshot(
         "conn": now.conn,
         "ips": now.ips,
     });
+    if !now.gpus.is_empty() {
+        metrics["gpus"] = devices::gpu_details(&now.gpus);
+    }
+    if !now.batteries.is_empty() {
+        metrics["batteries"] = json!(now.batteries);
+    }
     let status = json!({
         "name": name,
         "cpu": format!("{cpu_usage:.1}%"),
         "memory": format!("{memory_usage:.1}% ({} / {})", bytes(mem_used), bytes(mem_total)),
-        "disk": format!("{disk_usage:.1}% ({} / {})", bytes(disk.used), bytes(disk.size)),
+        "disk": format!("{disk_usage:.1}% ({} / {})", bytes(disk_used), bytes(disk_size)),
         "network": format!("RX: {} / TX: {}", bytes(rx), bytes(tx)),
         "temperature": temperature.map(|value| format!("{value:.1}°C")),
         "timestamp": timestamp,
@@ -235,15 +251,16 @@ fn snapshot(
         diskio_bytes: counters::sum(&diskio_counters),
         diskio_rate: counters::rates(&counters::diskio(previous), &diskio_counters, elapsed),
     };
-    Some((
-        Snapshot {
+    Some(Collection {
+        snapshot: Snapshot {
             taken,
             status,
             metrics,
         },
-        at.timestamp_millis(),
+        timestamp_ms: at.timestamp_millis(),
         aggregate,
-    ))
+        devices: devices::readings(previous, now, elapsed, &disk_details),
+    })
 }
 
 fn cpu_percent(previous: &ServerStatus, now: &CpuCore) -> Option<f64> {

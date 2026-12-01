@@ -88,9 +88,10 @@ whole bucket has no comparable measurement.
 
 ### Per-device detail
 
-The Rust history endpoint can serve these details from its stretch repository.
-Live collection currently persists aggregate samples. Writing live device
-stretches and importing legacy SQLite records have separate acceptance gates.
+The Rust collector writes aggregate samples and live stretches in one redb
+transaction. It collects mounts, active interfaces, temperature sensors and
+supported AMD DRM devices. It keeps at most 512 distinct device readings per
+round and bounds the history scan and reply. Legacy SQLite import remains open.
 
 Each point carries the aggregate and, since migration 044, the devices behind
 it: `mounts` (used and total bytes), `ifaces` (a rate, see below), `gpus`

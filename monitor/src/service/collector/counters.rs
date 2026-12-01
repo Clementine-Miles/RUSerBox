@@ -39,14 +39,12 @@ pub(super) fn rates(
     current: &Counters<'_>,
     elapsed: Duration,
 ) -> [Option<f64>; 2] {
-    if current.is_empty()
-        || previous.len() != current.len()
-        || elapsed.is_zero()
-        || elapsed >= Duration::from_secs(30)
-    {
+    if current.is_empty() || previous.len() != current.len() {
         return [None, None];
     }
-    let seconds = elapsed.as_secs_f64();
+    let Some(seconds) = elapsed_seconds(elapsed) else {
+        return [None, None];
+    };
     std::array::from_fn(|which| {
         let delta = current.iter().try_fold(0u64, |sum, (&dev, now)| {
             let before = previous.get(dev)?;
@@ -54,6 +52,10 @@ pub(super) fn rates(
         })?;
         Some(delta as f64 / seconds)
     })
+}
+
+pub(super) fn elapsed_seconds(elapsed: Duration) -> Option<f64> {
+    (!elapsed.is_zero() && elapsed < Duration::from_secs(30)).then_some(elapsed.as_secs_f64())
 }
 
 #[cfg(test)]

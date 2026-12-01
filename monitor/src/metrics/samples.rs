@@ -2,8 +2,8 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefiniti
 use rkyv::{Archive, Deserialize, Serialize, rancor};
 
 use super::{
-    Error, HistoryQuery, MAX_HISTORY_BUCKETS, MAX_WRITE_BATCH, MetricsStore, Reading, archive,
-    history::FloatMean, store::db,
+    Error, HistoryQuery, MAX_HISTORY_BUCKETS, MAX_WRITE_BATCH, MetricsStore, Reading, Stretch,
+    archive, history::FloatMean, store::db,
 };
 
 pub(super) const SAMPLES: TableDefinition<i64, &[u8]> = TableDefinition::new("aggregate_samples");
@@ -124,23 +124,39 @@ fn decode(stored: &[u8]) -> Result<Aggregate, Error> {
 
 impl MetricsStore {
     pub fn store_sample(&self, timestamp_ms: i64, sample: Aggregate) -> Result<(), Error> {
+        self.store_frame(timestamp_ms, sample, &[])
+    }
+
+    /// Publish the aggregate sample and all device extensions atomically.
+    pub fn store_frame(
+        &self,
+        timestamp_ms: i64,
+        sample: Aggregate,
+        stretches: &[Stretch],
+    ) -> Result<(), Error> {
         let tx = self.db.begin_write().map_err(db)?;
         {
             let mut table = tx.open_table(SAMPLES).map_err(db)?;
-            if let Some(old) = table.get(timestamp_ms).map_err(db)? {
-                if decode(old.value())? != sample {
-                    return Err(Error::ConflictingSample);
+            let old = table
+                .get(timestamp_ms)
+                .map_err(db)?
+                .map(|entry| decode(entry.value()))
+                .transpose()?;
+            match old {
+                Some(previous) if previous != sample => return Err(Error::ConflictingSample),
+                Some(_) => {}
+                None => {
+                    if table.len().map_err(db)? >= MAX_SAMPLES {
+                        return Err(Error::Capacity);
+                    }
+                    let archived = encode(sample)?;
+                    table
+                        .insert(timestamp_ms, archived.as_slice())
+                        .map_err(db)?;
                 }
-                return Ok(());
             }
-            if table.len().map_err(db)? >= MAX_SAMPLES {
-                return Err(Error::Capacity);
-            }
-            let archived = encode(sample)?;
-            table
-                .insert(timestamp_ms, archived.as_slice())
-                .map_err(db)?;
         }
+        self.write_stretches(&tx, stretches)?;
         tx.commit().map_err(db)
     }
 

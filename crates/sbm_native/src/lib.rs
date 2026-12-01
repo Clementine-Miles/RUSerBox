@@ -27,8 +27,8 @@ impl NativeState {
     }
 }
 
-/// Sample the Linux host. Fields outside this collector's scope, such as
-/// batteries and GPU metrics, retain their shared type's defaults.
+/// Sample the Linux host. Extended metrics requiring vendor tools or
+/// privileged access retain their shared type's defaults.
 pub fn sample(state: &mut NativeState, system: SystemType) -> ServerStatus {
     match system {
         SystemType::Linux => linux::sample(&state.block_devices, &state.device_tree),

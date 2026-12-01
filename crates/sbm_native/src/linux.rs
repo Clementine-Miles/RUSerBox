@@ -15,19 +15,20 @@
 //! Each of these runs one targeted command and reuses the same output parser
 //! as the SSH status path.
 //!
-//! `batteries`/`sensors`/`nvidia`/`amd`/`disk_smart` are intentionally left
-//! empty here — those stay on the shared script path (see monitor's
-//! extended-cycle collection). The `temps` field separately uses sysfs.
+//! The temperature, AMD DRM and battery fields use sysfs. Vendor tools,
+//! extended sensors and SMART are separate collection paths.
 
 use sbm_parser::types::{BlockDevice, Disk};
 use sbm_parser::{ServerStatus, common, linux};
 use std::fs;
 use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+mod hardware;
 
 /// `df` can block on an unavailable network filesystem. Native sampling runs
 /// on the monitor loop, so an optional command may never hold it indefinitely.
@@ -464,6 +465,8 @@ pub fn sample(block_devices: &str, device_tree: &[BlockDevice]) -> ServerStatus 
         host: common::parse_hostname(&read("/etc/hostname"))
             .or_else(|| common::parse_hostname(&read("/proc/sys/kernel/hostname"))),
         diskio: linux::parse_diskio(&read("/proc/diskstats")),
+        batteries: hardware::batteries(Path::new("/sys/class/power_supply")),
+        gpus: hardware::amd_gpus(Path::new("/sys/class/drm")),
         ..ServerStatus::default()
     }
 }
@@ -517,6 +520,46 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn sysfs_reads_supported_gpus_and_batteries_without_vendor_processes() {
+        let root = FakeSys::new("drm-battery");
+        root.device(
+            "drm",
+            "card0/device",
+            &[
+                ("vendor", "0x1002\n"),
+                ("gpu_busy_percent", "35\n"),
+                ("mem_info_vram_used", "10485760\n"),
+                ("mem_info_vram_total", "33554432\n"),
+            ],
+        );
+        root.device("drm", "card1/device", &[("vendor", "0x1002\n")]);
+        root.device("drm", "card0-DP-1/device", &[("vendor", "0x1002\n")]);
+        root.device("drm", "card2/device", &[("vendor", "0x8086\n")]);
+        root.device(
+            "power",
+            "BAT0",
+            &[(
+                "uevent",
+                "POWER_SUPPLY_CAPACITY=42\nPOWER_SUPPLY_TECHNOLOGY=Li-poly\n",
+            )],
+        );
+
+        let gpus = hardware::amd_gpus(&root.0.join("drm"));
+        assert_eq!(gpus.len(), 2);
+        assert_eq!((&*gpus[0].id, gpus[0].utilization), ("card0", Some(35.0)));
+        let memory = gpus[0].memory.as_ref().unwrap();
+        assert_eq!(
+            (memory.used, memory.total, memory.unit.as_str()),
+            (10, 32, "MiB")
+        );
+        assert_eq!(gpus[1].utilization, None);
+        assert!(gpus[1].memory.is_none());
+        let batteries = hardware::batteries(&root.0.join("power"));
+        assert_eq!(batteries.len(), 1);
+        assert_eq!(batteries[0].percent, Some(42));
     }
 
     // Zones come out whole; a device of either kind missing one of its two

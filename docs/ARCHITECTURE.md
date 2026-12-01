@@ -77,7 +77,7 @@ DDL, synchronous SQL, stable IDs, named enums and age-encrypted backups.
 | Terminal | xterm.dart | The Rust core handles bounded VT state, input, scrollback, reflow, selection and exact text search. The application service connects it to a verified PTY and supports live Zellij reattachment. Android viewport rendering and workspace integration remain open. [Graphics](GRAPHICS.md) |
 | Local shell and PTY | C and PRoot in `fl_tty` | Retire after migration acceptance. Preserve remote PTY and SAF. |
 | Graphics and fonts | Flutter plus xterm font rendering | Lifecycle-aware Vulkan surface and window replacement, NDK font adapter, HarfRust/Fontations font core and a Linux GPU SDF test. The production atlas, egui and direct terminal rendering are open. [Graphics](GRAPHICS.md) |
-| Monitor | HTTP/WebSocket via dio | Independent Linux process with host verified TLS, login, token scopes, live metrics, durable aggregate history and duration-weighted stretch reads. Live stretch collection, WebSocket and legacy data migration are open. [Monitor API](monitor-api.md) |
+| Monitor | HTTP/WebSocket via dio | Independent Linux process with host verified TLS, login, token scopes, live metrics and durable aggregate and device history. Extended collection, WebSocket and legacy data migration are open. [Monitor API](monitor-api.md) |
 | Storage | SQLite3MultipleCiphers with Hive import | redb settings, host trust, SSH and Monitor profiles, and encrypted credentials and private keys. The isolated v44 checker exercises historical exports. Native import activation, device key handling and sync are open. [Storage](STORAGE.md) |
 
 [Native acceptance and regression inventory](TESTING.md)
