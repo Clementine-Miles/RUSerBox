@@ -124,7 +124,7 @@ impl<'a> HistoryBuilder<'a> {
 }
 
 #[derive(Default)]
-struct FloatMean {
+pub(super) struct FloatMean {
     weighted: f64,
     weight: u128,
     point_mean: f64,
@@ -132,7 +132,7 @@ struct FloatMean {
 }
 
 impl FloatMean {
-    fn add(&mut self, value: f64, weight: u64) {
+    pub(super) fn add(&mut self, value: f64, weight: u64) {
         fn update(avg: f64, value: f64, existing: u128, new: u128) -> f64 {
             if existing == 0 {
                 return value;
@@ -153,7 +153,7 @@ impl FloatMean {
         }
     }
 
-    fn finish(self) -> Option<f64> {
+    pub(super) fn finish(self) -> Option<f64> {
         if self.weight > 0 {
             Some(self.weighted)
         } else {

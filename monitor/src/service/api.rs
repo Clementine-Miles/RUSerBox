@@ -1,5 +1,6 @@
 use std::{net::IpAddr, sync::Arc, time::Duration};
 
+use chrono::Utc;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Method, Request, Response, StatusCode,
@@ -7,15 +8,18 @@ use hyper::{
     header::{self, HeaderMap},
 };
 use sbm_parser::protocol;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tokio::{
     sync::{Semaphore, watch},
     time,
 };
 use zeroize::Zeroizing;
 
-use super::collector::Snapshot;
+use super::{
+    collector::Snapshot,
+    history::{History, Window},
+};
 use crate::control::{Access, Control, Error};
 
 type Reply = Response<Full<Bytes>>;
@@ -24,14 +28,22 @@ type Reply = Response<Full<Bytes>>;
 pub(super) struct State {
     control: Arc<Control>,
     workers: Arc<Semaphore>,
+    history: Arc<History>,
+    history_workers: Arc<Semaphore>,
     snapshot: watch::Receiver<Option<Arc<Snapshot>>>,
 }
 
 impl State {
-    pub fn new(control: Control, snapshot: watch::Receiver<Option<Arc<Snapshot>>>) -> Self {
+    pub fn new(
+        control: Control,
+        snapshot: watch::Receiver<Option<Arc<Snapshot>>>,
+        history: Arc<History>,
+    ) -> Self {
         Self {
             control: Arc::new(control),
             workers: Arc::new(Semaphore::new(8)),
+            history,
+            history_workers: Arc::new(Semaphore::new(2)),
             snapshot,
         }
     }
@@ -107,10 +119,16 @@ impl State {
             }
             (&Method::GET, "/api/v1/capabilities") => {
                 let access = self.access(req.headers()).await?;
+                let history = self.history.clone();
+                let oldest =
+                    blocking(&self.workers, move || history.oldest().ok().flatten()).await?;
                 let mut body = json!({
                     "version": env!("CARGO_PKG_VERSION"),
                     "access": {"ok": access == Access::Owner},
                     "features": [],
+                    "platform": "linux",
+                    "retention_days": self.history.retention_days,
+                    "oldest_sample": oldest,
                 });
                 if client == protocol::UNNAMED {
                     body["remote_access"] = json!({
@@ -124,6 +142,28 @@ impl State {
                     });
                 }
                 Ok(json_reply(StatusCode::OK, body))
+            }
+            (&Method::GET, "/api/v1/metrics/history") => {
+                self.access(req.headers()).await?;
+                let window = match Window::parse(req.uri().query().unwrap_or(""), Utc::now()) {
+                    Ok(window) => window,
+                    Err(description) => {
+                        return Ok(json_reply(
+                            StatusCode::BAD_REQUEST,
+                            json!({"error": description}),
+                        ));
+                    }
+                };
+                let history = self.history.clone();
+                let response =
+                    match blocking(&self.history_workers, move || history.read(window)).await? {
+                        Ok(points) => json_reply(StatusCode::OK, points),
+                        Err(_) => json_reply(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            json!({"error": "metrics_history_unavailable"}),
+                        ),
+                    };
+                Ok(response)
             }
             (&Method::GET, "/api/v1/status" | "/api/v1/metrics") => {
                 self.access(req.headers()).await?;
@@ -142,7 +182,7 @@ impl State {
                 } else {
                     &snapshot.metrics
                 };
-                Ok(json_reply(StatusCode::OK, value.clone()))
+                Ok(json_reply(StatusCode::OK, value))
             }
             (&Method::PUT, "/api/v1/me/password") => {
                 let owner = self.owner(req.headers()).await?;
@@ -178,18 +218,8 @@ impl State {
         &self,
         operation: impl FnOnce(&Control) -> Result<R, Error> + Send + 'static,
     ) -> Result<R, Error> {
-        let permit = self
-            .workers
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| Error::Worker)?;
         let control = self.control.clone();
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            operation(&control)
-        })
-        .await
-        .map_err(|_| Error::Worker)?
+        blocking(&self.workers, move || operation(&control)).await?
     }
 
     async fn access(&self, headers: &HeaderMap) -> Result<Access, Error> {
@@ -208,6 +238,22 @@ impl State {
         })
         .await
     }
+}
+
+async fn blocking<R: Send + 'static>(
+    workers: &Arc<Semaphore>,
+    operation: impl FnOnce() -> R + Send + 'static,
+) -> Result<R, Error> {
+    let permit = workers
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Error::Worker)?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        operation()
+    })
+    .await
+    .map_err(|_| Error::Worker)
 }
 
 #[derive(Deserialize)]
@@ -267,12 +313,14 @@ fn label(name: Option<&str>, user_agent: Option<&str>) -> String {
         .collect()
 }
 
-fn json_reply(status: StatusCode, value: Value) -> Reply {
+fn json_reply(status: StatusCode, value: impl Serialize) -> Reply {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::CACHE_CONTROL, "no-store")
-        .body(Full::new(Bytes::from(value.to_string())))
+        .body(Full::new(Bytes::from(
+            serde_json::to_vec(&value).expect("serializable response"),
+        )))
         .expect("fixed response headers")
 }
 

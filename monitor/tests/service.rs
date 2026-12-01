@@ -197,10 +197,55 @@ fn linux_service_checks_protocol_scopes_live_metrics_and_durable_revocation() {
         metrics["network"]["rx_bytes_exact"].as_str().unwrap(),
         metrics["network"]["rx_bytes"].as_u64().unwrap().to_string(),
     );
+    let sampled_at =
+        chrono::DateTime::parse_from_rfc3339(metrics["timestamp"].as_str().unwrap()).unwrap();
+    let from = sampled_at.timestamp();
+    let to = from + 2;
+    let history = format!("/api/v1/metrics/history?from={from}&to={to}&max_points=2");
+    assert_eq!(
+        service.call("GET", &history, PROTOCOL, None, Value::Null).0,
+        401,
+    );
+    let (code, series, _) = service.read(&history, watch);
+    assert_eq!(code, 200);
+    let points = series.as_array().unwrap();
+    assert_eq!(points.len(), 1);
+    let timestamp =
+        chrono::DateTime::parse_from_rfc3339(points[0]["timestamp"].as_str().unwrap()).unwrap();
+    assert_eq!(timestamp.timestamp_millis(), sampled_at.timestamp_millis());
+    assert!(points[0]["cpu"].is_number());
+    assert!(points[0].get("gpus").is_none() || points[0]["gpus"].is_array());
+    assert_eq!(
+        service.read("/api/v1/metrics/history?from=0&to=1", watch).1,
+        json!([]),
+    );
+    assert_eq!(
+        service
+            .read("/api/v1/metrics/history?from=yesterday", watch)
+            .0,
+        400,
+    );
+    let (code, report, _) = service.read("/api/v1/capabilities", watch);
+    assert_eq!(code, 200);
+    assert_eq!(report["retention_days"], 30);
+    assert_eq!(report["oldest_sample"], points[0]["timestamp"]);
+    assert_eq!(
+        service
+            .call(
+                "GET",
+                &format!("/api/v1/metrics/history?minutes=5&to={to}"),
+                None,
+                Some(owner),
+                Value::Null,
+            )
+            .1,
+        series,
+    );
 
     drop(service);
     let service = Monitor::start(&dir);
     assert_eq!(service.read("/api/v1/capabilities", watch).0, 200);
+    assert_eq!(service.read(&history, watch).1, series);
     assert_eq!(
         service
             .call(

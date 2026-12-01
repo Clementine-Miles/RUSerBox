@@ -11,6 +11,12 @@
 //! to be updated instead. Raising [`MIN_CLIENT_PROTOCOL`] or
 //! [`MIN_AGENT_PROTOCOL`] is what drops a shape, together with its shims.
 
+mod history;
+pub use history::{
+    MetricsHistoryGpu, MetricsHistoryIface, MetricsHistoryMount, MetricsHistoryPoint,
+    MetricsHistoryTemp,
+};
+
 /// What this build speaks.
 ///
 /// 2: one account. `/capabilities` reports `access` instead of

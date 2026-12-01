@@ -2,9 +2,11 @@
 
 mod archive;
 mod history;
+mod samples;
 mod store;
 
 pub use history::{HistoryBucket, HistoryQuery, MAX_HISTORY_BUCKETS};
+pub use samples::{Aggregate, HistoryPoint};
 pub use store::{Error, MAX_WRITE_BATCH, MetricsStore};
 
 /// A device reading kept from `start_ms` to `end_ms`, both Unix milliseconds.

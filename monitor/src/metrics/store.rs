@@ -1,13 +1,17 @@
 use std::{num::NonZeroU64, path::Path};
 
-use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
+use redb::{
+    Database, ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata,
+    TableDefinition,
+};
 
+use super::samples::SAMPLES;
 use super::{HistoryBucket, HistoryQuery, Reading, Stretch, archive, history::HistoryBuilder};
 
 const METADATA: TableDefinition<&str, u64> = TableDefinition::new("metrics_schema");
 const STRETCHES: TableDefinition<(i64, u8, &str), &[u8]> = TableDefinition::new("device_stretches");
 const BY_END: TableDefinition<(i64, i64, u8, &str), ()> = TableDefinition::new("stretches_by_end");
-const SCHEMA: u64 = 1;
+const SCHEMA: u64 = 2;
 const MAX_DEVICE_BYTES: usize = 4096;
 pub const MAX_WRITE_BATCH: usize = 1024;
 
@@ -29,11 +33,15 @@ pub enum Error {
     InvalidStretch,
     #[error("monitor metric stretch update conflicts with its durable history")]
     ConflictingStretch,
+    #[error("monitor aggregate sample has an invalid reading")]
+    InvalidSample,
+    #[error("monitor aggregate sample conflicts with its durable history")]
+    ConflictingSample,
     #[error("monitor metrics history query has an invalid window or bucket layout")]
     InvalidRange,
 }
 
-fn db(error: impl Into<redb::Error>) -> Error {
+pub(super) fn db(error: impl Into<redb::Error>) -> Error {
     Error::Database(error.into())
 }
 
@@ -41,7 +49,7 @@ fn db(error: impl Into<redb::Error>) -> Error {
 /// schema, separate from the Android repository. The caller provides a
 /// durable row budget and runs retention in bounded synchronous transactions.
 pub struct MetricsStore {
-    db: Database,
+    pub(super) db: Database,
     max_stretches: NonZeroU64,
 }
 
@@ -62,6 +70,7 @@ impl MetricsStore {
             meta.insert("longest_stretch_ms", 0).map_err(db)?;
             tx.open_table(STRETCHES).map_err(db)?;
             tx.open_table(BY_END).map_err(db)?;
+            tx.open_table(SAMPLES).map_err(db)?;
         }
         tx.commit().map_err(db)?;
         drop(db_file);
@@ -76,16 +85,33 @@ impl MetricsStore {
 
     pub fn open(path: &Path, max_stretches: NonZeroU64) -> Result<Self, Error> {
         let db_file = Database::open(path).map_err(db)?;
-        let tx = db_file.begin_read().map_err(db)?;
-        let meta = tx.open_table(METADATA).map_err(db)?;
-        if meta.get("schema").map_err(db)?.map(|value| value.value()) != Some(SCHEMA) {
-            return Err(Error::Version);
-        }
-        longest_stretch(&meta)?;
-        let primary = tx.open_table(STRETCHES).map_err(db)?;
-        let by_end = tx.open_table(BY_END).map_err(db)?;
-        if primary.len().map_err(db)? != by_end.len().map_err(db)? {
-            return Err(Error::InconsistentIndex);
+        let needs_upgrade = {
+            let tx = db_file.begin_read().map_err(db)?;
+            let meta = tx.open_table(METADATA).map_err(db)?;
+            let schema = meta.get("schema").map_err(db)?.map(|value| value.value());
+            match schema {
+                Some(1 | SCHEMA) => {}
+                _ => return Err(Error::Version),
+            }
+            longest_stretch(&meta)?;
+            let primary = tx.open_table(STRETCHES).map_err(db)?;
+            let by_end = tx.open_table(BY_END).map_err(db)?;
+            if primary.len().map_err(db)? != by_end.len().map_err(db)? {
+                return Err(Error::InconsistentIndex);
+            }
+            if schema == Some(SCHEMA) {
+                tx.open_table(SAMPLES).map_err(db)?;
+            }
+            schema == Some(1)
+        };
+        if needs_upgrade {
+            let tx = db_file.begin_write().map_err(db)?;
+            tx.open_table(SAMPLES).map_err(db)?;
+            tx.open_table(METADATA)
+                .map_err(db)?
+                .insert("schema", SCHEMA)
+                .map_err(db)?;
+            tx.commit().map_err(db)?;
         }
         Ok(Self {
             db: db_file,
@@ -166,13 +192,20 @@ impl MetricsStore {
     /// The ordered start index skips unrelated history. The longest stored
     /// duration broadens the lower bound so crossing stretches are included.
     pub fn history(&self, query: HistoryQuery<'_>) -> Result<Vec<HistoryBucket>, Error> {
+        let tx = self.db.begin_read().map_err(db)?;
+        Self::detail(&tx, query)
+    }
+
+    pub(super) fn detail(
+        tx: &ReadTransaction,
+        query: HistoryQuery<'_>,
+    ) -> Result<Vec<HistoryBucket>, Error> {
         if query.starts_ms.is_empty() {
             return Ok(Vec::new());
         }
         let from_ms = query.from_ms;
         let to_ms = query.to_ms;
         let mut history = HistoryBuilder::new(query);
-        let tx = self.db.begin_read().map_err(db)?;
         let meta = tx.open_table(METADATA).map_err(db)?;
         let earliest = from_ms.saturating_sub(longest_stretch(&meta)?);
         let primary = tx.open_table(STRETCHES).map_err(db)?;
@@ -289,4 +322,41 @@ fn validate(stretch: &Stretch) -> Result<i64, Error> {
         return Err(Error::InvalidStretch);
     }
     Ok(duration)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opening_schema_one_adds_aggregate_table_and_preserves_detail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.redb");
+        let limit = NonZeroU64::new(10).unwrap();
+        let store = MetricsStore::create(&path, limit).unwrap();
+        let reading = Reading::Temperature { celsius: 19.5 };
+        store
+            .store_batch(&[Stretch {
+                start_ms: 15,
+                end_ms: 30,
+                device: "sensor".into(),
+                reading: reading.clone(),
+            }])
+            .unwrap();
+        let tx = store.db.begin_write().unwrap();
+        tx.delete_table(SAMPLES).unwrap();
+        tx.open_table(METADATA)
+            .unwrap()
+            .insert("schema", 1)
+            .unwrap();
+        tx.commit().unwrap();
+        drop(store);
+        let store = MetricsStore::open(&path, limit).unwrap();
+        assert_eq!(store.oldest_sample().unwrap(), None);
+        let query = HistoryQuery::new(0, 100, 100, &[0]).unwrap();
+        assert_eq!(
+            store.history(query).unwrap()[0].readings,
+            [("sensor".into(), reading)],
+        );
+    }
 }

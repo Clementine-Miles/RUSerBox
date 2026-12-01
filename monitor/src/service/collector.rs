@@ -10,10 +10,15 @@ use sbm_parser::{
     types::{CpuCore, disk_total},
 };
 use serde_json::{Value, json};
+use server_box_monitor::metrics::Aggregate;
 use tokio::{
     sync::watch,
     time::{self, MissedTickBehavior},
 };
+
+use super::history::History;
+
+mod counters;
 
 pub(super) struct Snapshot {
     pub taken: Instant,
@@ -24,18 +29,29 @@ pub(super) struct Snapshot {
 #[derive(Default)]
 struct Collector {
     native: NativeState,
-    previous: Option<ServerStatus>,
+    previous: Option<(Instant, ServerStatus)>,
     rounds: u64,
 }
 
-pub(super) async fn run(output: watch::Sender<Option<Arc<Snapshot>>>) {
+pub(super) async fn run(output: watch::Sender<Option<Arc<Snapshot>>>, history: Arc<History>) {
     let mut collector = Collector::default();
     let mut interval = time::interval(Duration::from_secs(5));
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
+        let history = history.clone();
         let sampled = tokio::task::spawn_blocking(move || {
-            let snapshot = collector.sample();
+            if collector.rounds.is_multiple_of(12)
+                && let Err(error) = history.prune(Utc::now().timestamp_millis())
+            {
+                eprintln!("Monitor history cleanup failed: {error}");
+            }
+            let snapshot = collector.sample().map(|(snapshot, at, aggregate)| {
+                if let Err(error) = history.store(at, aggregate) {
+                    eprintln!("Monitor sample could not be saved: {error}");
+                }
+                snapshot
+            });
             (collector, snapshot)
         })
         .await;
@@ -50,22 +66,27 @@ pub(super) async fn run(output: watch::Sender<Option<Arc<Snapshot>>>) {
 }
 
 impl Collector {
-    fn sample(&mut self) -> Option<Snapshot> {
+    fn sample(&mut self) -> Option<(Snapshot, i64, Aggregate)> {
         if self.rounds.is_multiple_of(12) {
             sbm_native::refresh_block_devices(&mut self.native);
         }
         self.rounds = self.rounds.wrapping_add(1);
         let now = sbm_native::sample(&mut self.native, SystemType::Linux);
-        let view = self
-            .previous
-            .as_ref()
-            .and_then(|previous| snapshot(previous, &now));
-        self.previous = Some(now);
+        let taken = Instant::now();
+        let view = self.previous.as_ref().and_then(|(previous_at, previous)| {
+            snapshot(previous, &now, taken, taken.duration_since(*previous_at))
+        });
+        self.previous = Some((taken, now));
         view
     }
 }
 
-fn snapshot(previous: &ServerStatus, now: &ServerStatus) -> Option<Snapshot> {
+fn snapshot(
+    previous: &ServerStatus,
+    now: &ServerStatus,
+    taken: Instant,
+    elapsed: Duration,
+) -> Option<(Snapshot, i64, Aggregate)> {
     let mem = now.mem.filter(|memory| memory.total != 0)?;
     let aggregate = now.cpu.iter().find(|core| core.id == "cpu")?;
     let cpu_usage = cpu_percent(previous, aggregate)?;
@@ -81,7 +102,8 @@ fn snapshot(previous: &ServerStatus, now: &ServerStatus) -> Option<Snapshot> {
             })
         })
         .collect::<Vec<_>>();
-    let timestamp = Utc::now().to_rfc3339();
+    let at = Utc::now();
+    let timestamp = at.to_rfc3339();
     let name = now.host.as_deref().unwrap_or("Monitor");
     let mem_total = mem.total.saturating_mul(1024);
     let mem_free = if mem.avail == 0 { mem.free } else { mem.avail };
@@ -102,15 +124,17 @@ fn snapshot(previous: &ServerStatus, now: &ServerStatus) -> Option<Snapshot> {
             })
         })
         .collect::<Vec<_>>();
-    let (rx, tx) = now.net.iter().filter(|iface| iface.device != "lo").fold(
-        (0u64, 0u64),
-        |(rx, tx), iface| {
-            (
-                rx.saturating_add(iface.rx_bytes),
-                tx.saturating_add(iface.tx_bytes),
-            )
-        },
-    );
+    let network = counters::network(now);
+    let network_bytes = counters::sum(&network);
+    let [rx, tx] = network_bytes.unwrap_or_else(|| {
+        network.values().fold([0u64; 2], |total, row| {
+            [
+                total[0].saturating_add(row[0]),
+                total[1].saturating_add(row[1]),
+            ]
+        })
+    });
+    let diskio_counters = counters::diskio(now);
     let ifaces = now
         .net
         .iter()
@@ -194,11 +218,32 @@ fn snapshot(previous: &ServerStatus, now: &ServerStatus) -> Option<Snapshot> {
         "temperature": temperature.map(|value| format!("{value:.1}°C")),
         "timestamp": timestamp,
     });
-    Some(Snapshot {
-        taken: Instant::now(),
-        status,
-        metrics,
-    })
+    let aggregate = Aggregate {
+        cpu_percent: cpu_usage,
+        memory_percent: memory_usage,
+        disk_percent: disk_usage,
+        swap_percent: (swap_total != 0).then(|| percent(swap_used, swap_total)),
+        temperature,
+        battery_percent: now
+            .batteries
+            .first()
+            .and_then(|battery| battery.percent)
+            .filter(|value| (0..=100).contains(value))
+            .map(|value| value as f64),
+        network_bytes,
+        network_rate: counters::rates(&counters::network(previous), &network, elapsed),
+        diskio_bytes: counters::sum(&diskio_counters),
+        diskio_rate: counters::rates(&counters::diskio(previous), &diskio_counters, elapsed),
+    };
+    Some((
+        Snapshot {
+            taken,
+            status,
+            metrics,
+        },
+        at.timestamp_millis(),
+        aggregate,
+    ))
 }
 
 fn cpu_percent(previous: &ServerStatus, now: &CpuCore) -> Option<f64> {

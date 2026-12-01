@@ -1,6 +1,6 @@
 use std::num::NonZeroU64;
 
-use server_box_monitor::metrics::{Error, HistoryQuery, MetricsStore, Reading, Stretch};
+use server_box_monitor::metrics::{Aggregate, Error, HistoryQuery, MetricsStore, Reading, Stretch};
 
 fn budget(rows: u64) -> NonZeroU64 {
     NonZeroU64::new(rows).unwrap()
@@ -17,6 +17,55 @@ fn stretch(start_ms: i64, end_ms: i64, device: &str, reading: Reading) -> Stretc
 
 fn temperature(start_ms: i64, end_ms: i64, device: &str, celsius: f64) -> Stretch {
     stretch(start_ms, end_ms, device, Reading::Temperature { celsius })
+}
+
+#[test]
+fn samples_keep_exact_window_means_atomic_retries_and_retention_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("metrics.redb");
+    let db = MetricsStore::create(&path, budget(8)).unwrap();
+    let cpu = |value| Aggregate {
+        cpu_percent: value,
+        network_rate: [None, Some(0.0)],
+        ..Aggregate::default()
+    };
+    for (at, percent) in [(1005, 20.0), (5500, 80.0), (10500, 60.0)] {
+        db.store_sample(at, cpu(percent)).unwrap();
+        db.store_sample(at, cpu(percent)).unwrap();
+    }
+    assert!(matches!(
+        db.store_sample(5500, cpu(2.0)),
+        Err(Error::ConflictingSample)
+    ));
+    db.store_batch(&[temperature(1000, 9500, "sensor", 30.0)])
+        .unwrap();
+    let result = db.sample_history(1, 9999, 10_000, 3).unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].timestamp_ms, 1005);
+    assert_eq!(result[0].aggregate.cpu_percent, 50.0);
+    assert_eq!(result[0].aggregate.network_rate, [None, Some(0.0)]);
+    assert_eq!(
+        result[0].detail,
+        [("sensor".into(), Reading::Temperature { celsius: 30.0 })]
+    );
+    assert_eq!(
+        db.sample_history(1006, 5500, 10_000, 3).unwrap()[0].timestamp_ms,
+        5500
+    );
+    assert!(
+        db.sample_history(5501, 10499, 10_000, 3)
+            .unwrap()
+            .is_empty()
+    );
+
+    drop(db);
+    let db = MetricsStore::open(&path, budget(8)).unwrap();
+    assert_eq!(db.oldest_sample().unwrap(), Some(1005));
+    assert_eq!(db.prune_samples_before(10_500, 1).unwrap(), 1);
+    assert_eq!(db.oldest_sample().unwrap(), Some(5500));
+    assert_eq!(db.prune_samples_before(10_500, 1).unwrap(), 1);
+    assert_eq!(db.prune_samples_before(10_500, 1).unwrap(), 0);
+    assert_eq!(db.oldest_sample().unwrap(), Some(10_500));
 }
 
 #[test]

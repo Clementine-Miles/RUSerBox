@@ -1,5 +1,8 @@
 mod api;
 mod collector;
+mod history;
+
+pub(crate) use history::{DEFAULT_RETENTION_DAYS, History, MAX_RETENTION_DAYS};
 
 use std::{convert::Infallible, io, net::IpAddr, sync::Arc, time::Duration};
 
@@ -20,6 +23,7 @@ const MAX_CONNECTIONS: usize = 64;
 pub(crate) async fn run(
     listener: TcpListener,
     control: Control,
+    history: History,
     tls: Option<TlsAcceptor>,
 ) -> io::Result<()> {
     if tls.is_none() && !listener.local_addr()?.ip().is_loopback() {
@@ -28,9 +32,10 @@ pub(crate) async fn run(
             "TLS is required for a non-loopback listener",
         ));
     }
+    let history = Arc::new(history);
     let (snapshots, snapshot) = watch::channel(None);
-    let sampler = tokio::spawn(collector::run(snapshots));
-    let state = api::State::new(control, snapshot);
+    let sampler = tokio::spawn(collector::run(snapshots, history.clone()));
+    let state = api::State::new(control, snapshot, history);
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let result = loop {
         let (socket, peer) = match listener.accept().await {

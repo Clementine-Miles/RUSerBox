@@ -12,7 +12,7 @@ fn main() -> std::process::ExitCode {
 #[cfg(target_os = "linux")]
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
-    use anyhow::{Context, bail};
+    use anyhow::{Context, bail, ensure};
     use rustls::{
         ServerConfig,
         crypto::ring,
@@ -30,7 +30,7 @@ async fn main() -> anyhow::Result<()> {
     let command = args.next().unwrap_or_else(|| "serve".into());
     if matches!(command.as_str(), "--help" | "-h" | "help") {
         println!(
-            "server_box_monitor password --data-dir DIR --password-env VARIABLE\nserver_box_monitor serve --data-dir DIR [--listen ADDRESS] [--tls-cert PEM --tls-key PEM]"
+            "server_box_monitor password --data-dir DIR --password-env VARIABLE\nserver_box_monitor serve --data-dir DIR [--listen ADDRESS] [--tls-cert PEM --tls-key PEM] [--metrics-days DAYS]"
         );
         return Ok(());
     }
@@ -39,6 +39,7 @@ async fn main() -> anyhow::Result<()> {
     let mut password_env = None;
     let mut certificate = None;
     let mut private_key = None;
+    let mut retention_days = service::DEFAULT_RETENTION_DAYS;
     while let Some(option) = args.next() {
         let value = args.next().context("option needs a value")?;
         match option.as_str() {
@@ -49,6 +50,14 @@ async fn main() -> anyhow::Result<()> {
             "--password-env" if command == "password" => password_env = Some(value),
             "--tls-cert" if command == "serve" => certificate = Some(PathBuf::from(value)),
             "--tls-key" if command == "serve" => private_key = Some(PathBuf::from(value)),
+            "--metrics-days" if command == "serve" => {
+                retention_days = value.parse().context("invalid metrics retention")?;
+                ensure!(
+                    (1..=service::MAX_RETENTION_DAYS).contains(&retention_days),
+                    "metrics retention must be between 1 and {} days",
+                    service::MAX_RETENTION_DAYS
+                );
+            }
             _ => bail!("unknown Monitor option"),
         }
     }
@@ -79,11 +88,12 @@ async fn main() -> anyhow::Result<()> {
         _ => bail!("pass both --tls-cert and --tls-key"),
     };
     let control = control::Control::open(&dir)?;
+    let history = service::History::open(&dir, retention_days)?;
     let listener = TcpListener::bind(listen).await?;
     eprintln!("Monitor listening on {}", listener.local_addr()?);
     let mut terminate = signal(SignalKind::terminate())?;
     tokio::select! {
-        result = service::run(listener, control, tls) => result?,
+        result = service::run(listener, control, history, tls) => result?,
         result = tokio::signal::ctrl_c() => result?,
         _ = terminate.recv() => {}
     }

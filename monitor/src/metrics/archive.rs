@@ -106,20 +106,31 @@ pub(super) fn encode(end_ms: i64, reading: &Reading) -> Result<Vec<u8>, Error> {
         reading: reading.into(),
     };
     let archive = rkyv::to_bytes::<rancor::Error>(&record).map_err(|_| Error::Archive)?;
+    wrap(MAGIC, &archive)
+}
+
+pub(super) fn wrap(magic: &[u8; 4], archive: &[u8]) -> Result<Vec<u8>, Error> {
     if archive.len() > MAX_ARCHIVE {
         return Err(Error::Archive);
     }
     let mut envelope = Vec::with_capacity(HEADER + archive.len());
-    envelope.extend_from_slice(MAGIC);
+    envelope.extend_from_slice(magic);
     envelope.extend_from_slice(&VERSION.to_le_bytes());
     envelope.extend_from_slice(&[0, 0]);
     envelope.extend_from_slice(&(archive.len() as u32).to_le_bytes());
-    envelope.extend_from_slice(&archive);
+    envelope.extend_from_slice(archive);
     Ok(envelope)
 }
 
 pub(super) fn decode(envelope: &[u8]) -> Result<(i64, Reading), Error> {
-    if envelope.len() < HEADER || &envelope[..4] != MAGIC {
+    let aligned = unwrap(MAGIC, envelope)?;
+    let record =
+        rkyv::from_bytes::<StretchV1, rancor::Error>(&aligned).map_err(|_| Error::Archive)?;
+    Ok((record.end_ms, record.reading.into()))
+}
+
+pub(super) fn unwrap(magic: &[u8; 4], envelope: &[u8]) -> Result<AlignedVec<16>, Error> {
+    if envelope.len() < HEADER || &envelope[..4] != magic {
         return Err(Error::Archive);
     }
     if envelope[4..6] != VERSION.to_le_bytes() || envelope[6..8] != [0, 0] {
@@ -131,9 +142,7 @@ pub(super) fn decode(envelope: &[u8]) -> Result<(i64, Reading), Error> {
     }
     let mut aligned = AlignedVec::<16>::with_capacity(size);
     aligned.extend_from_slice(&envelope[HEADER..]);
-    let record =
-        rkyv::from_bytes::<StretchV1, rancor::Error>(&aligned).map_err(|_| Error::Archive)?;
-    Ok((record.end_ms, record.reading.into()))
+    Ok(aligned)
 }
 
 #[cfg(test)]

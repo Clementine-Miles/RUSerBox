@@ -80,13 +80,17 @@ Run the service as a dedicated unprivileged Linux user. The data directory
 is private. Preserve `control.redb` and `credentials.key` together in a
 protected backup. The server refuses to open an existing database if the key
 is missing or fails authentication. Stop the server before an offline
-password reset.
+password reset. The service creates a separate `metrics.redb` for history.
+Use `--metrics-days DAYS` to set a retention period from 1 to 90 days.
+The default is 30 days. Keep a stopped copy of `metrics.redb` when
+backing up history.
 
 The live service uses the single-account protocol. Passwords are verified
 with ring PBKDF2-SHA256. The control archive is authenticated with
 AES-256-GCM using a fresh HKDF derivation salt per write. Account, watch
 and device credentials are persisted as SHA256 digests. Changing the password
-invalidates them in one durable transaction. History API, SQLite import,
+invalidates them in one durable transaction. The metrics repository is
+independent of the authentication transactions. Historical SQLite import,
 WebSocket and host-management routes remain pending. [Monitor API](monitor-api.md)
 
 ## Native Android development target

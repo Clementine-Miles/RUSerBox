@@ -1,7 +1,8 @@
 # Monitor API (client contract)
 
 The independent Linux Monitor serves health, login, password changes,
-watch-token issuance and revocation, capabilities, status and live metrics.
+watch-token issuance and revocation, capabilities, status, live metrics and
+metrics history.
 The contract below includes routes served by earlier Monitor releases.
 Use capabilities to determine which management features a running server
 offers. [Monitor build and deployment](BUILDING.md#independent-linux-monitor)
@@ -56,8 +57,8 @@ defaults. Use the capabilities response from the running Monitor.
 
 The capabilities response reports:
 
-- `retention_days`: the configured retention limit from
-  `[monitoring.data_retention] metrics_days`.
+- `retention_days`: the configured retention limit. The Rust service sets
+  it with `--metrics-days`; earlier releases used `[monitoring.data_retention] metrics_days`.
 - `oldest_sample`: the timestamp of the oldest metrics sample currently
   stored.
 
@@ -78,7 +79,18 @@ window's length (default 60, at least 5, at most 7 days), ending at `to` or
 now. The App includes `minutes` in each request, so Monitor versions that predate
 `from` and `to` can still handle it.
 
+The response averages the samples within each returned bucket. It accepts
+`max_points` from 2 to 300 and defaults to 300. A window with no retained data
+returns an empty array. The Rust service stores raw counter totals and derives
+rates at collection time using monotonic elapsed time. It excludes unavailable
+rates from bucket means. The legacy aggregate rate fields use zero when the
+whole bucket has no comparable measurement.
+
 ### Per-device detail
+
+The Rust history endpoint can serve these details from its stretch repository.
+Live collection currently persists aggregate samples. Writing live device
+stretches and importing legacy SQLite records have separate acceptance gates.
 
 Each point carries the aggregate and, since migration 044, the devices behind
 it: `mounts` (used and total bytes), `ifaces` (a rate, see below), `gpus`
