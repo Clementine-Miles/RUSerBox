@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use ruserbox_terminal::parser::{Event, Parser, Sequence, StringTerminator};
+use ruserbox_terminal::{Dimensions, Terminal};
 
 fn hex(output: &mut String, bytes: &[u8]) {
     for byte in bytes {
@@ -68,14 +69,21 @@ fn trace(output: &mut String, event: Event<'_>) {
 
 struct OracleDirectory(PathBuf);
 
+impl OracleDirectory {
+    fn binary(&self) -> PathBuf {
+        self.0.join("foot-vt-oracle")
+    }
+}
+
 impl Drop for OracleDirectory {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-fn run_oracle(binary: &Path, bytes: &[u8]) -> String {
+fn run_oracle(binary: &Path, args: &[&str], bytes: &[u8]) -> String {
     let mut child = Command::new(binary)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -91,24 +99,30 @@ fn run_oracle(binary: &Path, bytes: &[u8]) -> String {
     String::from_utf8(answer.stdout).unwrap()
 }
 
-#[test]
-#[ignore = "requires RUSERBOX_FOOT_ARCHIVE, Python 3.11+, and a GNU-compatible C compiler"]
-fn matches_pinned_foot_parser_transitions() {
+fn build_oracle(case: &str) -> OracleDirectory {
     let archive = std::env::var_os("RUSERBOX_FOOT_ARCHIVE")
         .expect("set RUSERBOX_FOOT_ARCHIVE to foot_1.28.0.orig.tar.xz");
-    let directory =
-        std::env::temp_dir().join(format!("ruserbox-foot-oracle-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!(
+        "ruserbox-foot-oracle-{case}-{}",
+        std::process::id()
+    ));
     std::fs::create_dir(&directory).expect("create the oracle build directory");
     let directory = OracleDirectory(directory);
-    let oracle = directory.0.join("foot-vt-oracle");
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/foot/build_oracle.py");
     let build = Command::new("python3")
         .arg(script)
         .arg(archive)
-        .arg(&oracle)
+        .arg(directory.binary())
         .status()
         .expect("build the pinned foot VT transition oracle");
     assert!(build.success());
+    directory
+}
+
+#[test]
+#[ignore = "requires RUSERBOX_FOOT_ARCHIVE, Python 3.11+, and a GNU-compatible C compiler"]
+fn matches_pinned_foot_parser_transitions() {
+    let oracle = build_oracle("parser");
 
     for bytes in [
         "ascii\x00\n\r\t\x08\x7f 中文 👩 \u{1f469}\u{200d}\u{1f527} e\u{301}".as_bytes(),
@@ -121,7 +135,29 @@ fn matches_pinned_foot_parser_transitions() {
         let mut parser = Parser::default();
         let mut actual = String::new();
         parser.feed(bytes, |event| trace(&mut actual, event));
-        let expected = run_oracle(&oracle, bytes);
+        let expected = run_oracle(&oracle.binary(), &[], bytes);
         assert_eq!(actual, expected, "input bytes {bytes:?}");
     }
+}
+
+#[test]
+#[ignore = "requires RUSERBOX_FOOT_ARCHIVE, Python 3.11+, and a GNU-compatible C compiler"]
+fn matches_pinned_foot_dec_special_graphics_substitution() {
+    let oracle = build_oracle("graphics");
+    let bytes: Vec<_> = (b' '..=b'~').collect();
+    let mut terminal = Terminal::new(Dimensions::new(1, bytes.len()).unwrap());
+    terminal.feed(b"\x1b(0", |_| {});
+    terminal.feed(&bytes, |_| {});
+
+    let mut actual = String::new();
+    for cell in terminal.screen().row(0).unwrap() {
+        assert_eq!(cell.width(), 1);
+        let mut characters = cell.text().chars();
+        let glyph = characters.next().expect("a glyph in each printed cell");
+        assert_eq!(characters.next(), None);
+        trace(&mut actual, Event::Print(glyph));
+    }
+
+    let expected = run_oracle(&oracle.binary(), &["--dec-special-graphics"], &bytes);
+    assert_eq!(actual, expected);
 }

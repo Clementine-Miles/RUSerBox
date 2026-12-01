@@ -3,6 +3,10 @@ use std::{ops::Range, time::Duration};
 use crate::parser::{Event, Parser, Sequence};
 use crate::{Color, Cursor, Dimensions, MouseTracking, Rendition, Screen};
 
+mod charset;
+
+use charset::{Charsets, Register};
+
 const SYNC_UPDATE_LIMIT: Duration = Duration::from_secs(1);
 
 /// Input modes and visibility selected by the remote application.
@@ -63,6 +67,7 @@ impl Terminal {
                 alternate: false,
                 rendition: Rendition::default(),
                 modes: Modes::default(),
+                charsets: Charsets::default(),
                 region: 0..dimensions.rows(),
                 sync_remaining: None,
             },
@@ -142,6 +147,7 @@ struct SavedCursor {
     wrap_pending: bool,
     rendition: Rendition,
     origin_relative: bool,
+    charsets: Charsets,
 }
 
 struct State {
@@ -150,6 +156,7 @@ struct State {
     alternate: bool,
     rendition: Rendition,
     modes: Modes,
+    charsets: Charsets,
     region: Range<usize>,
     sync_remaining: Option<Duration>,
 }
@@ -162,6 +169,7 @@ impl State {
     fn process(&mut self, event: Event<'_>, emit: &mut impl FnMut(TerminalEvent<'_>)) {
         match event {
             Event::Print(ch) => {
+                let ch = self.charsets.translate(ch);
                 let rendition = self.rendition;
                 let region = self.region.clone();
                 let auto_wrap = self.modes.auto_wrap;
@@ -219,13 +227,20 @@ impl State {
             b'\t' => self.screen().set_cursor(row, (column / 8 + 1) * 8),
             b'\n' | b'\x0b' | b'\x0c' => self.index(),
             b'\r' => self.screen().set_cursor(row, 0),
+            b'\x0e' => self.charsets.lock(Register::G1),
+            b'\x0f' => self.charsets.lock(Register::G0),
             _ => {}
         }
     }
 
     fn escape(&mut self, sequence: Sequence<'_>) {
-        if !sequence.intermediates.is_empty() {
-            return;
+        match sequence.intermediates {
+            [intermediate] => {
+                self.charsets.designate(*intermediate, sequence.final_byte);
+                return;
+            }
+            [] => {}
+            _ => return,
         }
         match sequence.final_byte {
             b'7' => self.save_cursor(),
@@ -241,6 +256,10 @@ impl State {
                 let background = self.rendition.background;
                 self.screen().reverse_index(region, background);
             }
+            b'n' => self.charsets.lock(Register::G2),
+            b'o' => self.charsets.lock(Register::G3),
+            b'N' => self.charsets.shift_once(Register::G2),
+            b'O' => self.charsets.shift_once(Register::G3),
             b'=' => self.modes.application_keypad = true,
             b'>' => self.modes.application_keypad = false,
             b'c' => self.reset(),
@@ -376,6 +395,7 @@ impl State {
             wrap_pending: self.screen().wrap_pending(),
             rendition: self.rendition,
             origin_relative: self.modes.origin_relative,
+            charsets: self.charsets,
         };
     }
 
@@ -386,6 +406,7 @@ impl State {
         self.screen().restore_wrap(saved.wrap_pending);
         self.rendition = saved.rendition;
         self.modes.origin_relative = saved.origin_relative;
+        self.charsets = saved.charsets;
     }
 
     fn dec_mode(&mut self, mode: u32, enabled: bool) {
@@ -469,6 +490,7 @@ impl State {
         self.region = 0..size.rows();
         self.sync_remaining = None;
         self.modes = Modes::default();
+        self.charsets = Charsets::default();
         self.rendition = Rendition::default();
     }
 }

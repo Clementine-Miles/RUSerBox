@@ -365,3 +365,54 @@ fn reflow_remains_bounded_when_a_wide_history_becomes_narrow() {
     assert_eq!(row(&terminal, 0), ["!"]);
     assert_eq!(terminal.screen().cursor(), Cursor { row: 1, column: 0 });
 }
+
+#[test]
+fn draws_dec_special_graphics_in_single_cells_and_restores_ascii_designation() {
+    let mut terminal = terminal(1, 9);
+    for byte in b"\x1b(0lqkxmvwj\x1b(Bq" {
+        feed(&mut terminal, std::slice::from_ref(byte));
+    }
+
+    assert_eq!(
+        row(&terminal, 0),
+        ["┌", "─", "┐", "│", "└", "┴", "┬", "┘", "q"]
+    );
+    assert!(
+        terminal
+            .screen()
+            .row(0)
+            .unwrap()
+            .iter()
+            .all(|cell| cell.width() == 1)
+    );
+}
+
+#[test]
+fn supports_locking_and_single_shifts_without_consuming_non_ascii() {
+    let mut terminal = terminal(1, 14);
+    feed(
+        &mut terminal,
+        b"\x1b)0\x1b*0\x1b+0q\x0eq\x0fq\x1bnx\x0fx\x1box\x0f\x1bN",
+    );
+    feed(&mut terminal, "中qq".as_bytes());
+    feed(&mut terminal, b"\x1bOxx");
+
+    assert_eq!(
+        row(&terminal, 0),
+        [
+            "q", "─", "q", "│", "x", "│", "中", "", "─", "q", "│", "x", "", ""
+        ]
+    );
+}
+
+#[test]
+fn restores_saved_character_sets_and_clears_designations_on_reset() {
+    let mut terminal = terminal(1, 4);
+    feed(&mut terminal, b"\x1b)0\x0e\x1b7\x1b)B\x0fq\x1b8q");
+    assert_eq!(row(&terminal, 0), ["─", "", "", ""]);
+
+    feed(&mut terminal, b"\x1b[?1049h\x1b)B\x0fq\x1b[?1049lq");
+    assert_eq!(row(&terminal, 0), ["─", "─", "", ""]);
+    feed(&mut terminal, b"\x1bc\x0eq");
+    assert_eq!(row(&terminal, 0), ["q", "", "", ""]);
+}

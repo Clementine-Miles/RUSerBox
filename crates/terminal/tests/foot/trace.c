@@ -2,21 +2,30 @@
  * Test-only actions for the foot VT state transitions. vt.c is extracted
  * from the verified source archive by build_oracle.py.
  */
+#include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <uchar.h>
 
 #define likely(value) (value)
 #define unlikely(value) (value)
 #define IGNORE_WARNING(warning)
 #define UNIGNORE_WARNINGS
+#define xassert assert
+
+enum charset { CHARSET_ASCII, CHARSET_GRAPHIC };
 
 struct terminal {
     struct {
         enum state state;
         char32_t utf8;
     } vt;
+    struct {
+        enum charset set[1];
+        size_t selected;
+    } charsets;
     uint8_t header[256];
     size_t header_len;
 };
@@ -125,13 +134,29 @@ static void action_unhook(struct terminal *term, uint8_t byte)
 
 void vt_from_slave(struct terminal *term, const uint8_t *data, size_t len);
 
-int main(void)
+static char32_t dec_special_graphics(const struct terminal *term, char32_t wc)
+{
+    const int width = 1;
+    /* FOOT_DEC_SPECIAL_GRAPHICS */
+    return wc;
+}
+
+int main(int argc, char **argv)
 {
     struct terminal term = {0};
     int input;
-    while ((input = getchar()) != EOF) {
-        uint8_t byte = (uint8_t)input;
-        vt_from_slave(&term, &byte, 1);
+
+    if (argc == 2 && strcmp(argv[1], "--dec-special-graphics") == 0) {
+        term.charsets.set[0] = CHARSET_GRAPHIC;
+        while ((input = getchar()) != EOF)
+            term_process_and_print_non_ascii(&term, dec_special_graphics(&term, input));
+    } else if (argc == 1) {
+        while ((input = getchar()) != EOF) {
+            uint8_t byte = (uint8_t)input;
+            vt_from_slave(&term, &byte, 1);
+        }
+    } else {
+        return EXIT_FAILURE;
     }
     return ferror(stdin) || ferror(stdout);
 }
