@@ -7,8 +7,8 @@ mod record;
 pub use known_hosts::KnownHostEndpoint;
 pub use private_keys::PrivateKey;
 pub use profiles::{
-    Credential, CredentialKind, HostProfile, MAX_HOST_FIELD_BYTES, MAX_HOST_TAGS, MonitorSettings,
-    SshSettings,
+    Credential, CredentialKind, HostJump, HostProfile, MAX_HOST_FIELD_BYTES, MAX_HOST_JUMPS,
+    MAX_HOST_TAGS, MonitorSettings, SshSettings,
 };
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
@@ -94,6 +94,10 @@ pub enum Error {
     HostTags,
     #[error("host profile references a missing or incompatible credential")]
     CredentialReference,
+    #[error("SSH jump owner or target profile does not exist")]
+    HostJumpReference,
+    #[error("SSH jump ordinals must be strictly increasing")]
+    HostJumpOrder,
     #[error("the kind of an existing credential cannot change")]
     CredentialKind,
     #[error("key generation failed")]

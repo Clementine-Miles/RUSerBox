@@ -8,6 +8,9 @@ use crate::{
     record::{RecordType, validate_name},
 };
 
+mod jumps;
+pub use jumps::{HostJump, MAX_HOST_JUMPS};
+
 const HOSTS: TableDefinition<&str, &[u8]> = TableDefinition::new("host_profiles");
 const CREDENTIALS: TableDefinition<&str, &[u8]> = TableDefinition::new("credentials");
 pub const MAX_HOST_TAGS: usize = 1024;
@@ -354,5 +357,52 @@ mod tests {
             (stored.secret.as_str(), stored.updated_at, stored.rev),
             ("test secret bytes", 175, 2)
         );
+    }
+
+    #[test]
+    fn jump_relationships_preserve_order_and_require_existing_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.redb");
+        let provider = HostProvider([8; 32]);
+        let store = ClientStore::create(&path, &provider).unwrap();
+        let profile = |id: &str| {
+            let mut profile = host(id);
+            profile.ssh.password_id = None;
+            profile
+        };
+        let jump = |ordinal, target: &str| HostJump {
+            ordinal,
+            target_id: target.to_owned(),
+        };
+        let jumps = [jump(-2, "b"), jump(5, "a"), jump(9, "b")];
+        store.put_host_profile(&profile("a")).unwrap();
+        assert!(store.host_jumps("a").unwrap().is_empty());
+        assert!(matches!(
+            store.import_host_jumps("a", &jumps),
+            Err(Error::HostJumpReference)
+        ));
+        assert!(store.host_jumps("a").unwrap().is_empty());
+        store.put_host_profile(&profile("b")).unwrap();
+        store.import_host_jumps("a", &jumps).unwrap();
+        assert!(matches!(
+            store.import_host_jumps("a", &[jump(1, "b"), jump(2, "missing")]),
+            Err(Error::HostJumpReference)
+        ));
+        assert!(matches!(
+            store.import_host_jumps("a", &[jump(1, "b"), jump(1, "a")]),
+            Err(Error::HostJumpOrder)
+        ));
+        assert!(matches!(
+            store.import_host_jumps("missing", &[]),
+            Err(Error::HostJumpReference)
+        ));
+        store.put_host_profile(&profile("a")).unwrap();
+        drop(store);
+        let store = ClientStore::open(&path, &provider).unwrap();
+        assert_eq!(store.host_jumps("a").unwrap(), jumps);
+        assert!(store.host_jumps("b").unwrap().is_empty());
+        assert!(store.host_profile("a").unwrap().unwrap() == profile("a"));
+        store.import_host_jumps("a", &[]).unwrap();
+        assert!(store.host_jumps("a").unwrap().is_empty());
     }
 }

@@ -150,6 +150,10 @@ void main() {
           final expectedTags =
               live.select('SELECT count(*) AS n FROM server_tag').single['n']
                   as int;
+          final expectedJumps =
+              live.select('SELECT count(*) AS n FROM server_jump').single['n']
+                  as int;
+          expect(expectedJumps, greaterThanOrEqualTo(2));
           final expectedPasswords =
               live
                       .select(
@@ -228,7 +232,8 @@ void main() {
               'timestamps in a reopened redb staging database (1 excluded as retired).\n'
               'Verified $expectedKeys v44 private keys, including stable IDs and sync metadata.\n'
               'Verified $expectedHosts v44 host profiles, $expectedTags tags and '
-              '$expectedPasswords password records, including SSH key references and sync metadata.',
+              '$expectedPasswords password records, including SSH key references and sync metadata.\n'
+              'Verified $expectedJumps v44 SSH jump links in their original order.',
             );
             expect(File(dst).readAsBytesSync(), orderedEquals(before));
           }

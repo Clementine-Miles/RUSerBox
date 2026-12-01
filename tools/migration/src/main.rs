@@ -1,4 +1,5 @@
 //! Run on a private v44 encrypted export. Only this host executable links SQLite3MC.
+mod jumps;
 mod profiles;
 
 use std::{
@@ -268,6 +269,7 @@ fn check(path: &Path, password: &[u8]) -> Result<(), &'static str> {
             .map_err(|_| "could not archive private key")
     })?;
     let hosts = profiles::copy(&source, &store)?;
+    let jump_count = jumps::copy(&source, &store)?;
     drop(store);
     let store = ClientStore::open(&client, &provider).map_err(|_| "cannot reopen trial store")?;
     settings(&source, |key, value| {
@@ -303,6 +305,7 @@ fn check(path: &Path, password: &[u8]) -> Result<(), &'static str> {
         Ok(())
     })?;
     profiles::verify(&source, &store, hosts)?;
+    jumps::verify(&source, &store, jump_count)?;
     println!(
         "Verified {count} v44 settings and timestamps in a reopened redb staging database ({skipped} excluded as retired)."
     );
@@ -311,6 +314,7 @@ fn check(path: &Path, password: &[u8]) -> Result<(), &'static str> {
         "Verified {} v44 host profiles, {} tags and {} password records, including SSH key references and sync metadata.",
         hosts.hosts, hosts.tags, hosts.passwords
     );
+    println!("Verified {jump_count} v44 SSH jump links in their original order.");
     Ok(())
 }
 

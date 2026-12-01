@@ -94,7 +94,7 @@ Each writable open generates a fresh salt from the system random source. Concurr
 
 Table names, setting names, record lengths and database activity remain visible. A valid older record can be replayed at its original key, the database can be rolled back, and whole records can be deleted. The Android hardware wrapping provider, multi-key rotation, crash/restore tests on devices and the remaining entity repositories have separate acceptance gates. The client currently has one active key. Provisioning stages and reopens a new file before publishing it with a same-filesystem, no-replace hard link. An ordinary open propagates key-provider errors.
 
-The isolated host checker round-trips settings, private keys, transport configuration, tags and transport passwords through a disposable redb file. Keep the original encrypted export as the recovery source. A successful check completes the staging verification. [Checker build and fixtures](../tools/migration/README.md)
+The isolated host checker round-trips settings, private keys, transport configuration, tags, transport passwords and ordered SSH jump links through a disposable redb file. Keep the original encrypted export as the recovery source. A successful check completes the staging verification. [Checker build and fixtures](../tools/migration/README.md)
 
 ### Android wrapping provider
 
@@ -112,7 +112,9 @@ The development APK packages the adapter. Native storage activation, biometric p
 
 `host_profiles` and `credentials` use independent version 1 purposes and stable IDs in HKDF and AAD. Profiles store both configured transports, their enabled flags, metadata and tags. Multiple profiles can reference a password of the same transport kind. Writes check password kinds and private-key references in the same transaction as the host. Imported v44 passwords receive IDs derived from the stable host ID and transport, with the source host timestamp and revision. The stored SSH options and device-local or Windows profile flags carry historical values for review during activation.
 
-The archive bounds are 256 KiB and 1,024 tags per host and 64 KiB per password record. The checker exercises the generated encrypted export and verifies profile and credential counts after reopen. Jump routes, other child records, separate passphrases, BMC/PVE, synchronization and atomic activation of a complete imported database remain open.
+The archive bounds are 256 KiB and 1,024 tags per host and 64 KiB per password record. The checker exercises the generated encrypted export and verifies profile and credential counts after reopen. Other child records, separate passphrases, BMC/PVE, synchronization and atomic activation of a complete imported database remain open.
+
+`host_jumps` stores the v44 owner ID and a version 1 encrypted list of target IDs with their original signed ordinals. A list can retain ordinal gaps and repeated targets. Older host archives open with an empty list when no links have been imported. The checker imports link lists after writing all hosts, then compares each list after reopen. Each write replaces one owner's list under a 256 KiB archive limit and a 1,024-link limit, and checks both endpoints inside that transaction. Historical topology is kept for review by future route activation and sync code.
 
 ### SSH host pins
 
