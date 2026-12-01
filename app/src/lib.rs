@@ -11,6 +11,8 @@ mod platform {
     pub mod fonts;
     #[cfg(target_os = "android")]
     pub mod keystore;
+    #[cfg(any(target_os = "android", all(test, unix)))]
+    pub mod saf;
     pub mod window;
 }
 
@@ -18,6 +20,8 @@ mod platform {
 pub use platform::fonts::{AndroidFont, AndroidFontError, FontMatcher, SystemFonts};
 #[cfg(target_os = "android")]
 pub use platform::keystore::AndroidKeystore;
+#[cfg(target_os = "android")]
+pub use platform::saf::{DocumentPicker, SafError};
 
 #[cfg(any(target_os = "android", test))]
 mod graphics;

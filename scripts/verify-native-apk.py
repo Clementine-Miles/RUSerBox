@@ -38,6 +38,10 @@ def verify(apk):
     manifest = output(aapt, "dump", "xmltree", "--file", "AndroidManifest.xml", apk)
     for field, value in [("minSdkVersion", "33"), ("targetSdkVersion", "36"), ("allowBackup", "false")]:
         require(re.search(rf"android:{field}\(0x[\da-f]+\)={value}$", manifest, re.M), f"Incorrect {field}")
+    has_saf = int(package[1]) >= 193205
+    if has_saf:
+        for permission in ["READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "MANAGE_EXTERNAL_STORAGE"]:
+            require(f"android.permission.{permission}" not in manifest, f"Unexpected permission {permission}")
     require(re.search(r"^\s*uses-feature: name='android.hardware.vulkan.version' version='4206592'$", badging, re.M), "Missing required Vulkan 1.3 feature")
 
     with ZipFile(apk) as archive, tempfile.TemporaryDirectory() as temp:
@@ -47,7 +51,10 @@ def verify(apk):
         dex = Path(temp) / "classes.dex"
         dex.write_bytes(archive.read("classes.dex"))
         dex_dump = output(build_tools / "dexdump", dex)
-        for java_class in ["NativeClientActivity", "ClientKeystore"]:
+        classes = ["NativeClientActivity", "ClientKeystore"]
+        if has_saf:
+            classes.append("SafDocuments")
+        for java_class in classes:
             require(f"'Ltech/lolli/toolbox/{java_class};'" in dex_dump, f"Missing {java_class} in DEX")
         libraries = [name for name in members if name.endswith(".so")]
         entry = "lib/arm64-v8a/libruserbox.so"
@@ -65,7 +72,10 @@ def verify(apk):
                 require(alignment >= 16384 and (vaddr - offset) % 16384 == 0, f"ELF segment fails 16 KiB alignment in {name}")
             if name == entry:
                 symbols = output(readelf, "--dyn-syms", "-W", lib)
-                for symbol in ["ANativeActivity_onCreate", "android_main"]:
+                required = ["ANativeActivity_onCreate", "android_main"]
+                if has_saf:
+                    required.append("Java_tech_lolli_toolbox_SafDocuments_deliver")
+                for symbol in required:
                     require(re.search(rf"GLOBAL\s+DEFAULT\s+\d+\s+{symbol}$", symbols, re.M), f"Missing export {symbol}")
     print(f"Verified {apk} (versionCode {package[1]}, {len(libraries)} arm64 native libraries)")
 

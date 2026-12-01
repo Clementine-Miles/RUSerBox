@@ -35,7 +35,7 @@ The rollback build includes local shell, PTY and PRoot. V10 retires those on-dev
 
 ## Upstream references
 
-- **foot 1.28.0** at `ab33c9a19d626f8d0ac0bd1adfdba21946ada948`. The Codeberg tag and Debian source export agree. Debian's signed source index records SHA-256 `17621ad2e38a83688202117599857212a65434ae0562752a38167537a6c35cbd` for `foot_1.28.0.orig.tar.xz`. Preserve Daniel Eklöf's MIT notice and the Unicode data notice. Use `vt.c`, `csi.c`, `osc.c`, `dcs.c`, `grid.c` and `terminal.h` to trace terminal state, selection and Sixel. Differential testing remains pending.
+- **foot 1.28.0** at `ab33c9a19d626f8d0ac0bd1adfdba21946ada948`. The Codeberg tag and Debian source export agree. Debian's signed source index records SHA-256 `17621ad2e38a83688202117599857212a65434ae0562752a38167537a6c35cbd` for `foot_1.28.0.orig.tar.xz`. Preserve Daniel Eklöf's MIT notice and the Unicode data notice. The pinned differential harness exercises parser actions and DEC Special Graphics. Full grid, reflow and specialized sequence comparisons remain open.
 - **Conduit** at `9cd2ff9174e4ee8e9f0679d1da6aa4aa0edcf742`. The checkout matches the pin and includes its Apache-2.0 license and third-party notices. Use its connection factory, prompt coordinator and `terminal_session_controller.dart` as design references. Bundled shell binaries carry separate licenses.
 
 ## Android responsibilities at cutover
@@ -45,7 +45,7 @@ The rollback build includes local shell, PTY and PRoot. V10 retires those on-dev
 | MainActivity | Reimplement Framework callbacks in Java/JNI, including validated intents, lifecycle, privacy cover, insets and IME. |
 | AppLocale, AppShortcuts, KeyboardShortcuts | Reimplement the Android locale, launcher and physical keyboard integration. Preserve host IDs in shortcuts. |
 | ForegroundService, SessionsTileService, TransferNotification | Reimplement the foreground session notification, session tile and transfer progress. Keep stop and cancellation explicit. |
-| IncomingActivity, IncomingFiles, DropListener | Reimplement share/drop boundaries with validated content URIs, grants and bounded FD streaming. |
+| IncomingActivity, IncomingFiles, DropListener | Native SAF open and create can return a user-authorized descriptor. Share/drop intents, persisted grants and the SFTP UI remain open. |
 | RetiredWidgetData | Reimplement the one-time preference and Keystore cleanup for direct upgrades. Pair it with the remote retired-token revocation behavior. |
 | ImpellerCompatibility | Retire with Flutter after the Vulkan replacement passes device gates. |
 | GuestPath, LinuxDocumentsProvider | Retire with the on-device Linux userland after replacement acceptance. Keep the SFTP document picker. |
@@ -160,6 +160,21 @@ The offline native development APK has application ID `tech.lolli.toolbox`, vers
 Twelve OpenSSH cases passed with an actual Zellij 0.46.1 executable running on the SSH fixture side. The test discovered the executable, created a named session in a path containing a space and apostrophe, detached the local terminal, rejected an incomplete name, reattached over a new verified connection and read the original pane's contents. A separate management connection terminated it. The fixture requires a Zellij executable and uses temporary socket and configuration directories. [Test release](https://github.com/zellij-org/zellij/releases/tag/v0.46.1)
 
 Short exec preserved separate output streams and exit status, enforced the output limit, and reported an unconfirmed outcome when the test cancelled after a side effect. The fixture observed one execution. Host and API 33 ARM64 Clippy passed.
+
+## Native document picker checkpoint
+
+The Kotlin-free development target can request a readable or newly created
+document with Android's SAF. The framework result must carry a `content://`
+URI. One process-wide worker opens the provider descriptor off the Java main
+thread, and Rust owns the transferred FD. The bridge leaves permissions
+transient. Host tests checked admission, cancellation, stale-result FD closure
+and input validation. Transfer UI and provider tests on Android are open.
+
+Host and ARM64 API 33 Clippy passed. The offline ARM64 debug APK has versionCode
+`193205` and SHA-256
+`e88529d0959b0aacdc83ec08533b63215ca5f8edcabacc5daa3650b0458ed6b9`.
+The verifier checked the SAF DEX class and JNI export, absence of broad storage
+permissions, debug signature, manifest and 16 KiB ELF and ZIP alignment.
 
 ## Remaining device checks
 
