@@ -194,6 +194,10 @@ The offline ARM64 debug APK at versionCode `193206` passed the package verifier,
 including the bundled font notice, JNI export and 16 KiB alignment. APK SHA-256
 `263b52f7290d268c102f83510b74122648c1db8d8459068cc4f39300e753b2d0`.
 
+The following integration checkpoint passed 1,465 locked workspace tests on
+Linux, with 31 ignored. This includes the 15 font-crate tests and the new
+bounded MSDF edge-coloring cases. API 33 ARM64 Clippy passed on this tree.
+
 ## Remaining device checks
 
 The recorded runs had no Android device attached. Check installation and upgrade with the release signing lineage, Vulkan features and synchronization logs, rotation/background/resume, `uiMode`, physical keys and Chinese IME, accessibility, SAF, Android Keystore, cross-signature import and power-loss recovery. Release Vulkan support for devices without presentation fences remains open. [Graphics](GRAPHICS.md#presentation-completion)

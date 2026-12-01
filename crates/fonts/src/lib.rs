@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod msdf;
 mod outline;
 
 use std::fmt;

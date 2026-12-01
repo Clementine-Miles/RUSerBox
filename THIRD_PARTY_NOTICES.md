@@ -98,6 +98,9 @@ SOFTWARE.
 - Fontations supplies `skrifa` and `read-fonts` under MIT or Apache-2.0.
   Cantarell test data and the bundled Hack and JetBrains Mono Nerd Fonts
   retain their own licenses. [Fontations licenses](third_party/licenses/fontations/) · [Cantarell fixture](crates/fonts/tests/fixtures/) · [Bundled fonts](assets/fonts/)
+- The font crate uses the simple edge-coloring approach in msdfgen v1.13 as a
+  design reference. Copyright (c) 2014–2025 Viktor Chlumsky.
+  [MIT notice](crates/fonts/licenses/msdfgen-MIT.txt) · [Source](https://github.com/Chlumsky/msdfgen/tree/1874bcf7d9624ccc85b4bc9a85d78116f690f35b)
 
 ## SFTP
 

@@ -21,3 +21,10 @@ The font crate uses HarfRust and Fontations over the same `read-fonts` face. Tes
 The Android build compiles and validates the compute, vertex and fragment shaders for Vulkan 1.3. The graphics context owns `gpu-allocator`. The development display shapes the bundled JetBrains Mono title and uploads its bounded contour to an RGBA8 distance field. The first frame records compute outside Dynamic Rendering, then a legacy barrier makes the field available to fragment sampling. The draw blends directly into the swapchain attachment. Theme changes update the foreground color with a push constant. The draw reuses the field until the surface's renderer retires.
 
 The Linux `sdf-validation` feature uses the same path with Khronos synchronization validation. It checks ten analytical distances, direct rendering of a synthetic outline and hole, theme changes and the shaped title. Android driver and device behavior, general glyph coverage, MSDF, and atlas caching remain open. [Test commands](TESTING.md#test-commands)
+
+The font crate can assign deterministic RGB channel masks to directed outlines
+for future MSDF compute. It retains contour order, preserves Bézier geometry
+during subdivision and rejects output beyond the caller's edge budget. Tests
+cover corners, holes, single-corner curves, precision limits and a bundled Hack
+glyph. GPU MSDF dispatch, reference-field comparison and cache integration
+remain open.
