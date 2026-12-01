@@ -47,6 +47,12 @@ def verify(apk):
     with ZipFile(apk) as archive, tempfile.TemporaryDirectory() as temp:
         members = archive.namelist()
         require(len(members) == len(set(members)), "Duplicate APK entries")
+        if int(package[1]) >= 193206:
+            notice = "JetBrainsMono-Nerd-Font-LICENSE.txt"
+            archived_notice = f"assets/notices/{notice}"
+            license_file = pins.parent / "assets" / "fonts" / notice
+            require(archived_notice in members, "Bundled title font notice is missing")
+            require(archive.read(archived_notice) == license_file.read_bytes(), "Bundled font notice differs from source")
         require("classes.dex" in members, "Missing Android bytecode")
         dex = Path(temp) / "classes.dex"
         dex.write_bytes(archive.read("classes.dex"))

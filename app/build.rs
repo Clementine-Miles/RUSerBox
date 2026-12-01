@@ -1,25 +1,34 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
-    if env::var_os("CARGO_FEATURE_SDF_VALIDATION").is_none()
-        || env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux")
+    let target = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    if target != "android"
+        && !(target == "linux" && env::var_os("CARGO_FEATURE_SDF_VALIDATION").is_some())
     {
         return;
     }
-    let shader = "../assets/shaders/sdf.comp";
-    let artifact = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("sdf.comp.spv");
-    println!("cargo:rerun-if-changed={shader}");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     println!("cargo:rerun-if-env-changed=RUSERBOX_GLSLC");
     println!("cargo:rerun-if-env-changed=RUSERBOX_SPIRV_VAL");
     let compiler = env::var_os("RUSERBOX_GLSLC").unwrap_or_else(|| "glslc".into());
     let validator = env::var_os("RUSERBOX_SPIRV_VAL").unwrap_or_else(|| "spirv-val".into());
-    // SPIR-V 1.6 can encode literal workgroup sizes with LocalSizeId, which requires maintenance4.
-    run(Command::new(compiler)
-        .args(["--target-env=vulkan1.3", "--target-spv=spv1.5", shader, "-o"])
-        .arg(&artifact));
-    run(Command::new(validator)
-        .args(["--target-env", "vulkan1.3"])
-        .arg(artifact));
+    for name in ["sdf.comp", "sdf_quad.vert", "sdf_quad.frag"] {
+        let shader = format!("../assets/shaders/{name}");
+        let artifact = out.join(format!("{name}.spv"));
+        println!("cargo:rerun-if-changed={shader}");
+        // SPIR-V 1.6 can encode literal workgroup sizes with LocalSizeId, which requires maintenance4.
+        run(Command::new(&compiler)
+            .args([
+                "--target-env=vulkan1.3",
+                "--target-spv=spv1.5",
+                &shader,
+                "-o",
+            ])
+            .arg(&artifact));
+        run(Command::new(&validator)
+            .args(["--target-env", "vulkan1.3"])
+            .arg(artifact));
+    }
 }
 
 fn run(command: &mut Command) {

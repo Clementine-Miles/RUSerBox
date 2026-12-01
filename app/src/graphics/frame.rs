@@ -74,6 +74,11 @@ pub enum Outcome {
 pub struct Renderer {
     chain: Option<Swapchain>,
     frames: [Frame; 2],
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", feature = "sdf-validation")
+    ))]
+    glyph: Option<super::sdf::GlyphField>,
     pub ctx: Arc<Context>,
     surface: Surface,
     frame: usize,
@@ -97,19 +102,55 @@ impl Renderer {
         };
         let frames = [Frame::new(ctx.clone())?, Frame::new(ctx.clone())?];
         let chain = Swapchain::new(ctx.clone(), &surface, window)?;
-        Ok(Self {
+        let renderer = Self {
             chain,
             frames,
+            #[cfg(any(
+                target_os = "android",
+                all(test, target_os = "linux", feature = "sdf-validation")
+            ))]
+            glyph: None,
             ctx,
             surface,
             frame: 0,
-        })
+        };
+        #[cfg(target_os = "android")]
+        let renderer = {
+            let mut renderer = renderer;
+            let title = super::preview::title(renderer.ctx.clone())?;
+            renderer.set_glyph(title)?;
+            renderer
+        };
+        Ok(renderer)
+    }
+
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", feature = "sdf-validation")
+    ))]
+    pub(super) fn set_glyph(&mut self, mut glyph: super::sdf::GlyphField) -> Result<()> {
+        if self.glyph.is_some() {
+            self.drain()?;
+        }
+        if let Some(chain) = &self.chain {
+            glyph.set_format(chain.format)?;
+        }
+        self.glyph = Some(glyph);
+        Ok(())
     }
 
     /// Run off the native event loop with exclusive ownership of both queues.
     pub fn resize(&mut self, window: vk::Extent2D) -> Result<()> {
         self.release_swapchain()?;
-        self.chain = Swapchain::new(self.ctx.clone(), &self.surface, window)?;
+        let chain = Swapchain::new(self.ctx.clone(), &self.surface, window)?;
+        #[cfg(any(
+            target_os = "android",
+            all(test, target_os = "linux", feature = "sdf-validation")
+        ))]
+        if let (Some(glyph), Some(chain)) = (&mut self.glyph, &chain) {
+            glyph.set_format(chain.format)?;
+        }
+        self.chain = chain;
         Ok(())
     }
 
@@ -170,7 +211,18 @@ impl Renderer {
                 &vk::CommandBufferBeginInfo::default()
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
-            record(dev, frame.cmd, chain, i, background);
+            record(
+                dev,
+                frame.cmd,
+                chain,
+                i,
+                background,
+                #[cfg(any(
+                    target_os = "android",
+                    all(test, target_os = "linux", feature = "sdf-validation")
+                ))]
+                self.glyph.as_ref(),
+            );
             dev.end_command_buffer(frame.cmd)?;
             // Delay reset until acquire and recording have succeeded. A failed
             // submit poisons this renderer and its caller retires it.
@@ -185,6 +237,13 @@ impl Renderer {
                 .command_buffers(&cmds)
                 .signal_semaphores(&signal);
             dev.queue_submit(self.ctx.graphics, &[submit], frame.fence)?;
+            #[cfg(any(
+                target_os = "android",
+                all(test, target_os = "linux", feature = "sdf-validation")
+            ))]
+            if let Some(glyph) = &mut self.glyph {
+                glyph.submitted();
+            }
             self.frame = next_slot;
             let fences = [frame.present_fence];
             dev.reset_fences(&fences)?;
@@ -218,6 +277,11 @@ fn record(
     chain: &Swapchain,
     index: usize,
     background: [u8; 3],
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", feature = "sdf-validation")
+    ))]
+    glyph: Option<&super::sdf::GlyphField>,
 ) {
     let barrier = vk::ImageMemoryBarrier::default()
         .image(chain.images[index])
@@ -240,21 +304,7 @@ fn record(
             &[],
             &[begin],
         );
-        // sRGB attachments encode a linear clear. UNORM attachments take display values.
-        let linearize = matches!(
-            chain.format,
-            vk::Format::R8G8B8A8_SRGB | vk::Format::B8G8R8A8_SRGB
-        );
-        let [r, g, b] = background.map(|channel| {
-            let c = f32::from(channel) / 255.0;
-            if !linearize {
-                c
-            } else if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        });
+        let [r, g, b] = attachment_rgb(chain.format, background);
         let clear = vk::ClearValue {
             color: vk::ClearColorValue {
                 float32: [r, g, b, 1.0],
@@ -270,7 +320,26 @@ fn record(
             .render_area(vk::Rect2D::default().extent(chain.size))
             .layer_count(1)
             .color_attachments(&attachments);
+        #[cfg(any(
+            target_os = "android",
+            all(test, target_os = "linux", feature = "sdf-validation")
+        ))]
+        if let Some(glyph) = glyph {
+            glyph.generate(cmd);
+        }
         dev.cmd_begin_rendering(cmd, &info);
+        #[cfg(any(
+            target_os = "android",
+            all(test, target_os = "linux", feature = "sdf-validation")
+        ))]
+        if let Some(glyph) = glyph {
+            let foreground = if background == crate::theme::LIGHT_SURFACE {
+                crate::theme::DARK_SURFACE
+            } else {
+                crate::theme::LIGHT_SURFACE
+            };
+            glyph.draw(cmd, chain.size, attachment_rgb(chain.format, foreground));
+        }
         dev.cmd_end_rendering(cmd);
         let end = barrier
             .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
@@ -286,6 +355,24 @@ fn record(
             &[end],
         );
     }
+}
+
+fn attachment_rgb(format: vk::Format, rgb: [u8; 3]) -> [f32; 3] {
+    // sRGB attachments encode linear input. UNORM attachments take display values.
+    let linearize = matches!(
+        format,
+        vk::Format::R8G8B8A8_SRGB | vk::Format::B8G8R8A8_SRGB
+    );
+    rgb.map(|channel| {
+        let c = f32::from(channel) / 255.0;
+        if !linearize {
+            c
+        } else if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    })
 }
 
 impl Drop for Renderer {

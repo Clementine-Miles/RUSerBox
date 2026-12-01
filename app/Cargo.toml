@@ -21,6 +21,7 @@ tokio = { version = "1", features = ["macros", "sync", "time"] }
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "=0.6.1", features = ["native-activity"] }
 ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
+gpu-allocator = { version = "=0.28.0", default-features = false, features = ["std", "vulkan"] }
 jni = "0.22.4"
 ndk-sys = "0.6"
 ruserbox-fonts = { path = "../crates/fonts" }
@@ -33,6 +34,7 @@ ash = { version = "0.38", default-features = false, features = ["loaded", "std",
 gpu-allocator = { version = "=0.28.0", default-features = false, features = ["std", "vulkan"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+ruserbox-fonts = { path = "../crates/fonts" }
 x11-dl = "2.21"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "net", "rt", "time"] }
@@ -41,6 +43,7 @@ zeroize = "1"
 [package.metadata.android]
 package = "tech.lolli.toolbox"
 build_targets = ["aarch64-linux-android"]
+assets = "../android/native-assets"
 java_sources = "../android/java"
 manifest_override = "AndroidManifest.xml"
 

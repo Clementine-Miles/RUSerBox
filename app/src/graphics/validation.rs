@@ -231,7 +231,57 @@ fn present_readback_and_resize_with_sync_validation() {
         crate::theme::LIGHT_SURFACE,
     );
     #[cfg(feature = "sdf-validation")]
-    super::sdf_validation::check(&renderer.ctx);
+    {
+        use super::{preview, sdf::GlyphField, sdf_validation};
+        use crate::theme::{DARK_SURFACE, LIGHT_SURFACE};
+
+        sdf_validation::check(&renderer.ctx);
+        let glyph = GlyphField::new(
+            renderer.ctx.clone(),
+            sdf_validation::EXTENT,
+            &sdf_validation::EDGES,
+        )
+        .unwrap();
+        renderer.set_glyph(glyph).unwrap();
+        let packed = |[r, g, b]: [u8; 3]| u64::from(u32::from_be_bytes([0, r, g, b]));
+        for (background, foreground) in
+            [(DARK_SURFACE, LIGHT_SURFACE), (LIGHT_SURFACE, DARK_SURFACE)]
+        {
+            present_color(&replacement, &mut renderer, extent, background);
+            assert_eq!(replacement.pixel(8, 8), packed(foreground));
+            assert_eq!(replacement.pixel(15, 15), packed(background));
+            assert_ne!(replacement.pixel(4, 8), packed(background));
+        }
+        let extent = size(64, 48);
+        unsafe {
+            (replacement.x.XResizeWindow)(
+                replacement.display,
+                replacement.id,
+                extent.width,
+                extent.height,
+            );
+            (replacement.x.XSync)(replacement.display, 0);
+        }
+        renderer.resize(extent).unwrap();
+        present_color(&replacement, &mut renderer, extent, DARK_SURFACE);
+        assert_eq!(replacement.pixel(8, 8), packed(LIGHT_SURFACE));
+
+        let title = preview::title(renderer.ctx.clone()).unwrap();
+        renderer.set_glyph(title).unwrap();
+        present_color(&replacement, &mut renderer, extent, LIGHT_SURFACE);
+        let lit = (8..36)
+            .step_by(2)
+            .flat_map(|y| (8..62).step_by(2).map(move |x| (x, y)))
+            .filter(|&(x, y)| replacement.pixel(x, y) == packed(DARK_SURFACE))
+            .count();
+        assert!(
+            lit > 12,
+            "bundled title did not paint enough foreground samples: {lit}"
+        );
+        eprintln!(
+            "direct swapchain SDF rendering preserved the hole, survived resize, changed theme colors, and clipped the shaped title"
+        );
+    }
     drop(renderer);
     unsafe {
         debug.destroy_debug_utils_messenger(messenger, None);

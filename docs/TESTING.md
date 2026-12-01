@@ -180,6 +180,20 @@ Host and ARM64 API 33 Clippy passed. The offline ARM64 debug APK has versionCode
 The verifier checked the SAF DEX class and JNI export, absence of broad storage
 permissions, debug signature, manifest and 16 KiB ELF and ZIP alignment.
 
+## Direct Vulkan distance-field checkpoint
+
+The Android renderer allocates the title's contour buffer and RGBA8 field with
+the shared Vulkan allocator, generates the signed distances on GPU compute and
+samples the field inside Dynamic Rendering on the swapchain. Linux llvmpipe
+passed the Khronos synchronization validation. Readback matched 10 analytical
+distances on a 32 × 32 field and verified the hole, clipping, resize and theme
+color changes. The title is the exercised workload. The terminal atlas, MSDF,
+egui composition and physical Android GPU validation remain open.
+
+The offline ARM64 debug APK at versionCode `193206` passed the package verifier,
+including the bundled font notice, JNI export and 16 KiB alignment. APK SHA-256
+`263b52f7290d268c102f83510b74122648c1db8d8459068cc4f39300e753b2d0`.
+
 ## Remaining device checks
 
 The recorded runs had no Android device attached. Check installation and upgrade with the release signing lineage, Vulkan features and synchronization logs, rotation/background/resume, `uiMode`, physical keys and Chinese IME, accessibility, SAF, Android Keystore, cross-signature import and power-loss recovery. Release Vulkan support for devices without presentation fences remains open. [Graphics](GRAPHICS.md#presentation-completion)

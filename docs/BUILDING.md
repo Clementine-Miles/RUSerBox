@@ -96,8 +96,8 @@ WebSocket and host-management routes remain pending. [Monitor API](monitor-api.m
 ## Native Android development target
 
 The ARM64 development target uses NativeActivity, API 33+ and Vulkan 1.3.
-It renders the system theme background. Host tests exercise the native SSH
-service. [Graphics](GRAPHICS.md) · [Networking](NETWORKING.md)
+It renders the system theme background and a GPU-generated title. Host tests
+exercise the native SSH service. [Graphics](GRAPHICS.md) · [Networking](NETWORKING.md)
 
 Use Rust 1.98.1, JDK 25, NDK 28.2.13676358 and build-tools 36.1.0. Install SDK
 platforms 35 and 36. cargo-apk2 probes 35 for NDK compatibility and uses 36
@@ -109,6 +109,8 @@ rustup target add --toolchain 1.98.1 aarch64-linux-android
 cargo install --locked --version '=1.5.0' cargo-apk2
 cargo install --locked --version '=4.1.2' cargo-ndk
 cargo fetch --locked
+export RUSERBOX_GLSLC="$ANDROID_NDK_HOME/shader-tools/linux-x86_64/glslc"
+export RUSERBOX_SPIRV_VAL="$ANDROID_NDK_HOME/shader-tools/linux-x86_64/spirv-val"
 cargo ndk -t arm64-v8a --platform 33 build --locked --manifest-path app/Cargo.toml
 (cd app && CARGO_NET_OFFLINE=true cargo apk2 build --lib)
 git diff --exit-code -- Cargo.lock
@@ -116,7 +118,8 @@ python3 scripts/verify-native-apk.py target/debug/apk/ruserbox.apk
 ```
 
 The build uses the local debug key and the existing application ID
-`tech.lolli.toolbox`. An in-place release upgrade requires the original signing
+`tech.lolli.toolbox`. The bundled title font's notice is packaged under
+`assets/notices/`. An in-place release upgrade requires the original signing
 lineage and a recoverable encrypted export. Migrating between signing
 identities requires export and import.
 

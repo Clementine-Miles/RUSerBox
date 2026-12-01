@@ -86,8 +86,11 @@ pub struct Context {
     pub graphics: vk::Queue,
     pub present: vk::Queue,
     pub name: String,
-    #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
-    pub(super) allocator: std::sync::Mutex<Option<gpu_allocator::vulkan::Allocator>>,
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", feature = "sdf-validation")
+    ))]
+    allocator: std::sync::Mutex<Option<gpu_allocator::vulkan::Allocator>>,
 }
 
 impl Context {
@@ -204,10 +207,16 @@ impl Context {
                 graphics,
                 present,
                 name,
-                #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
+                #[cfg(any(
+                    target_os = "android",
+                    all(test, target_os = "linux", feature = "sdf-validation")
+                ))]
                 allocator: std::sync::Mutex::new(None),
             };
-            #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
+            #[cfg(any(
+                target_os = "android",
+                all(test, target_os = "linux", feature = "sdf-validation")
+            ))]
             {
                 use gpu_allocator::{
                     AllocationSizes,
@@ -219,7 +228,7 @@ impl Context {
                     physical_device: physical,
                     debug_settings: Default::default(),
                     buffer_device_address: false,
-                    allocation_sizes: AllocationSizes::new(1024 * 1024, 1024 * 1024),
+                    allocation_sizes: AllocationSizes::new(4 * 1024 * 1024, 4 * 1024 * 1024),
                 })?;
                 *context.allocator.lock().unwrap() = Some(allocator);
             }
@@ -230,11 +239,45 @@ impl Context {
         }
         Err("no compatible Vulkan 1.3 device, presentation queues or FIFO color format".into())
     }
+
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", feature = "sdf-validation")
+    ))]
+    pub(super) fn allocate(
+        &self,
+        description: &gpu_allocator::vulkan::AllocationCreateDesc<'_>,
+    ) -> Result<gpu_allocator::vulkan::Allocation> {
+        Ok(self
+            .allocator
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .allocate(description)?)
+    }
+
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", feature = "sdf-validation")
+    ))]
+    pub(super) fn free(&self, allocation: gpu_allocator::vulkan::Allocation) {
+        let mut guard = self
+            .allocator
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Err(error) = guard.as_mut().unwrap().free(allocation) {
+            eprintln!("could not free Vulkan allocation: {error}");
+        }
+    }
 }
 
 impl Drop for Context {
     fn drop(&mut self) {
-        #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
+        #[cfg(any(
+            target_os = "android",
+            all(test, target_os = "linux", feature = "sdf-validation")
+        ))]
         self.allocator
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
