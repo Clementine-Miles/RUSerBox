@@ -8,7 +8,7 @@ workspace. [Building](BUILDING.md) · [Current evidence](TESTING.md)
 | --- | --- |
 | `app/src/platform` and `android/java` | NativeActivity lifecycle, JNI, system fonts, Keystore and SAF |
 | `app/src/graphics` | Vulkan context, swapchain, synchronization and the GPU SDF development display |
-| `app/src/services` | Verified SSH operations, SFTP, remote PTY sessions, terminal snapshots and Zellij |
+| `app/src/services` | Verified SSH operations, SFTP, bounded terminal tab ownership, terminal snapshots and Zellij |
 | `crates/terminal` | Deterministic parser, grid, scrollback, selection, input encoding and replies |
 | `crates/fonts` | HarfRust and Fontations shaping and outlines, including MSDF edge coloring |
 | `crates/ssh` | Transport, host trust, authentication and channels |

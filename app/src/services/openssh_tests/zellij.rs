@@ -7,7 +7,8 @@ use sbm_parser::script::shell_quote_unix as quote;
 use super::*;
 use crate::services::{
     terminal::{Exit, Phase, TerminalControl},
-    zellij::{Attach, AttachMode, Zellij},
+    workspace::{OpenTab, Program, Workspace, ZellijMode},
+    zellij::Zellij,
 };
 
 const NAME: &str = "v10 fixture's session";
@@ -123,8 +124,9 @@ async fn zellij_keeps_live_pane_across_verified_ssh_reconnects() {
     );
     let (factory, prompts) = super::super::connection_factory(store);
     drop(prompts);
+    let factory = Arc::new(factory);
     let remote = Zellij::new(&factory, &f.policy);
-    let workspace = SessionSlot::default();
+    let mut workspace = Workspace::new(tokio::runtime::Handle::current(), factory.clone());
     let management = SessionSlot::default();
 
     let peer = f.serve();
@@ -154,33 +156,34 @@ async fn zellij_keeps_live_pane_across_verified_ssh_reconnects() {
 
     let cwd = f.keys.path().join("pane's directory");
     fs::create_dir(&cwd).unwrap();
-    let request = Attach {
-        name: NAME,
-        mode: AttachMode::CreateIfAbsent {
-            working_directory: Some(cwd.to_str().unwrap()),
+    let request = |login, name: &str, mode| OpenTab {
+        login,
+        route: ConnectionRoute::default(),
+        policy: f.policy.clone(),
+        terminal_type: "vt100".into(),
+        size: PtySize {
+            columns: 100,
+            rows: 28,
+            pixel_width: 0,
+            pixel_height: 0,
         },
-        terminal: PtyRequest {
-            term: "vt100",
-            size: PtySize {
-                columns: 100,
-                rows: 28,
-                pixel_width: 0,
-                pixel_height: 0,
-            },
+        program: Program::Zellij {
+            binary: binary.clone(),
+            name: name.into(),
+            mode,
         },
     };
     let peer = f.serve();
-    let (task, control) = remote
-        .attach(
-            &workspace,
+    let first = workspace
+        .open(request(
             f.login().await,
-            ConnectionRoute::default(),
-            &binary,
-            request,
-        )
-        .await
+            NAME,
+            ZellijMode::CreateIfAbsent {
+                working_directory: Some(cwd.to_str().unwrap().into()),
+            },
+        ))
         .unwrap();
-    let task = tokio::spawn(task.run());
+    let control = deadline(workspace::ready(workspace.state(first).unwrap())).await;
     expect_text(&control, "Ctrl").await;
     control
         .commit_text("printf 'ruserbox-%s' 'reattach-proof'; pwd".into())
@@ -192,45 +195,41 @@ async fn zellij_keeps_live_pane_across_verified_ssh_reconnects() {
         .unwrap();
     expect_text(&control, PROOF).await;
     expect_text(&control, cwd.to_str().unwrap()).await;
-    drop(control);
-    assert_eq!(deadline(task).await.unwrap(), Ok(Exit::Detached));
+    assert!(workspace.close(first));
+    deadline(
+        control
+            .subscribe()
+            .wait_for(|status| status.phase == Phase::Finished(Exit::Detached)),
+    )
+    .await
+    .unwrap();
     deadline(peer).await.unwrap();
     assert_eq!(list().await, [NAME]);
 
     let peer = f.serve();
-    let (task, control) = remote
-        .attach(
-            &workspace,
+    let missing = workspace
+        .open(request(
             f.login().await,
-            ConnectionRoute::default(),
-            &binary,
-            Attach {
-                name: "v10 fixture",
-                mode: AttachMode::Existing,
-                ..request
-            },
-        )
-        .await
+            "v10 fixture",
+            ZellijMode::Existing,
+        ))
         .unwrap();
-    assert_eq!(deadline(task.run()).await, Ok(Exit::Remote(Some(1))));
-    drop(control);
+    let control = deadline(workspace::ready(workspace.state(missing).unwrap())).await;
+    deadline(
+        control
+            .subscribe()
+            .wait_for(|status| status.phase == Phase::Finished(Exit::Remote(Some(1)))),
+    )
+    .await
+    .unwrap();
+    assert!(workspace.close(missing));
     deadline(peer).await.unwrap();
 
     let peer = f.serve();
-    let (task, control) = remote
-        .attach(
-            &workspace,
-            f.login().await,
-            ConnectionRoute::default(),
-            &binary,
-            Attach {
-                mode: AttachMode::Existing,
-                ..request
-            },
-        )
-        .await
+    let attached = workspace
+        .open(request(f.login().await, NAME, ZellijMode::Existing))
         .unwrap();
-    let task = tokio::spawn(task.run());
+    let control = deadline(workspace::ready(workspace.state(attached).unwrap())).await;
     expect_text(&control, PROOF).await;
 
     let manager = f.serve();
@@ -245,7 +244,13 @@ async fn zellij_keeps_live_pane_across_verified_ssh_reconnects() {
         .await
         .unwrap();
     deadline(manager).await.unwrap();
-    assert!(matches!(deadline(task).await.unwrap(), Ok(Exit::Remote(_))));
+    deadline(
+        control
+            .subscribe()
+            .wait_for(|status| matches!(status.phase, Phase::Finished(Exit::Remote(_)))),
+    )
+    .await
+    .unwrap();
     deadline(peer).await.unwrap();
     assert!(list().await.is_empty());
 }

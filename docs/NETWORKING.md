@@ -10,6 +10,8 @@ russh spawns its network driver before returning its handle. The attempt retains
 
 ## Remote applications
 
+`Workspace` starts independent terminal tabs on the application Tokio runtime. A tab owns its SSH attempt, terminal and final screen. Only the focused tab is exposed through the focused-terminal accessor. Inactive tabs continue reading their SSH streams. The current budget is eight tabs, including opening tasks and connections still retiring. Disconnect keeps the tab and its last screen. Closing removes it and detaches the channel. Ending a Zellij session is a separate, explicit remote operation.
+
 The same connection factory starts a remote shell, PTY command, short exec or SFTP subsystem. PTY allocation and program startup must be acknowledged within the connection deadline. The terminal task owns the channel and grid, keeps ordered input and replies in a bounded queue, and exposes an on-demand viewport snapshot and coalesced status updates. The caller chooses the terminal type. The OpenSSH fixtures use `vt100` for their tested exchanges.
 
 Short exec uses a fresh verified connection, separate stdout and stderr, a shared 256 KiB output limit and a confirmed exit status. The connection deadline covers command execution. Losing the connection or cancelling after submission can leave the outcome unknown. The factory never repeats a command.

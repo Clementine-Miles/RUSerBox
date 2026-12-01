@@ -14,6 +14,7 @@ use tokio::net::TcpListener;
 use zeroize::Zeroizing;
 
 mod forwarding;
+mod workspace;
 mod zellij;
 
 // An opaque handle to process-local fixture keys. Android Keystore has its own device gate.

@@ -215,6 +215,14 @@ The native palette resolves all 16 historical combinations, with the original Gr
 - The Linux Vulkan readback test verified the actual light and dark foreground pixels, the SDF glyph hole and the surface resize with Khronos synchronization validation enabled.
 - The ARM64 debug-signed APK `193208` passed package verification. SHA-256 `8850d91d30a12edf606e30353b32e04690b6bccceede1385210c3f4dbf8c8de8`.
 
+## Native workspace checkpoint
+
+Each tab uses its own verified SSH attempt and terminal task. The workspace bounds opening, connected and retiring tabs together. A disconnect preserves the final grid. Closing a local Zellij tab detaches its SSH channel, and users can explicitly attach again or terminate the remote session.
+
+- The regular Rust workspace suite passed 1,474 tests, with 32 ignored. The workspace budget test exercises cancellation before the SSH attempt runs. Host and Android-target Clippy passed for the app.
+- `cargo test --locked -p ruserbox openssh -- --ignored --nocapture` passed 16 separate OpenSSH tests on Linux with Zellij 0.46.1. Two verified connections to the same host exchanged independent input, retained the disconnected screen and kept the other tab connected. A Zellij pane survived a local tab close, accepted a fresh verified attachment and stopped after an explicit termination request.
+- The debug-signed ARM64 APK `193209` passed package verification. SHA-256 `fe90501288d2dbafa0bc3918f2ff830830c05ac3aa454f03b784a3e5e9502ef1`.
+
 ## Remaining device checks
 
 The recorded runs had no Android device attached. Check installation and upgrade with the release signing lineage, Vulkan features and synchronization logs, rotation/background/resume, `uiMode`, physical keys and Chinese IME, accessibility, SAF, Android Keystore, cross-signature import and power-loss recovery. Release Vulkan support for devices without presentation fences remains open. [Graphics](GRAPHICS.md#presentation-completion)

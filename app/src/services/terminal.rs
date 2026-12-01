@@ -281,11 +281,19 @@ impl TerminalTask {
     }
 
     /// Runs on the application's Tokio runtime. Dropping the last control detaches the PTY.
-    pub async fn run(mut self) -> Result<Exit, Failure> {
+    pub async fn run(self) -> Result<Exit, Failure> {
+        self.run_until_disconnect(pending()).await
+    }
+
+    pub(super) async fn run_until_disconnect(
+        mut self,
+        disconnect: impl Future<Output = ()>,
+    ) -> Result<Exit, Failure> {
         let (read, write) = self.pty.io();
         let (outgoing, bytes) = mpsc::channel(WRITE_QUEUE);
         let (window_change, resizes) = watch::channel(self.initial_size);
         let outcome = tokio::select! {
+            () = disconnect => Ok(Exit::Detached),
             result = update_terminal(&mut self.terminal, read, &mut self.requests, &mut self.sizes, &outgoing, &window_change, &self.status) => result,
             failure = write_terminal(write, bytes, resizes, self.initial_size) => Err(failure),
         };

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="tech.lolli.toolbox" android:versionCode="193208" android:versionName="1.0.1932">
+    package="tech.lolli.toolbox" android:versionCode="193209" android:versionName="1.0.1932">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36" />
     <uses-feature android:name="android.hardware.vulkan.version"

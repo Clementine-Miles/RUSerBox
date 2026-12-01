@@ -6,6 +6,7 @@ use ruserbox_ssh::{
 use ruserbox_storage::{ClientStore, KnownHostEndpoint};
 
 pub mod terminal;
+pub mod workspace;
 pub mod zellij;
 
 struct StoredHostKeys(Arc<ClientStore>);
