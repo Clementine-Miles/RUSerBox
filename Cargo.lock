@@ -3682,6 +3682,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "toml_edit",
  "zeroize",
 ]
 

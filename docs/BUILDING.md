@@ -49,8 +49,22 @@ unset RUSERBOX_MONITOR_PASSWORD
 target/release/server_box_monitor serve --data-dir ./monitor-data
 ```
 
-The default address is `127.0.0.1:9527`. To listen on a non-loopback address,
-set `--listen` and pass both `--tls-cert` and `--tls-key` with PEM files.
+For deployment, both `password` and `serve` accept `--config /path/to/monitor.toml`.
+The file can provide the data directory, listener and metrics retention.
+
+```toml
+data_dir = "/var/lib/ruserbox-monitor"
+listen = "127.0.0.1:9527"
+metrics_days = 30
+```
+
+Relative file paths in the TOML resolve from its directory. Explicit CLI
+flags override file values. Supply the setup password through the environment
+variable named by `--password-env`.
+
+The default address is `127.0.0.1:9527`. A non-loopback listener requires PEM
+files. Set `certificate` and `private_key` under `[tls]` in the TOML, or pass
+both `--tls-cert` and `--tls-key`.
 Run the service as a dedicated unprivileged Linux user. The data directory
 is private. Preserve `control.redb` and `credentials.key` together in a
 protected backup. The server refuses to open an existing database if the key

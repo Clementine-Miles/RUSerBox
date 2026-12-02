@@ -55,7 +55,13 @@ The Conduit design reference is `9cd2ff9174e4ee8e9f0679d1da6aa4aa0edcf742`.
   database and preserving a record from a future schema. Host and Android
   Clippy, three foot comparisons and the Linux Vulkan synchronization test
   passed. The verified ARM64 debug APK `193213` had SHA-256
-  `31dc8c93ede03825d3aa698b8c55d027124239a116bffc16bdeb434d71729023`.
+  `31dc8c93ede03825d3aa698b8c55d027124239a116bffc16bdeb434d71729023`. [GitHub Actions](https://github.com/Clementine-Miles/RUSerBox/actions/runs/46995187047)
+- The Monitor configuration checkpoint passed 1,494 workspace tests with 33
+  ignored by default, 16 separate OpenSSH tests and workspace Clippy. The live
+  Monitor test provisions and starts a service from TOML and checks retention
+  through the protocol. A separate Linux release build served verified HTTPS
+  with relative certificate paths and an 11-day retention setting. The release
+  binary SHA-256 was `72f6b6966fc31e08e4cb75aefde2388a8553e1a81bf55db1f7fbea6b671f4b26`.
 
 Native package reproducibility across clean checkouts remains open. A previous
 comparison found differences in three `android-activity` Java API initializers

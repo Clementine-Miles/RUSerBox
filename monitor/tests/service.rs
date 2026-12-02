@@ -29,24 +29,31 @@ struct Monitor {
 
 impl Monitor {
     fn start(dir: &Path) -> Self {
-        let mut process = Command::new(COMMAND)
+        let mut command = Command::new(COMMAND);
+        command
             .arg("serve")
             .arg("--data-dir")
             .arg(dir)
-            .args(["--listen", "127.0.0.1:0"])
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let stderr = process.stderr.take().unwrap();
+            .args(["--listen", "127.0.0.1:0"]);
+        Self::launch(command)
+    }
+
+    fn launch(mut command: Command) -> Self {
+        let process = command.stderr(Stdio::piped()).spawn().unwrap();
+        let mut monitor = Self {
+            process,
+            address: String::new(),
+        };
+        let stderr = monitor.process.stderr.take().unwrap();
         let mut diagnostic = BufReader::new(stderr);
         let mut first = String::new();
         diagnostic.read_line(&mut first).unwrap();
-        let address = first
+        monitor.address = first
             .trim()
             .strip_prefix("Monitor listening on ")
             .unwrap_or_else(|| panic!("startup failed: {first}"))
             .to_owned();
-        Self { process, address }
+        monitor
     }
 
     fn call(
@@ -116,6 +123,46 @@ fn provision(dir: &Path) -> std::process::Output {
         .env("RUSERBOX_TEST_MONITOR_PASSWORD", PASSWORD)
         .output()
         .unwrap()
+}
+
+#[test]
+fn toml_configuration_provisions_and_starts_the_same_service() {
+    let staging = tempfile::tempdir().unwrap();
+    let config_dir = staging.path().join("etc");
+    fs::create_dir(&config_dir).unwrap();
+    let file = config_dir.join("monitor.toml");
+    fs::write(
+        &file,
+        "data_dir = 'state'\nlisten = '127.0.0.1:0'\nmetrics_days = 7\n",
+    )
+    .unwrap();
+    let result = Command::new(COMMAND)
+        .current_dir(staging.path())
+        .args(["password", "--config"])
+        .arg(&file)
+        .args(["--password-env", "RUSERBOX_TEST_MONITOR_PASSWORD"])
+        .env("RUSERBOX_TEST_MONITOR_PASSWORD", PASSWORD)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(config_dir.join("state/control.redb").is_file());
+
+    let mut command = Command::new(COMMAND);
+    command
+        .current_dir(staging.path())
+        .args(["serve", "--config"])
+        .arg(&file);
+    let service = Monitor::launch(command);
+    let (status, session, _) = service.login(PASSWORD, None);
+    assert_eq!(status, 200);
+    let (status, capabilities, _) =
+        service.read("/api/v1/capabilities", session["token"].as_str().unwrap());
+    assert_eq!(status, 200);
+    assert_eq!(capabilities["retention_days"], 7);
 }
 
 #[test]
