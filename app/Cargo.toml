@@ -23,6 +23,7 @@ android-activity = { version = "=0.6.1", features = ["native-activity"] }
 ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
 egui = { version = "=0.36.2", default-features = false, features = ["default_fonts"] }
 egui-ash-renderer = { version = "=0.13.0", default-features = false, features = ["gpu-allocator"] }
+getrandom = "0.3"
 gpu-allocator = { version = "=0.28.0", default-features = false, features = ["std", "vulkan"] }
 jni = "0.22.4"
 ndk-sys = "0.6"
@@ -39,6 +40,7 @@ egui-ash-renderer = { version = "=0.13.0", default-features = false, features = 
 gpu-allocator = { version = "=0.28.0", default-features = false, features = ["std", "vulkan"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+getrandom = "0.3"
 ruserbox-fonts = { path = "../crates/fonts" }
 x11-dl = "2.21"
 tempfile = "3"

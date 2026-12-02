@@ -1,7 +1,7 @@
 use android_activity::AndroidApp;
 use egui::text::{CCursor, CCursorRange};
-use egui::{Button, Color32, Context, Frame, Id, ScrollArea, TextEdit, Ui, Vec2};
-use ruserbox_ssh::{ConnectionPolicy, ConnectionRoute, Credential, HostIdentity, Login, PtySize};
+use egui::{Color32, Context, Frame, Id, TextEdit, Ui, Vec2};
+use ruserbox_ssh::PtySize;
 use ruserbox_terminal::{Key, Modifiers};
 use zeroize::Zeroizing;
 
@@ -11,12 +11,14 @@ use crate::{
     services::workspace::TabId,
     services::{
         client::{Client, TerminalInput},
+        hosts::{SavedHost, address_label},
         terminal::Phase,
-        workspace::{OpenError, OpenTab, Program, TabState, ZellijMode},
-        zellij::Binary,
+        workspace::{OpenError, TabState},
     },
     theme::{Palette, Rgb},
 };
+
+mod machines;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Page {
@@ -29,6 +31,8 @@ pub(super) struct WorkspaceUi {
     pub client: Client,
     pub page: Page,
     form: HostForm,
+    selected_host: Option<SavedHost>,
+    use_remembered_password: bool,
     modifiers: Modifiers,
     viewport: Option<TerminalViewport>,
     keyboard_open: bool,
@@ -36,6 +40,8 @@ pub(super) struct WorkspaceUi {
 }
 
 struct HostForm {
+    name: String,
+    remember: bool,
     host: String,
     port: String,
     user: String,
@@ -51,6 +57,8 @@ impl WorkspaceUi {
             client: Client::new(app)?,
             page: Page::Machines,
             form: HostForm {
+                name: String::new(),
+                remember: false,
                 host: String::new(),
                 port: "22".into(),
                 user: String::new(),
@@ -59,6 +67,8 @@ impl WorkspaceUi {
                 session: String::new(),
                 executable: "/usr/bin/zellij".into(),
             },
+            selected_host: None,
+            use_remembered_password: true,
             modifiers: Modifiers::default(),
             viewport: None,
             keyboard_open: false,
@@ -105,75 +115,6 @@ impl WorkspaceUi {
         }
     }
 
-    pub fn machines(&mut self, ui: &mut Ui, app: &AndroidApp) {
-        ScrollArea::vertical().show(ui, |ui| {
-            ui.heading("Quick connect");
-            ui.add(
-                TextEdit::singleline(&mut self.form.host)
-                    .id(Field::Host.id())
-                    .hint_text("SSH host")
-                    .char_limit(253),
-            );
-            ui.add(
-                TextEdit::singleline(&mut self.form.port)
-                    .id(Field::Port.id())
-                    .hint_text("Port")
-                    .char_limit(5),
-            );
-            ui.add(
-                TextEdit::singleline(&mut self.form.user)
-                    .id(Field::User.id())
-                    .hint_text("Username")
-                    .char_limit(128),
-            );
-            ui.add(
-                TextEdit::singleline(&mut *self.form.password)
-                    .id(Field::Password.id())
-                    .hint_text("Password")
-                    .password(true)
-                    .char_limit(2048),
-            );
-            ui.checkbox(&mut self.form.zellij, "Remote Zellij");
-            if self.form.zellij {
-                ui.add(
-                    TextEdit::singleline(&mut self.form.session)
-                        .id(Field::Session.id())
-                        .hint_text("Session name")
-                        .char_limit(128),
-                );
-                ui.add(
-                    TextEdit::singleline(&mut self.form.executable)
-                        .id(Field::Executable.id())
-                        .hint_text("Zellij absolute path")
-                        .char_limit(1024),
-                );
-            }
-            let booting = self.client.booting();
-            if ui
-                .add_enabled(
-                    !booting,
-                    Button::new(if booting {
-                        "Unlocking storage…"
-                    } else {
-                        "Connect"
-                    }),
-                )
-                .clicked()
-            {
-                match self.form.request() {
-                    Ok((name, request)) => {
-                        self.client.connect(app, name, request);
-                        if self.client.error.is_none() {
-                            self.page = Page::Workspace;
-                            self.client.observe(true);
-                        }
-                    }
-                    Err(error) => self.client.error = Some(error.into()),
-                }
-            }
-        });
-    }
-
     /// Lays out the chrome while leaving the terminal viewport transparent.
     pub fn terminal(&mut self, ui: &mut Ui, app: &AndroidApp, palette: Palette) {
         let mut focus = None;
@@ -187,8 +128,8 @@ impl WorkspaceUi {
                     .inner_margin(8),
             )
             .show(ui, |ui| {
-                if self.client.booting() {
-                    ui.label("Unlocking client storage…");
+                if self.client.preparing_connection() {
+                    ui.label("Preparing SSH connection…");
                 }
                 let selected = self.client.focused();
                 ui.horizontal_wrapped(|ui| {
@@ -208,7 +149,7 @@ impl WorkspaceUi {
                             close = Some(selected);
                         }
                     });
-                } else if !self.client.booting() {
+                } else if !self.client.preparing_connection() {
                     ui.label("Open a host from Machines.");
                 }
             });
@@ -437,12 +378,15 @@ impl WorkspaceUi {
     pub fn host_key_dialog(&mut self, ui: &mut Ui) {
         if let Some(prompt) = &self.client.prompt {
             let host = &prompt.scope.host;
-            let endpoint = format!("{}:{}", host.address(), host.port());
+            let endpoint = address_label(host);
             let fingerprint = prompt.fingerprint().to_owned();
             let algorithm = prompt.scope.algorithm.clone();
             let mut decision = None;
             egui::Modal::new(egui::Id::new("host_key")).show(ui.ctx(), |ui| {
                 ui.heading("Verify host key");
+                if let Some(name) = self.client.host_name(host) {
+                    ui.label(name);
+                }
                 ui.label(endpoint);
                 ui.label(algorithm);
                 ui.label(fingerprint);
@@ -471,6 +415,7 @@ pub(super) enum Target {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Field {
+    Name,
     Host,
     Port,
     User,
@@ -480,7 +425,8 @@ pub(super) enum Field {
 }
 
 impl Field {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
+        Self::Name,
         Self::Host,
         Self::Port,
         Self::User,
@@ -505,7 +451,7 @@ impl Field {
         match self {
             Self::Host => 253,
             Self::Port => 5,
-            Self::User | Self::Session => 128,
+            Self::Name | Self::User | Self::Session => 128,
             Self::Password => 4096,
             Self::Executable => 1024,
         }
@@ -515,6 +461,7 @@ impl Field {
 impl HostForm {
     fn text(&self, field: Field) -> &str {
         match field {
+            Field::Name => &self.name,
             Field::Host => &self.host,
             Field::Port => &self.port,
             Field::User => &self.user,
@@ -526,6 +473,7 @@ impl HostForm {
 
     fn set(&mut self, field: Field, text: String) {
         match field {
+            Field::Name => self.name = text,
             Field::Host => self.host = text,
             Field::Port => self.port = text,
             Field::User => self.user = text,
@@ -533,55 +481,6 @@ impl HostForm {
             Field::Session => self.session = text,
             Field::Executable => self.executable = text,
         }
-    }
-
-    fn request(&mut self) -> Result<(String, OpenTab), &'static str> {
-        let port = self.port.trim().parse().map_err(|_| "Invalid SSH port")?;
-        // Quick connections share a trust namespace. The repository scopes
-        // the public-key pin to the canonical address, port and algorithm.
-        let host = HostIdentity::new("quick-connect", self.host.trim(), port)
-            .map_err(|_| "Invalid SSH endpoint")?;
-        let user = self.user.trim();
-        if user.is_empty() || user.chars().any(char::is_control) {
-            return Err("Enter an SSH username");
-        }
-        let program = if self.zellij {
-            if self.session.trim().is_empty() {
-                return Err("Enter a Zellij session name");
-            }
-            Program::Zellij {
-                binary: Binary::at(self.executable.trim().to_owned())
-                    .map_err(|_| "Enter an absolute path ending in /zellij")?,
-                name: self.session.trim().to_owned(),
-                mode: ZellijMode::CreateIfAbsent {
-                    working_directory: None,
-                },
-            }
-        } else {
-            Program::Shell
-        };
-        let name = host.address().to_owned();
-        let login = Login {
-            host,
-            user: user.into(),
-            credential: Credential::Password(std::mem::take(&mut self.password)),
-        };
-        Ok((
-            name,
-            OpenTab {
-                login,
-                route: ConnectionRoute::default(),
-                policy: ConnectionPolicy::default(),
-                terminal_type: "vt100".into(),
-                size: PtySize {
-                    columns: 80,
-                    rows: 24,
-                    pixel_width: 0,
-                    pixel_height: 0,
-                },
-                program,
-            },
-        ))
     }
 }
 

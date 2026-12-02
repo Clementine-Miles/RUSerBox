@@ -7,8 +7,8 @@ and independent Linux Monitor. [Building](BUILDING.md) · [Current evidence](TES
 | --- | --- |
 | `app/src/platform` and `android/java` | NativeActivity lifecycle, JNI, system fonts, Keystore and SAF |
 | `app/src/graphics` | Shared Vulkan context, swapchain, synchronization, GPU SDF and egui composition |
-| `app/src/ui` | egui application layout, appearance controls and touch handling |
-| `app/src/services` | Verified SSH operations, SFTP, bounded terminal tab ownership, terminal snapshots and Zellij |
+| `app/src/ui` | egui application layout, machine form and list, appearance controls and touch handling |
+| `app/src/services` | Saved machine connection resolution, verified SSH operations, SFTP, bounded terminal tabs and Zellij |
 | `crates/terminal` | Deterministic parser, grid, scrollback, selection, input encoding and replies |
 | `crates/fonts` | HarfRust and Fontations shaping and outlines, including MSDF edge coloring |
 | `crates/ssh` | Transport, host trust, authentication and channels |

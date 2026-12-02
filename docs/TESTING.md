@@ -43,7 +43,13 @@ The Conduit design reference is `9cd2ff9174e4ee8e9f0679d1da6aa4aa0edcf742`.
 - The TOML and legacy client cleanup passed 1,486 workspace tests with 33
   ignored by default, 16 separate OpenSSH tests including Zellij recovery,
   and host and Android Clippy. The verified ARM64 debug APK `193211` had
-  SHA-256 `47de221820ec9360233ad258b2c3222e160db06076462aeb9847a66d71465c9c`.
+  SHA-256 `47de221820ec9360233ad258b2c3222e160db06076462aeb9847a66d71465c9c`. [GitHub Actions](https://github.com/Clementine-Miles/RUSerBox/actions/runs/46992587779)
+- The saved machine checkpoint passed 1,489 workspace tests with 33 ignored
+  by default, 16 separate OpenSSH tests, and host and Android Clippy. The
+  repository tests verify stable IDs after reopening redb, opt-in password
+  storage, paging, and refusal to connect with a stale endpoint or to bypass a
+  configured jump route. The verified ARM64 debug APK `193212` had SHA-256
+  `e150e4272396f5199fd2d88f30db031ced570cec60dfceffc3370933887e492d`.
 
 Native package reproducibility across clean checkouts remains open. A previous
 comparison found differences in three `android-activity` Java API initializers

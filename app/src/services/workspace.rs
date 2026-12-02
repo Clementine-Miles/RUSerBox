@@ -31,6 +31,25 @@ pub struct OpenTab {
     pub program: Program,
 }
 
+impl OpenTab {
+    #[cfg(target_os = "android")]
+    pub(crate) fn interactive(login: Login, program: Program) -> Self {
+        Self {
+            login,
+            route: ConnectionRoute::default(),
+            policy: ConnectionPolicy::default(),
+            terminal_type: "vt100".into(),
+            size: PtySize {
+                columns: 80,
+                rows: 24,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+            program,
+        }
+    }
+}
+
 pub enum Program {
     Shell,
     Zellij {

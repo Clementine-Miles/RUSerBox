@@ -26,6 +26,12 @@ The caller cancels an upload through its transfer token and awaits the outcome s
 
 ## Trust and authentication
 
+The Machines page saves direct SSH endpoints under random stable IDs. A
+saved machine can use an entered password or a password explicitly stored
+in the encrypted repository. Each saved machine has its own pin scope.
+Quick connect uses an endpoint-scoped namespace. The storage worker checks
+the saved identity and connection policy before loading a credential.
+
 First-use prompts identify the profile, endpoint, port, SSH algorithm and SHA256 fingerprint. Authentication follows explicit confirmation and a durable pin. Reconnects prefer pinned algorithms. A mismatch, store error or disposed prompt ends the attempt. [Stored pins](STORAGE.md#ssh-host-pins)
 
 Host CA rules support comma-separated patterns, `*`, `?`, negation and bracketed non-default ports. For an endpoint covered by a rule the client requires a host certificate and checks the signer, signature, validity interval, type, critical options and host principal. An empty principal list matches any host within the configured authority's scope, following the shipping client's behavior.

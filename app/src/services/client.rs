@@ -9,23 +9,27 @@ use std::{
 };
 
 use android_activity::{AndroidApp, AndroidAppWaker};
-use ruserbox_ssh::{ConnectionFactory, HostKeyPrompt, HostKeyPrompts, PtySize};
-use ruserbox_storage::ClientStore;
+use ruserbox_ssh::{ConnectionFactory, HostIdentity, HostKeyPrompt, HostKeyPrompts, PtySize};
 use ruserbox_terminal::{Key, Modifiers};
 use tokio::{
     runtime::Runtime,
-    sync::{mpsc, oneshot, watch},
+    sync::{mpsc, watch},
     task::JoinHandle,
 };
+use zeroize::Zeroizing;
+
+mod storage;
+
+use storage::{Repository, Update, Work};
 
 use super::{
+    hosts::{HostPage, NewHost, SavedHost},
     terminal::{InteractionError, Phase, Snapshot, TerminalControl},
-    workspace::{OpenTab, TabId, TabState, Workspace},
+    workspace::{OpenTab, Program, TabId, TabState, Workspace},
 };
 
 const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(16);
 const INPUT_QUEUE: usize = 32;
-type Bootstrap = oneshot::Receiver<Result<(ConnectionFactory, HostKeyPrompts), String>>;
 type Input = (Arc<TerminalControl>, TerminalInput);
 
 pub(crate) enum TerminalInput {
@@ -38,7 +42,9 @@ pub(crate) enum TerminalInput {
 pub(crate) struct Client {
     executor: &'static Runtime,
     repaint: Arc<Repaint>,
-    pending: Option<(Bootstrap, String, OpenTab)>,
+    repository: Repository,
+    pub hosts: HostPage,
+    pub newest_host: Option<SavedHost>,
     workspace: Option<Workspace>,
     tabs: BTreeMap<TabId, Tab>,
     viewport: Option<PtySize>,
@@ -70,6 +76,7 @@ impl Drop for Focus {
 
 struct Tab {
     name: String,
+    host: HostIdentity,
     observer: JoinHandle<()>,
 }
 
@@ -131,10 +138,12 @@ impl Client {
                 }
             }
         });
-        Ok(Self {
+        let mut client = Self {
             executor,
+            repository: Repository::new(executor, repaint.clone()),
             repaint,
-            pending: None,
+            hosts: HostPage::default(),
+            newest_host: None,
             workspace: None,
             tabs: BTreeMap::new(),
             observer: None,
@@ -148,50 +157,43 @@ impl Client {
             input,
             input_error,
             input_worker,
-        })
+        };
+        client.unlock_storage(app);
+        Ok(client)
     }
 
-    pub fn connect(&mut self, app: &AndroidApp, name: String, tab: OpenTab) {
-        self.error = None;
-        if self.workspace.is_some() {
-            self.open_tab(name, tab);
-            return;
-        }
-        if self.pending.is_some() {
-            return;
-        }
-        let Some(path) = app.internal_data_path().map(|dir| dir.join("client.redb")) else {
-            self.error = Some("Android app-private storage is unavailable".into());
-            return;
-        };
-        let keystore = match crate::AndroidKeystore::new(app) {
-            Ok(keystore) => keystore,
-            Err(error) => {
-                self.error = Some(error.to_string());
-                return;
-            }
-        };
-        let (result, receiver) = oneshot::channel();
-        let repaint = self.repaint.clone();
-        self.executor.spawn_blocking(move || {
-            let opened = match std::fs::symlink_metadata(&path) {
-                Ok(_) => ClientStore::open(&path, &keystore),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    ClientStore::create(&path, &keystore)
-                }
-                Err(error) => Err(error.into()),
-            };
-            let value = opened
-                .map(|store| super::connection_factory(Arc::new(store)))
-                .map_err(|error| format!("Client storage unavailable: {error}"));
-            let _ = result.send(value);
-            repaint.signal();
-        });
-        self.pending = Some((receiver, name, tab));
+    pub fn unlock_storage(&mut self, app: &AndroidApp) {
+        self.error = self.repository.open(app).err();
     }
 
-    pub fn booting(&self) -> bool {
-        self.pending.is_some()
+    pub fn storage_ready(&self) -> bool {
+        self.repository.store.is_some()
+    }
+
+    pub fn storage_busy(&self) -> bool {
+        self.repository.busy()
+    }
+
+    pub fn load_hosts(&mut self, after: Option<String>) {
+        self.submit(Work::List(after));
+    }
+
+    pub fn save_host(&mut self, host: NewHost) -> bool {
+        self.submit(Work::Save(host))
+    }
+
+    pub fn connect_saved(
+        &mut self,
+        host: SavedHost,
+        entered: Option<Zeroizing<String>>,
+        program: Program,
+    ) -> bool {
+        self.submit(Work::Connect(host, entered, program))
+    }
+
+    fn submit(&mut self, work: Work) -> bool {
+        self.error = self.repository.submit(work).err();
+        self.error.is_none()
     }
 
     pub fn refresh(&mut self) -> bool {
@@ -200,23 +202,23 @@ impl Client {
             return false;
         }
 
-        if let Some((setup, _, _)) = &mut self.pending {
-            use oneshot::error::TryRecvError;
-            match setup.try_recv() {
-                Ok(Ok((factory, prompts))) => {
+        if let Some(result) = self.repository.take() {
+            match result {
+                Ok(Update::Opened(store)) => {
+                    let (factory, prompts) = super::connection_factory(store.clone());
+                    self.repository.store = Some(store);
                     self.start_workspace(factory, prompts);
-                    let (_, name, tab) = self.pending.take().unwrap();
-                    self.open_tab(name, tab);
+                    self.load_hosts(None);
                 }
-                Ok(Err(error)) => {
-                    self.pending = None;
-                    self.error = Some(error);
+                Ok(Update::List(page)) => self.hosts = page,
+                Ok(Update::Saved(host)) => {
+                    self.newest_host = Some(host);
+                    self.load_hosts(None);
                 }
-                Err(TryRecvError::Closed) => {
-                    self.pending = None;
-                    self.error = Some("Client storage worker stopped".into());
+                Ok(Update::Connect(name, login, program)) => {
+                    self.open_tab(name, OpenTab::interactive(login, program));
                 }
-                Err(TryRecvError::Empty) => {}
+                Err(error) => self.error = Some(error),
             }
         }
         if self
@@ -285,11 +287,20 @@ impl Client {
         }));
     }
 
-    fn open_tab(&mut self, name: String, request: OpenTab) {
-        let workspace = self.workspace.as_mut().unwrap();
+    pub fn preparing_connection(&self) -> bool {
+        self.repository.preparing_connection()
+    }
+
+    pub fn open_tab(&mut self, name: String, request: OpenTab) -> bool {
+        self.error = None;
+        let Some(workspace) = &mut self.workspace else {
+            self.error = Some("Client storage is locked".into());
+            return false;
+        };
+        let host = request.login.host.clone();
         let Ok(id) = workspace.open(request) else {
             self.error = Some("The workspace has reached its tab limit".into());
-            return;
+            return false;
         };
         let mut connection = workspace.connection(id).unwrap();
         let mut state = workspace.state(id).unwrap();
@@ -304,12 +315,27 @@ impl Client {
                 redraw.signal();
             }
         });
-        self.tabs.insert(id, Tab { name, observer });
+        self.tabs.insert(
+            id,
+            Tab {
+                name,
+                host,
+                observer,
+            },
+        );
         self.attach_observer();
+        true
     }
 
     pub fn tabs(&self) -> impl Iterator<Item = (TabId, &str)> {
         self.tabs.iter().map(|(&id, tab)| (id, tab.name.as_str()))
+    }
+
+    pub fn host_name(&self, host: &HostIdentity) -> Option<&str> {
+        self.tabs
+            .values()
+            .find(|tab| &tab.host == host)
+            .map(|tab| tab.name.as_str())
     }
 
     pub fn focused(&self) -> Option<TabId> {

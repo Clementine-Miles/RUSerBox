@@ -3065,6 +3065,7 @@ dependencies = [
  "ash",
  "egui",
  "egui-ash-renderer",
+ "getrandom 0.3.4",
  "gpu-allocator",
  "jni",
  "ndk-sys",

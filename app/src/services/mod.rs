@@ -7,6 +7,9 @@ pub mod terminal;
 pub mod workspace;
 pub mod zellij;
 
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub(crate) mod hosts;
+
 #[cfg(target_os = "android")]
 pub(crate) mod client;
 

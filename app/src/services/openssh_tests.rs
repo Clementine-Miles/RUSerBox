@@ -20,7 +20,7 @@ mod zellij;
 // An opaque handle to process-local fixture keys. Android Keystore has its own device gate.
 type DeviceKeyId = ([u8; 16], u32);
 #[derive(Default)]
-struct TestDevice(Mutex<HashMap<DeviceKeyId, Zeroizing<[u8; 32]>>>);
+pub(super) struct TestDevice(Mutex<HashMap<DeviceKeyId, Zeroizing<[u8; 32]>>>);
 
 impl KeyProvider for TestDevice {
     fn wrap(&self, db: &[u8; 16], id: u32, key: &[u8; 32]) -> Result<Vec<u8>, KeyError> {
