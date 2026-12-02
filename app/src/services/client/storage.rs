@@ -10,22 +10,28 @@ use tokio::{runtime::Runtime, sync::oneshot};
 use zeroize::Zeroizing;
 
 use super::Repaint;
-use crate::services::{
-    hosts::{self, HostPage, NewHost, SavedHost},
-    workspace::Program,
+use crate::{
+    services::{
+        hosts::{self, HostPage, NewHost, SavedHost},
+        preferences,
+        workspace::Program,
+    },
+    theme::Theme,
 };
 
 pub(super) enum Work {
     List(Option<String>),
     Save(NewHost),
     Connect(SavedHost, Option<Zeroizing<String>>, Program),
+    SaveAppearance(Theme),
 }
 
 pub(super) enum Update {
-    Opened(Arc<ClientStore>),
+    Opened(Arc<ClientStore>, Result<Theme, String>),
     List(HostPage),
     Saved(SavedHost),
     Connect(String, Login, Program),
+    AppearanceSaved(Theme),
 }
 
 struct Pending {
@@ -68,7 +74,10 @@ impl Repository {
                 Err(error) => Err(error.into()),
             };
             opened
-                .map(|store| Update::Opened(Arc::new(store)))
+                .map(|store| {
+                    let appearance = preferences::load(&store);
+                    Update::Opened(Arc::new(store), appearance)
+                })
                 .map_err(|error| format!("Client storage unavailable: {error}"))
         });
         Ok(())
@@ -85,6 +94,9 @@ impl Repository {
             Work::Save(new) => hosts::save(&store, new).map(Update::Saved),
             Work::Connect(host, password, program) => hosts::login(&store, host, password)
                 .map(|(name, login)| Update::Connect(name, login, program)),
+            Work::SaveAppearance(theme) => {
+                preferences::save(&store, theme).map(|()| Update::AppearanceSaved(theme))
+            }
         });
         Ok(())
     }

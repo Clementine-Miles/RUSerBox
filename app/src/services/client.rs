@@ -18,6 +18,8 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
+use crate::theme::Theme;
+
 mod storage;
 
 use storage::{Repository, Update, Work};
@@ -45,6 +47,7 @@ pub(crate) struct Client {
     repository: Repository,
     pub hosts: HostPage,
     pub newest_host: Option<SavedHost>,
+    pub persisted_theme: Option<Result<Theme, String>>,
     workspace: Option<Workspace>,
     tabs: BTreeMap<TabId, Tab>,
     viewport: Option<PtySize>,
@@ -144,6 +147,7 @@ impl Client {
             repaint,
             hosts: HostPage::default(),
             newest_host: None,
+            persisted_theme: None,
             workspace: None,
             tabs: BTreeMap::new(),
             observer: None,
@@ -182,6 +186,10 @@ impl Client {
         self.submit(Work::Save(host))
     }
 
+    pub fn save_appearance(&mut self, theme: Theme) {
+        self.submit(Work::SaveAppearance(theme));
+    }
+
     pub fn connect_saved(
         &mut self,
         host: SavedHost,
@@ -204,9 +212,10 @@ impl Client {
 
         if let Some(result) = self.repository.take() {
             match result {
-                Ok(Update::Opened(store)) => {
+                Ok(Update::Opened(store, appearance)) => {
                     let (factory, prompts) = super::connection_factory(store.clone());
                     self.repository.store = Some(store);
+                    self.persisted_theme = Some(appearance);
                     self.start_workspace(factory, prompts);
                     self.load_hosts(None);
                 }
@@ -218,6 +227,7 @@ impl Client {
                 Ok(Update::Connect(name, login, program)) => {
                     self.open_tab(name, OpenTab::interactive(login, program));
                 }
+                Ok(Update::AppearanceSaved(theme)) => self.persisted_theme = Some(Ok(theme)),
                 Err(error) => self.error = Some(error),
             }
         }

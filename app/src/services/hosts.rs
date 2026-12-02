@@ -1,7 +1,6 @@
 //! Resolves saved machine identities and credentials on the storage worker.
 
 use std::fmt::Write as _;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use ruserbox_ssh::{Credential, HostIdentity, Login};
 use ruserbox_storage::{
@@ -140,11 +139,7 @@ pub(crate) fn page(store: &ClientStore, after: Option<String>) -> Result<HostPag
 }
 
 pub(crate) fn save(store: &ClientStore, new: NewHost) -> Result<SavedHost, String> {
-    let updated_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|time| i64::try_from(time.as_millis()).ok())
-        .ok_or("System time is unavailable")?;
+    let updated_at = super::timestamp_millis()?;
     let name = new.name.trim();
     if name.len() > 512 || name.chars().any(char::is_control) {
         return Err("Enter a valid machine name".into());

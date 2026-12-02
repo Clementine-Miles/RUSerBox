@@ -10,6 +10,20 @@ pub mod zellij;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub(crate) mod hosts;
 
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+mod preferences;
+
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+fn timestamp_millis() -> Result<i64, &'static str> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|time| i64::try_from(time.as_millis()).ok())
+        .ok_or("System time is unavailable")
+}
+
 #[cfg(target_os = "android")]
 pub(crate) mod client;
 

@@ -49,6 +49,11 @@ separates these settings from other records. A missing table or entry is read
 as an absent setting. The repository validates TOML syntax on writes and
 after authenticating reads.
 
+Settings saves display mode, palette family, Material contrast and accent in
+the version 1 `appearance` document. Android reads it on the storage worker
+when opening the repository. Saving commits the current selection explicitly
+and refuses to overwrite an unreadable or unsupported document.
+
 Host profiles, SSH private keys and transport passwords are encrypted with
 separate record purposes. Records use stable IDs. Reusable credentials can be
 referenced by multiple profiles. Host writes check credential kinds and key

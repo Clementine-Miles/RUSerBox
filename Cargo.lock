@@ -3076,6 +3076,7 @@ dependencies = [
  "sbm_parser",
  "tempfile",
  "tokio",
+ "toml_edit",
  "x11-dl",
  "zeroize",
 ]

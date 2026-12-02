@@ -49,7 +49,13 @@ The Conduit design reference is `9cd2ff9174e4ee8e9f0679d1da6aa4aa0edcf742`.
   repository tests verify stable IDs after reopening redb, opt-in password
   storage, paging, and refusal to connect with a stale endpoint or to bypass a
   configured jump route. The verified ARM64 debug APK `193212` had SHA-256
-  `e150e4272396f5199fd2d88f30db031ced570cec60dfceffc3370933887e492d`.
+  `e150e4272396f5199fd2d88f30db031ced570cec60dfceffc3370933887e492d`. [GitHub Actions](https://github.com/Clementine-Miles/RUSerBox/actions/runs/46994461335)
+- The appearance checkpoint passed 1,491 workspace tests with 33 ignored by
+  default. The stored TOML tests cover all enum combinations, reopening the
+  database and preserving a record from a future schema. Host and Android
+  Clippy, three foot comparisons and the Linux Vulkan synchronization test
+  passed. The verified ARM64 debug APK `193213` had SHA-256
+  `31dc8c93ede03825d3aa698b8c55d027124239a116bffc16bdeb434d71729023`.
 
 Native package reproducibility across clean checkouts remains open. A previous
 comparison found differences in three `android-activity` Java API initializers

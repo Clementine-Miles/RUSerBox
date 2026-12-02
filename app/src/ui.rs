@@ -6,7 +6,7 @@ use std::{
 
 use android_activity::{AndroidApp, ndk::configuration::UiModeNight};
 use ash::vk;
-use egui::{Color32, Context, Event, Frame, RawInput, Rect, Ui, ViewportId, pos2, vec2};
+use egui::{Button, Color32, Context, Event, Frame, RawInput, Rect, Ui, ViewportId, pos2, vec2};
 
 use crate::{
     graphics::{
@@ -15,6 +15,7 @@ use crate::{
         terminal::TerminalView,
     },
     platform::ime::android::{Editor, copy_clipboard, read_clipboard},
+    services::client::Client,
     theme::{Accent, Brightness, Contrast, Family, Mode, Rgb, Surfaces, Theme},
 };
 
@@ -36,6 +37,7 @@ pub(crate) struct AppUi {
     selection: [usize; 2],
     composing: bool,
     theme: Theme,
+    appearance_loaded: bool,
     started: Instant,
     next_repaint: Option<Instant>,
     focused: bool,
@@ -67,6 +69,7 @@ impl AppUi {
             selection: [0; 2],
             composing: false,
             theme: Theme::default(),
+            appearance_loaded: false,
             started: Instant::now(),
             next_repaint: None,
             focused: true,
@@ -91,7 +94,16 @@ impl AppUi {
 
     pub fn refresh(&mut self, visible: bool) -> bool {
         let edited = self.drain_editor();
-        let updated = self.workspace.refresh(visible) || edited;
+        let mut updated = self.workspace.refresh(visible) || edited;
+        if !self.appearance_loaded
+            && let Some(result) = &self.workspace.client.persisted_theme
+        {
+            if let Ok(theme) = result {
+                self.theme = *theme;
+            }
+            self.appearance_loaded = true;
+            updated = true;
+        }
         if updated {
             self.invalidate();
         }
@@ -255,7 +267,9 @@ impl AppUi {
                 match self.workspace.page {
                     Page::Machines => self.workspace.machines(ui, app),
                     Page::Workspace => self.workspace.terminal(ui, app, palette),
-                    Page::Settings => appearance(ui, &mut self.theme),
+                    Page::Settings => {
+                        appearance(ui, app, &mut self.theme, &mut self.workspace.client)
+                    }
                 }
                 if let Some(error) = &self.workspace.client.error {
                     egui::Panel::bottom("error")
@@ -305,8 +319,23 @@ pub(crate) fn density(app: &AndroidApp) -> f32 {
     (app.config().density().unwrap_or(160) as f32 / 160.0).clamp(0.75, 5.0)
 }
 
-fn appearance(ui: &mut Ui, theme: &mut Theme) {
+fn appearance(ui: &mut Ui, app: &AndroidApp, theme: &mut Theme, client: &mut Client) {
     ui.heading("Appearance");
+    let persisted = match &client.persisted_theme {
+        Some(Ok(theme)) => *theme,
+        Some(Err(error)) => {
+            ui.label(error);
+            return;
+        }
+        None => {
+            if client.storage_busy() {
+                ui.label("Unlocking appearance settings…");
+            } else if ui.button("Retry storage").clicked() {
+                client.unlock_storage(app);
+            }
+            return;
+        }
+    };
     ui.horizontal_wrapped(|ui| {
         choice(
             ui,
@@ -348,6 +377,15 @@ fn appearance(ui: &mut Ui, theme: &mut Theme) {
             [(Accent::Green, "Green"), (Accent::Blue, "Blue")],
         );
     });
+    if ui
+        .add_enabled(
+            *theme != persisted && !client.storage_busy(),
+            Button::new("Save appearance"),
+        )
+        .clicked()
+    {
+        client.save_appearance(*theme);
+    }
 }
 
 fn choice<T: Copy + PartialEq, const N: usize>(
