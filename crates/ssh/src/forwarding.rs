@@ -1,4 +1,5 @@
 use std::io;
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, client};
@@ -73,7 +74,7 @@ impl DirectTcpip {
     }
 }
 
-async fn relay_channel(
+pub(super) async fn relay_channel(
     reader: &mut ChannelReadHalf,
     writer: &ChannelWriteHalf<client::Msg>,
     local: impl AsyncRead + AsyncWrite + Unpin,
@@ -160,15 +161,15 @@ fn invalid_message() -> io::Error {
 pub(super) async fn open_tcp_channel(
     handle: &client::Handle<Verifier>,
     destination: &Endpoint,
+    originator: Option<SocketAddr>,
 ) -> Result<Channel<client::Msg>, Error> {
-    // The application initiated this request and has no accepted TCP originator to report.
+    // Application-initiated channels have no accepted TCP originator to report.
+    let (address, port) = originator.map_or_else(
+        || ("127.0.0.1".to_owned(), 0),
+        |peer| (peer.ip().to_string(), u32::from(peer.port())),
+    );
     handle
-        .channel_open_direct_tcpip(
-            &destination.address,
-            destination.port.into(),
-            "127.0.0.1",
-            0,
-        )
+        .channel_open_direct_tcpip(&destination.address, destination.port.into(), address, port)
         .await
         .map_err(Error::from)
 }

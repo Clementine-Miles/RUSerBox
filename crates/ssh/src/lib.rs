@@ -3,6 +3,7 @@ mod attempt;
 mod auth;
 mod exec;
 mod forwarding;
+mod local_forward;
 mod pty;
 mod route;
 mod sftp;
@@ -23,6 +24,7 @@ pub use auth::{Credential, KeyboardChallenge, KeyboardQuestion};
 pub use exec::{ExecError, ExecOutput};
 use forwarding::open_tcp_channel;
 pub use forwarding::{DirectTcpip, ForwardError};
+pub use local_forward::{LocalForward, LocalForwardConfig, LocalForwardError, LocalForwardEvent};
 pub use pty::{PtyInput, PtyOutput, PtyRequest, PtySession, PtySize};
 pub use route::{ConnectionRoute, Login, ProxyLogin, Socks5Proxy};
 pub use sftp::{
@@ -381,7 +383,7 @@ impl ConnectionFactory {
                 route,
                 policy,
                 Endpoint::new(address, port),
-                async |handle, destination| open_tcp_channel(handle, &destination).await,
+                async |handle, destination| open_tcp_channel(handle, &destination, None).await,
             )
             .await?;
         Ok(DirectTcpip::new(lifetime, channel, policy.timeout))
@@ -416,33 +418,10 @@ impl ConnectionFactory {
         validated_request: Result<Request, Error>,
         start: impl AsyncFnOnce(&client::Handle<Verifier>, Request) -> Result<Output, Error>,
     ) -> Result<(SessionLifetime, Output), Error> {
-        let lease = slot.begin();
-        let attempt = &lease.0;
-        let establish = async {
-            let request = validated_request?;
-            let Authenticated { handle, parents } =
-                self.establish(attempt, target, route, policy).await?;
-            attempt.phase(Phase::OpeningChannel)?;
-            let started = start(&handle, request).await?;
-            Ok((handle, parents, started))
-        };
-        let result = tokio::select! {
-            biased;
-            _ = attempt.cancel.cancelled() => Err(Error::Cancelled),
-            result = tokio::time::timeout(policy.timeout, establish) => result.unwrap_or(Err(Error::Timeout)),
-        };
-        let (handle, parents, started) = match result {
-            Ok(connection) => connection,
-            Err(error) => {
-                return Err(if attempt.finish(Phase::Failed(error)) {
-                    error
-                } else {
-                    Error::Cancelled
-                });
-            }
-        };
-        attempt.phase(Phase::Connected)?;
-        let completed = attempt.clone();
+        let (lease, Authenticated { handle, parents }, started) = self
+            .start_connection(slot, target, route, policy, validated_request, start)
+            .await?;
+        let completed = lease.0.clone();
         let observer = tokio::spawn(async move {
             let phase = match handle.await {
                 Ok(()) => Phase::Disconnected,
@@ -454,6 +433,43 @@ impl ConnectionFactory {
             }
         });
         Ok((SessionLifetime { lease, observer }, started))
+    }
+
+    async fn start_connection<Request, Output>(
+        &self,
+        slot: &SessionSlot,
+        target: Login,
+        route: ConnectionRoute,
+        policy: &ConnectionPolicy,
+        validated_request: Result<Request, Error>,
+        start: impl AsyncFnOnce(&client::Handle<Verifier>, Request) -> Result<Output, Error>,
+    ) -> Result<(Lease, Authenticated, Output), Error> {
+        let lease = slot.begin();
+        let attempt = &lease.0;
+        let establish = async {
+            let request = validated_request?;
+            let authenticated = self.establish(attempt, target, route, policy).await?;
+            attempt.phase(Phase::OpeningChannel)?;
+            let started = start(&authenticated.handle, request).await?;
+            Ok((authenticated, started))
+        };
+        let result = tokio::select! {
+            biased;
+            _ = attempt.cancel.cancelled() => Err(Error::Cancelled),
+            result = tokio::time::timeout(policy.timeout, establish) => result.unwrap_or(Err(Error::Timeout)),
+        };
+        let (authenticated, started) = match result {
+            Ok(connection) => connection,
+            Err(error) => {
+                return Err(if attempt.finish(Phase::Failed(error)) {
+                    error
+                } else {
+                    Error::Cancelled
+                });
+            }
+        };
+        attempt.phase(Phase::Connected)?;
+        Ok((lease, authenticated, started))
     }
 
     async fn establish(
@@ -476,7 +492,7 @@ impl ConnectionFactory {
             let handle = self.login(attempt, stream, jump, policy).await?;
             attempt.phase(Phase::OpeningChannel)?;
             let next = &jumps.peek().unwrap_or(&target).host;
-            let tunnel = open_tcp_channel(&handle, &next.endpoint).await?;
+            let tunnel = open_tcp_channel(&handle, &next.endpoint, None).await?;
             stream = Box::new(tunnel.into_stream());
             parents.push(handle);
         }

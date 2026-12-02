@@ -36,6 +36,8 @@ The Unix agent credential takes an explicit absolute socket path that the applic
 
 ## Routes
 
+The local-forward service owns one verified route, one loopback listener and up to eight channels to the explicitly configured destination. The caller supplies a bind address and capacity. Closing the service cancels active relays and releases the listening socket. A channel-open deadline closes the underlying route so a late server acceptance cannot leave an orphaned channel. Processes with access to the loopback port can use the listener. The app has yet to expose the listener controls.
+
 `ConnectionFactory::open_route` accepts an ordered list of jump logins and an optional upstream SOCKS5 proxy. The factory rejects a repeated stable profile ID or canonical address/port before dialing. Each hop completes host verification and authentication before it opens a `direct-tcpip` channel to the next configured endpoint. The final host also goes through the full trust path. Closing the owning session shuts the physical socket and waits for the authenticated drivers.
 
 SOCKS5 supports IPv4, IPv6 and proxy-resolved hostnames. A username/password configuration offers only that method. The client reads exactly the bind-address reply and leaves the SSH identification bytes in the stream. RFC 1929 transmits the proxy password on the connection to the proxy. Link-local IPv6 scope identifiers have no representation in a SOCKS5 IP address.

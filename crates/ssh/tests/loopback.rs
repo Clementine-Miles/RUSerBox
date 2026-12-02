@@ -8,7 +8,7 @@ use ruserbox_ssh::*;
 use russh::keys::{HashAlg, PrivateKey, ssh_key::private::Ed25519Keypair};
 use russh::{Channel, ChannelId, ChannelMsg, Pty, server};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
@@ -898,6 +898,87 @@ async fn cancelling_unconfirmed_direct_tcpip_closes_the_transport() {
     assert_eq!(result.err(), Some(Error::Cancelled));
     assert_eq!(f.slot.subscribe().borrow().phase, Phase::Disconnected);
     release.notify_one();
+    within(peer).await.unwrap();
+}
+
+#[tokio::test]
+async fn local_forward_rejects_public_binds_and_out_of_range_limits_before_ssh() {
+    let f = Fixture::new().await;
+    for (address, max_connections) in [("0.0.0.0:0", 1), ("[::]:0", 1), ("127.0.0.1:0", 9)] {
+        let result = f
+            .factory
+            .open_local_forward(
+                &f.slot,
+                Login {
+                    host: f.host.clone(),
+                    user: "fixture".into(),
+                    credential: password(),
+                },
+                ConnectionRoute::default(),
+                &f.policy,
+                LocalForwardConfig {
+                    bind: address.parse().unwrap(),
+                    destination_host: "localhost",
+                    destination_port: 4321,
+                    max_connections,
+                },
+            )
+            .await;
+        if max_connections == 1 {
+            assert!(matches!(result, Err(LocalForwardError::BindAddress)));
+        } else {
+            assert!(matches!(result, Err(LocalForwardError::ConnectionLimit)));
+        }
+        assert_eq!(f.slot.subscribe().borrow().phase, Phase::Idle);
+    }
+}
+
+#[tokio::test]
+async fn local_forward_retires_the_transport_when_channel_confirmation_times_out() {
+    let mut f = Fixture::new().await;
+    f.pin(1);
+    f.policy.timeout = Duration::from_secs(2);
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let peer = f.peer(
+        1,
+        Peer {
+            direct_gate: Some((started.clone(), release.clone())),
+            ..Default::default()
+        },
+    );
+    let forward = within(f.factory.open_local_forward(
+        &f.slot,
+        Login {
+            host: f.host.clone(),
+            user: "fixture".into(),
+            credential: password(),
+        },
+        ConnectionRoute::default(),
+        &f.policy,
+        LocalForwardConfig {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            destination_host: "only-on-server.invalid",
+            destination_port: 4321,
+            max_connections: 1,
+        },
+    ))
+    .await
+    .unwrap();
+    let address = forward.local_addr();
+    let mut local = TcpStream::connect(address).await.unwrap();
+    within(started.notified()).await;
+    let mut state = f.slot.subscribe();
+    within(state.wait_for(|state| state.phase == Phase::Failed(Error::Timeout)))
+        .await
+        .unwrap();
+    assert_eq!(within(local.read(&mut [0u8])).await.unwrap(), 0);
+    assert!(TcpStream::connect(address).await.is_err());
+    release.notify_one();
+    assert!(matches!(
+        within(forward.shutdown()).await,
+        Err(LocalForwardError::Ssh(Error::Timeout))
+    ));
     within(peer).await.unwrap();
 }
 
