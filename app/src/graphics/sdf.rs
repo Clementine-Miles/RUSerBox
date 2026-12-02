@@ -12,7 +12,7 @@ use super::{
     surface::color_range,
 };
 
-mod pipeline;
+use super::pipeline;
 
 const FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 pub(super) const MAX_EDGES: usize = 2048;
@@ -85,7 +85,11 @@ impl GlyphField {
         glyph.allocate_image()?;
         glyph.allocate_edges(&bytes)?;
         glyph.create_descriptor_set(bytes.len() as u64)?;
-        glyph.compute = pipeline::compute(&glyph.ctx.device, glyph.layout)?;
+        glyph.compute = pipeline::compute(
+            &glyph.ctx.device,
+            glyph.layout,
+            include_bytes!(concat!(env!("OUT_DIR"), "/sdf.comp.spv")),
+        )?;
         Ok(glyph)
     }
 
@@ -181,7 +185,7 @@ impl GlyphField {
                         requirements: dev.get_buffer_memory_requirements(self.edges),
                         linear: true,
                         location: MemoryLocation::CpuToGpu,
-                    allocation_scheme: AllocationScheme::DedicatedBuffer(self.edges),
+                        allocation_scheme: AllocationScheme::DedicatedBuffer(self.edges),
                     })?);
             let mapped = allocation
                 .mapped_slice_mut()
@@ -294,7 +298,13 @@ impl GlyphField {
             return Err("swapchain attachment format does not support glyph blending".into());
         }
         let dev = &self.ctx.device;
-        let pipeline = pipeline::paint(dev, self.layout, format)?;
+        let pipeline = pipeline::paint(
+            dev,
+            self.layout,
+            format,
+            include_bytes!(concat!(env!("OUT_DIR"), "/sdf_quad.vert.spv")),
+            include_bytes!(concat!(env!("OUT_DIR"), "/sdf_quad.frag.spv")),
+        )?;
         unsafe { dev.destroy_pipeline(self.paint, None) };
         self.paint = pipeline;
         self.paint_format = format;

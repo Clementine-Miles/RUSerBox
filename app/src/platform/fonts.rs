@@ -18,7 +18,7 @@ const MAX_FONT_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_VARIATION_AXES: u32 = 256;
 
 /// Owned face metadata remains valid after Android releases the NDK font handle.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AndroidFont {
     path: PathBuf,
     pub collection_index: u32,
@@ -31,15 +31,22 @@ pub struct AndroidFont {
 impl AndroidFont {
     /// Run on a CPU worker. The font face keeps the source bytes alive.
     pub fn load(&self) -> Result<FontFace, AndroidFontError> {
+        self.load_limited(MAX_FONT_BYTES as usize)
+            .map(|(font, _)| font)
+    }
+
+    pub(crate) fn load_limited(&self, limit: usize) -> Result<(FontFace, usize), AndroidFontError> {
+        let limit = (limit as u64).min(MAX_FONT_BYTES);
         let mut bytes = Vec::new();
         File::open(&self.path)?
-            .take(MAX_FONT_BYTES + 1)
+            .take(limit + 1)
             .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_FONT_BYTES {
+        if bytes.len() as u64 > limit {
             return Err(AndroidFontError::Size);
         }
+        let size = bytes.len();
         let face = FontFace::new(bytes, self.collection_index)?;
-        Ok(face.with_variations(&self.variations)?)
+        Ok((face.with_variations(&self.variations)?, size))
     }
 }
 

@@ -4,7 +4,7 @@
 
 RUSerBox 基于 ServerBox，开发 Rust 原生 Android 远程服务器管理工作区和可独立部署的 Linux Monitor。[ServerBox](https://github.com/lollipopkit/flutter_server_box)
 
-Android 开发版本面向 ARM64 和 API 33 以上设备，使用 NativeActivity 和 Vulkan 1.3。SSH、SFTP、终端状态、字体处理与加密存储由 Rust 库提供。当前界面验证了 Vulkan 绘制，完整交互工作区仍在开发。[架构](docs/ARCHITECTURE.md) · [构建](docs/BUILDING.md)
+Android 开发版本面向 ARM64 和 API 33 以上设备，使用 NativeActivity 和 Vulkan 1.3。egui 工作区提供经主机密钥验证的 SSH 密码登录、远程 Shell 和 Zellij 会话。GPU 生成字形距离场，终端网格直接绘制到交换链。客户端信任库由 Android Keystore 保护。[架构](docs/ARCHITECTURE.md) · [构建](docs/BUILDING.md)
 
 Monitor 可独立构建，通过现有 HTTP 协议提供需验证身份的实时指标和历史查询，并使用 redb 持久化。[Monitor API](docs/monitor-api.md) · [部署](docs/BUILDING.md#independent-linux-monitor)
 

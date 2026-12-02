@@ -13,6 +13,7 @@ use crate::graphics::{
     frame::{Outcome, Renderer},
     gui::TextureSet,
     surface::Surface,
+    terminal::TerminalView,
 };
 use android_activity::AndroidApp;
 use android_activity::ndk::native_window::NativeWindow;
@@ -29,6 +30,7 @@ enum Job {
     Create(u64, NativeWindow, vk::Extent2D, Option<Arc<Context>>),
     Resize(Box<Display>, vk::Extent2D),
     GuiTextures(Box<Display>, TextureSet),
+    Terminal(Box<Display>, TerminalView),
     Detach(Box<Display>),
     Discard(Box<Display>),
 }
@@ -65,6 +67,10 @@ impl Job {
                 display.renderer.upload_gui(&textures)?;
                 Ok(Completed::Attached(display))
             }
+            Self::Terminal(mut display, view) => {
+                display.renderer.prepare_terminal(view)?;
+                Ok(Completed::Attached(display))
+            }
             Self::Detach(display) => Ok(Completed::Detached(display.renderer.detach()?)),
             Self::Discard(_display) => Ok(Completed::Discarded),
         }
@@ -77,6 +83,7 @@ pub struct Presentation {
     pending: Option<u64>,
     live: Option<Box<Display>>,
     reusable: Option<Arc<Context>>,
+    prepared: Option<Arc<crate::ui::Paint>>,
     reconfigure: bool,
     recoveries: u8,
 }
@@ -100,6 +107,7 @@ impl Presentation {
             pending: None,
             live: None,
             reusable: None,
+            prepared: None,
             reconfigure: false,
             recoveries: 0,
         }
@@ -117,6 +125,7 @@ impl Presentation {
     }
 
     pub fn new_window(&mut self) {
+        self.prepared = None;
         self.reconfigure = false;
         self.recoveries = 0;
     }
@@ -154,6 +163,7 @@ impl Presentation {
             .as_ref()
             .is_some_and(|d| d.generation != state.generation)
         {
+            self.prepared = None;
             let old = self.live.take().unwrap();
             self.schedule(old.generation, Job::Detach(old));
             return None;
@@ -162,6 +172,7 @@ impl Presentation {
             state.redraw();
         }
         if !state.needs_frame() {
+            self.prepared = None;
             return state.can_render().then(|| ui.next_repaint()).flatten();
         }
         let window = app.native_window()?;
@@ -181,13 +192,14 @@ impl Presentation {
             return None;
         };
         if display.size != size || self.reconfigure {
+            self.prepared = None;
             ui.invalidate();
             self.reconfigure = false;
             let old = self.live.take().unwrap();
             self.schedule(state.generation, Job::Resize(old, size));
             return None;
         }
-        let paint = match ui.paint(app, size) {
+        let paint = match self.prepared.take().map_or_else(|| ui.paint(app, size), Ok) {
             Ok(paint) => paint,
             Err(error) => return self.failed(app, state, &*error),
         };
@@ -197,9 +209,22 @@ impl Presentation {
                 state.generation,
                 Job::GuiTextures(old, paint.gui.textures.clone()),
             );
+            self.prepared = Some(paint);
             return None;
         }
-        match display.renderer.draw_gui(paint.colors, &paint.gui) {
+        if let Some(view) = &paint.terminal
+            && !display.renderer.terminal_ready(view)
+        {
+            let old = self.live.take().unwrap();
+            self.schedule(state.generation, Job::Terminal(old, view.clone()));
+            self.prepared = Some(paint);
+            return None;
+        }
+        let terminal = paint.terminal.is_some();
+        match display
+            .renderer
+            .draw_gui(paint.colors, &paint.gui, terminal)
+        {
             Ok(Outcome::Presented) => {
                 if !display.reported {
                     status(
@@ -209,10 +234,19 @@ impl Presentation {
                     display.reported = true;
                 }
                 self.recoveries = 0;
-                state.rendered();
-                ui.next_repaint()
+                if !ui.is_current(&paint) {
+                    Some(Duration::ZERO)
+                } else if terminal && display.renderer.terminal_needs_redraw() {
+                    Some(Duration::from_millis(8))
+                } else {
+                    state.rendered();
+                    ui.next_repaint()
+                }
             }
-            Ok(Outcome::Busy) => Some(Duration::from_millis(8)),
+            Ok(Outcome::Busy) => {
+                self.prepared = Some(paint);
+                Some(Duration::from_millis(8))
+            }
             Ok(Outcome::Reconfigure) => {
                 self.reconfigure = true;
                 Some(Duration::from_millis(16))

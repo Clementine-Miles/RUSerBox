@@ -9,6 +9,9 @@ pub mod terminal;
 pub mod workspace;
 pub mod zellij;
 
+#[cfg(target_os = "android")]
+pub(crate) mod client;
+
 struct StoredHostKeys(Arc<ClientStore>);
 
 fn endpoint(host: &HostIdentity) -> KnownHostEndpoint<'_> {

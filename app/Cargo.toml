@@ -27,6 +27,7 @@ gpu-allocator = { version = "=0.28.0", default-features = false, features = ["st
 jni = "0.22.4"
 ndk-sys = "0.6"
 ruserbox-fonts = { path = "../crates/fonts" }
+tokio = { version = "1", features = ["rt-multi-thread"] }
 zeroize = "1"
 
 [dev-dependencies]

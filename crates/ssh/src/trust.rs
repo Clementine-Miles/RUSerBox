@@ -47,6 +47,11 @@ impl HostKeyPrompt {
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
     }
+
+    /// The application can retire an obsolete dialog before accepting input.
+    pub fn is_active(&self) -> bool {
+        !self.cancel.is_cancelled() && !self.disposed.is_cancelled() && !self.reply.is_closed()
+    }
     pub async fn cancelled(&self) {
         tokio::select! { _ = self.cancel.cancelled() => (), _ = self.disposed.cancelled() => () }
     }
@@ -130,7 +135,7 @@ impl HostKeyPrompts {
     /// Skip requests invalidated before the UI reached them.
     pub async fn next(&mut self) -> Option<HostKeyPrompt> {
         while let Some(prompt) = self.entries.recv().await {
-            if !prompt.cancel.is_cancelled() && !prompt.reply.is_closed() {
+            if prompt.is_active() {
                 return Some(prompt);
             }
         }

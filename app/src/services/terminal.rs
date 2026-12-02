@@ -549,7 +549,7 @@ fn queue_input(
     })
 }
 
-fn snapshot(terminal: &Terminal, revision: u64) -> Snapshot {
+pub(crate) fn snapshot(terminal: &Terminal, revision: u64) -> Snapshot {
     let screen = terminal.screen();
     let dimensions = screen.dimensions();
     let mut cells = Vec::with_capacity(dimensions.rows() * dimensions.columns());

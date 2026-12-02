@@ -1,0 +1,53 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+struct Edge {
+    vec4 points;
+    uvec4 color;
+};
+struct Job {
+    uvec4 rect; // x, y, width, height
+    uvec4 edges; // first, count
+};
+layout(std430, set = 0, binding = 0) readonly buffer Contour {
+    Job jobs[12];
+    Edge edges[];
+};
+layout(rgba8, set = 0, binding = 1) writeonly uniform image2D atlas;
+layout(push_constant) uniform Parameters { float range; };
+
+void main() {
+    Job job = jobs[gl_GlobalInvocationID.z];
+    uvec2 pixel = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(pixel, job.rect.zw))) {
+        return;
+    }
+    vec2 point = vec2(pixel) + vec2(0.5);
+    vec3 nearest = vec3(range * range);
+    int winding = 0;
+    for (uint i = 0; i < job.edges.y; ++i) {
+        Edge edge = edges[job.edges.x + i];
+        vec2 a = edge.points.xy;
+        vec2 b = edge.points.zw;
+        vec2 d = b - a;
+        float length_squared = dot(d, d);
+        if (length_squared == 0.0) {
+            continue;
+        }
+        vec2 from_a = point - a;
+        float t = clamp(dot(from_a, d) / length_squared, 0.0, 1.0);
+        vec2 offset = from_a - t * d;
+        float distance = dot(offset, offset);
+        bvec3 channels = notEqual(uvec3(edge.color.x) & uvec3(1, 2, 4), uvec3(0));
+        nearest = min(nearest, mix(vec3(range * range), vec3(distance), channels));
+
+        float side = d.x * from_a.y - d.y * from_a.x;
+        if (a.y <= point.y && b.y > point.y && side > 0.0) {
+            ++winding;
+        } else if (a.y > point.y && b.y <= point.y && side < 0.0) {
+            --winding;
+        }
+    }
+    float sign = winding == 0 ? -1.0 : 1.0;
+    imageStore(atlas, ivec2(job.rect.xy + pixel), vec4(0.5 + sign * sqrt(nearest) / (2.0 * range), 1.0));
+}

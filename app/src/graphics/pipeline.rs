@@ -1,15 +1,16 @@
-//! Shader and pipeline creation for the bounded glyph field.
+//! Pipeline creation shared by the distance-field renderers.
 use std::io::Cursor;
 
 use ash::vk;
 
 use crate::graphics::context::Result;
 
-pub(super) fn compute(dev: &ash::Device, layout: vk::PipelineLayout) -> Result<vk::Pipeline> {
-    let module = Shader::new(
-        dev,
-        include_bytes!(concat!(env!("OUT_DIR"), "/sdf.comp.spv")),
-    )?;
+pub(super) fn compute(
+    dev: &ash::Device,
+    layout: vk::PipelineLayout,
+    shader: &[u8],
+) -> Result<vk::Pipeline> {
+    let module = Shader::new(dev, shader)?;
     let info = vk::ComputePipelineCreateInfo::default()
         .stage(module.stage(vk::ShaderStageFlags::COMPUTE))
         .layout(layout);
@@ -22,15 +23,11 @@ pub(super) fn paint(
     dev: &ash::Device,
     layout: vk::PipelineLayout,
     format: vk::Format,
+    vertex: &[u8],
+    fragment: &[u8],
 ) -> Result<vk::Pipeline> {
-    let vertex = Shader::new(
-        dev,
-        include_bytes!(concat!(env!("OUT_DIR"), "/sdf_quad.vert.spv")),
-    )?;
-    let fragment = Shader::new(
-        dev,
-        include_bytes!(concat!(env!("OUT_DIR"), "/sdf_quad.frag.spv")),
-    )?;
+    let vertex = Shader::new(dev, vertex)?;
+    let fragment = Shader::new(dev, fragment)?;
     let stages = [
         vertex.stage(vk::ShaderStageFlags::VERTEX),
         fragment.stage(vk::ShaderStageFlags::FRAGMENT),

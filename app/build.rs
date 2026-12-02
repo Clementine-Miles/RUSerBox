@@ -12,7 +12,16 @@ fn main() {
     println!("cargo:rerun-if-env-changed=RUSERBOX_SPIRV_VAL");
     let compiler = env::var_os("RUSERBOX_GLSLC").unwrap_or_else(|| "glslc".into());
     let validator = env::var_os("RUSERBOX_SPIRV_VAL").unwrap_or_else(|| "spirv-val".into());
-    for name in ["sdf.comp", "sdf_quad.vert", "sdf_quad.frag"] {
+    let terminal_shaders = ["msdf.comp", "terminal.vert", "terminal.frag"];
+    let sdf_oracle = if target == "linux" {
+        &["sdf.comp", "sdf_quad.vert", "sdf_quad.frag"][..]
+    } else {
+        &[]
+    };
+    for name in terminal_shaders
+        .into_iter()
+        .chain(sdf_oracle.iter().copied())
+    {
         let shader = format!("../assets/shaders/{name}");
         let artifact = out.join(format!("{name}.spv"));
         println!("cargo:rerun-if-changed={shader}");

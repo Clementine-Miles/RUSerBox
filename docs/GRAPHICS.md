@@ -1,6 +1,6 @@
 # Native Android presentation
 
-The development APK records the GPU distance-field title and egui appearance controls into the same Vulkan 1.3 dynamic-rendering scope on the acquired swapchain image. Touch interaction selects the theme family, mode, accent and supported contrast. System mode follows `uiMode`, with dark for unspecified brightness. Rendering pauses with the Activity. Android terminal rendering and persistent appearance preferences remain open.
+The development APK draws the selected terminal grid and egui chrome in the same Vulkan 1.3 dynamic-rendering scope. It acquires the swapchain image before drawing and clips terminal instances to the egui viewport. Touch interaction selects the theme family, mode, accent and supported contrast. System mode follows `uiMode`, with dark for unspecified brightness. Rendering pauses with the Activity.
 
 The instance enables the platform surface extensions. Adapter selection checks the physical device version, dynamic rendering, swapchain support, surface usage, formats, FIFO and queue support after surface creation. It prefers a combined graphics/compute/present family. A split graphics and presentation pair uses concurrent image sharing. The format chooser supports RGBA8 and BGRA8 with the nonlinear sRGB color space. It converts display colors to linear values when clearing an sRGB attachment.
 
@@ -20,13 +20,8 @@ Release support for devices without the extension remains open. Core Vulkan 1.3 
 
 The font crate uses HarfRust and Fontations over the same `read-fonts` face. Tests cover collection indexes, variation coordinates, cluster fallback, metrics and bounded line, quadratic and cubic contours. The Android NDK adapter resolves system faces and hands their collection index and axes to the font crate. A renderer still needs to cache font files and resolved faces before using this adapter for repeated lookups.
 
-The Android build compiles and validates the compute, vertex and fragment shaders for Vulkan 1.3. The graphics context owns `gpu-allocator`. The development display shapes the bundled JetBrains Mono title and uploads its bounded contour to an RGBA8 distance field. The first frame records compute outside Dynamic Rendering, then a legacy barrier makes the field available to fragment sampling. The draw blends directly into the swapchain attachment. Theme changes update the foreground color with a push constant. The draw reuses the field until the surface's renderer retires.
+The Android build compiles and validates the compute, vertex and fragment shaders for Vulkan 1.3. The graphics context owns `gpu-allocator`. The terminal uses one 1,024 × 1,024 RGBA8 page with 256 tiles and up to 12 new glyphs per submission. Its fallback font data budget is 64 MiB. HarfRust positions each cluster within its logical cell span and Fontations supplies the contours. CPU preparation runs on the maintenance worker. Compute runs outside Dynamic Rendering. Legacy barriers order old fragment reads before tile replacement and new writes before fragment sampling. The atlas protects all tiles referenced by the current scene. Theme changes reuse those tiles.
 
-The Linux `sdf-validation` feature uses the same path with Khronos synchronization validation. It checks ten analytical distances, direct rendering of a synthetic outline and hole, theme changes and the shaped title. Android driver and device behavior, general glyph coverage, MSDF, and atlas caching remain open. [Test commands](TESTING.md#test-commands)
+The Linux `sdf-validation` feature checks ten analytical distances in the separate SDF oracle. The production terminal path is exercised with synchronization validation and checks ANSI backgrounds, foreground glyph pixels, atlas updates and the egui overlay. [Test commands](TESTING.md#test-commands)
 
-The font crate can assign deterministic RGB channel masks to directed outlines
-for future MSDF compute. It retains contour order, preserves Bézier geometry
-during subdivision and rejects output beyond the caller's edge budget. Tests
-cover corners, holes, single-corner curves, precision limits and a bundled Hack
-glyph. GPU MSDF dispatch, reference-field comparison and cache integration
-remain open.
+The experimental multichannel shader uses colored, adaptively flattened contours and a common nonzero winding sign. It reconstructs coverage from the RGB median. Endpoint pseudo-distances, multi-page residency, color glyphs and reference comparison with msdfgen remain open. The current shader's unfiltered median matches the nearest-edge SDF. Real-device CJK and color coverage have yet to be measured.

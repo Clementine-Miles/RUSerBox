@@ -39,6 +39,7 @@ def verify(apk):
     for field, value in [("minSdkVersion", "33"), ("targetSdkVersion", "36"), ("allowBackup", "false")]:
         require(re.search(rf"android:{field}\(0x[\da-f]+\)={value}$", manifest, re.M), f"Incorrect {field}")
     has_saf = int(package[1]) >= 193205
+    has_editor = int(package[1]) >= 193211
     if has_saf:
         for permission in ["READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "MANAGE_EXTERNAL_STORAGE"]:
             require(f"android.permission.{permission}" not in manifest, f"Unexpected permission {permission}")
@@ -51,7 +52,7 @@ def verify(apk):
             notice = "JetBrainsMono-Nerd-Font-LICENSE.txt"
             archived_notice = f"assets/notices/{notice}"
             license_file = pins.parent / "assets" / "fonts" / notice
-            require(archived_notice in members, "Bundled title font notice is missing")
+            require(archived_notice in members, "Bundled font notice is missing")
             require(archive.read(archived_notice) == license_file.read_bytes(), "Bundled font notice differs from source")
         require("classes.dex" in members, "Missing Android bytecode")
         dex = Path(temp) / "classes.dex"
@@ -60,6 +61,8 @@ def verify(apk):
         classes = ["NativeClientActivity", "ClientKeystore"]
         if has_saf:
             classes.append("SafDocuments")
+        if has_editor:
+            classes.append("NativeInput")
         for java_class in classes:
             require(f"'Ltech/lolli/toolbox/{java_class};'" in dex_dump, f"Missing {java_class} in DEX")
         libraries = [name for name in members if name.endswith(".so")]
@@ -81,6 +84,8 @@ def verify(apk):
                 required = ["ANativeActivity_onCreate", "android_main"]
                 if has_saf:
                     required.append("Java_tech_lolli_toolbox_SafDocuments_deliver")
+                if has_editor:
+                    required.append("Java_tech_lolli_toolbox_NativeInput_deliver")
                 for symbol in required:
                     require(re.search(rf"GLOBAL\s+DEFAULT\s+\d+\s+{symbol}$", symbols, re.M), f"Missing export {symbol}")
     print(f"Verified {apk} (versionCode {package[1]}, {len(libraries)} arm64 native libraries)")

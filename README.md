@@ -4,7 +4,7 @@ English | [简体中文](README_zh.md)
 
 RUSerBox develops a Rust-native Android workspace for remote server administration and an independent Linux Monitor. It is based on ServerBox. [ServerBox](https://github.com/lollipopkit/flutter_server_box)
 
-The Android development build uses NativeActivity, Vulkan 1.3 and ARM64 on API 33 or later. Rust libraries implement SSH, SFTP, remote terminal state, font processing and encrypted client storage. The development screen exercises Vulkan presentation. The full interactive workspace is in development. [Architecture](docs/ARCHITECTURE.md) · [Build](docs/BUILDING.md)
+The Android development build uses NativeActivity, Vulkan 1.3 and ARM64 on API 33 or later. Its egui workspace opens verified password-authenticated SSH shells and remote Zellij sessions. The terminal draws its grid into the swapchain using GPU-generated distance fields. Android Keystore protects the client trust repository. [Architecture](docs/ARCHITECTURE.md) · [Build](docs/BUILDING.md)
 
 Monitor serves authenticated live and historical metrics over the shared HTTP protocol and persists them in redb. It builds independently of the client. [Monitor API](docs/monitor-api.md) · [Deployment](docs/BUILDING.md#independent-linux-monitor)
 

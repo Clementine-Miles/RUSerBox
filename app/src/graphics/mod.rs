@@ -12,11 +12,16 @@ pub(crate) mod gui;
     target_os = "android",
     all(test, target_os = "linux", feature = "sdf-validation")
 ))]
-mod preview;
+mod pipeline;
 #[cfg(any(
     target_os = "android",
     all(test, target_os = "linux", feature = "sdf-validation")
 ))]
+pub(crate) mod terminal;
+
+#[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
+mod preview;
+#[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
 mod sdf;
 #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
 mod sdf_validation;

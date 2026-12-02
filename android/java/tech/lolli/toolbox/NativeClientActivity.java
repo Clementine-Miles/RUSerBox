@@ -1,12 +1,61 @@
 package tech.lolli.toolbox;
 
 import android.app.NativeActivity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
+import android.os.Bundle;
 import android.util.Log;
+import android.view.ViewGroup;
+import java.util.Arrays;
 
-/** Android window feedback during native surface initialization. */
+/** Android framework callbacks for the native client. */
 public final class NativeClientActivity extends NativeActivity {
     private final SafDocuments documents = new SafDocuments(this);
+    private NativeInput input;
+    private boolean resumed;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        input = new NativeInput(this);
+        getWindow().addContentView(input, new ViewGroup.LayoutParams(1, 1));
+    }
+
+    public void openNativeEditor(long id, int mode, int limit, char[] text, int start, int end) {
+        runOnUiThread(() -> {
+            if (isDestroyed() || isFinishing() || !resumed || input == null) {
+                Arrays.fill(text, '\0');
+            } else {
+                input.open(id, mode, limit, text, start, end);
+            }
+        });
+    }
+
+    public void closeNativeEditor(long id) {
+        runOnUiThread(() -> { if (input != null) input.close(id); });
+    }
+
+    public void selectNativeEditor(long id, int start, int end) {
+        runOnUiThread(() -> { if (input != null) input.select(id, start, end); });
+    }
+
+    public String readClipboardText() {
+        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+        ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) return null;
+        CharSequence text = clip.getItemAt(0).getText();
+        return text == null || text.length() > 65536 ? null : text.toString();
+    }
+
+    public void copyClipboardText(String text) {
+        runOnUiThread(() -> {
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            if (clipboard != null && !isDestroyed()) {
+                clipboard.setPrimaryClip(ClipData.newPlainText("RUSerBox", text));
+            }
+        });
+    }
 
     public static byte[] wrapClientMasterKey(byte[] aad, byte[] key) {
         return ClientKeystore.wrap(aad, key);
@@ -32,7 +81,26 @@ public final class NativeClientActivity extends NativeActivity {
     }
 
     @Override
+    protected void onResume() {
+        resumed = true;
+        super.onResume();
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        if (input != null) {
+            input.clear();
+        }
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
+        if (input != null) {
+            input.clear();
+            input = null;
+        }
         documents.destroy();
         super.onDestroy();
     }

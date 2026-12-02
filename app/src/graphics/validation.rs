@@ -286,12 +286,109 @@ fn present_readback_and_resize_with_sync_validation() {
             "direct swapchain SDF rendering preserved the hole, survived resize, changed theme colors, and clipped the shaped title"
         );
         gui_overlay(&replacement, &mut renderer, extent, light);
+        terminal_overlay(&replacement, &mut renderer, extent);
     }
     drop(renderer);
     unsafe {
         debug.destroy_debug_utils_messenger(messenger, None);
     }
     assert_eq!(issues.load(Ordering::Relaxed), 0);
+}
+
+#[cfg(feature = "sdf-validation")]
+fn terminal_overlay(window: &TestWindow, renderer: &mut Renderer, extent: vk::Extent2D) {
+    use crate::graphics::{
+        gui::GuiTextures,
+        terminal::{TerminalView, TerminalViewport},
+    };
+    use crate::{
+        services::terminal::snapshot,
+        theme::{Brightness, Theme},
+    };
+    use egui::{Color32, RawInput, Rect, pos2, vec2};
+    use ruserbox_terminal::{Dimensions, Terminal};
+
+    let ctx = egui::Context::default();
+    let mut textures = GuiTextures::default();
+    let viewport = TerminalViewport::new([4, 4], [52, 40], 1.0);
+    let palette = Theme::default().resolve(Brightness::Dark);
+    let mut terminal = Terminal::new(Dimensions::new(2, 5).unwrap());
+    terminal.feed(
+        b"\x1b[?25l\x1b[48;2;255;0;0m \x1b[0m\x1b[38;2;0;255;0mO",
+        |_| {},
+    );
+    for revision in 0..3 {
+        if revision == 1 {
+            terminal.feed(b"\x1b[2;1H\x1b[38;2;255;255;0mB", |_| {});
+        }
+        let view = TerminalView {
+            grid: Arc::new(snapshot(&terminal, revision)),
+            viewport,
+            palette,
+            selection: None,
+        };
+        assert!(!renderer.terminal_ready(&view));
+        renderer.prepare_terminal(view).unwrap();
+        let output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    pos2(0.0, 0.0),
+                    vec2(extent.width as f32, extent.height as f32),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                ui.painter().rect_filled(
+                    Rect::from_min_max(pos2(6.0, 7.0), pos2(11.0, 12.0)),
+                    0.0,
+                    Color32::BLUE,
+                );
+            },
+        );
+        let frame = textures.frame(&ctx, output).unwrap();
+        if !renderer.gui_ready(&frame.textures) {
+            renderer.upload_gui(&frame.textures).unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < deadline);
+            match renderer.draw_gui(palette.surfaces, &frame, true).unwrap() {
+                Outcome::Presented => break,
+                Outcome::Busy => thread::sleep(Duration::from_millis(1)),
+                Outcome::Reconfigure => renderer.resize(extent).unwrap(),
+                Outcome::ZeroExtent => panic!("terminal viewport is empty"),
+            }
+        }
+        loop {
+            let green = (14..24)
+                .flat_map(|x| (5..24).map(move |y| (x, y)))
+                .filter(|&(x, y)| window.pixel(x, y) == 0x00ff00)
+                .count();
+            let yellow = if revision == 0 {
+                true
+            } else {
+                (4..14)
+                    .flat_map(|x| (26..44).map(move |y| (x, y)))
+                    .any(|(x, y)| window.pixel(x, y) == 0xffff00)
+            };
+            if green >= 4
+                && yellow
+                && window.pixel(5, 16) == 0xff0000
+                && window.pixel(8, 9) == 0x0000ff
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "terminal SGR cells, GPU glyphs or overlay are incorrect (green={green}, yellow={yellow})"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!renderer.terminal_needs_redraw());
+    }
+    eprintln!(
+        "direct terminal quads verified SGR backgrounds, MSDF glyph colors, atlas updates and egui overlay order"
+    );
 }
 
 #[cfg(feature = "sdf-validation")]
@@ -335,7 +432,7 @@ fn gui_overlay(
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             assert!(Instant::now() < deadline);
-            match renderer.draw_gui(colors, &frame).unwrap() {
+            match renderer.draw_gui(colors, &frame, false).unwrap() {
                 Outcome::Presented => break,
                 Outcome::Busy => thread::sleep(Duration::from_millis(1)),
                 Outcome::Reconfigure => renderer.resize(extent).unwrap(),

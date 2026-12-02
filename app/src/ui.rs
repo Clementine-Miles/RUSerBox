@@ -1,25 +1,40 @@
 //! Application layout and UI state. Vulkan consumes only the resulting paint data.
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use android_activity::{AndroidApp, ndk::configuration::UiModeNight};
 use ash::vk;
-use egui::{Color32, Context, Frame, RawInput, Rect, Ui, ViewportId, pos2, vec2};
+use egui::{Color32, Context, Event, Frame, RawInput, Rect, Ui, ViewportId, pos2, vec2};
 
 use crate::{
     graphics::{
         context::Result,
         gui::{GuiFrame, GuiTextures, MAX_TEXTURE_SIDE},
+        terminal::TerminalView,
     },
+    platform::ime::android::{Editor, copy_clipboard, read_clipboard},
     theme::{Accent, Brightness, Contrast, Family, Mode, Rgb, Surfaces, Theme},
 };
 
+mod keyboard;
 pub(crate) mod pointer;
+mod workspace;
+
+use workspace::{Field, Page, Target, WorkspaceUi};
 
 pub(crate) struct AppUi {
     context: Context,
     textures: GuiTextures,
-    frame: Option<Paint>,
+    frame: Option<Arc<Paint>>,
     pub pointer: pointer::Pointer,
+    workspace: WorkspaceUi,
+    keyboard: keyboard::Keyboard,
+    editor: Editor,
+    edit_target: Option<Target>,
+    selection: [usize; 2],
+    composing: bool,
     theme: Theme,
     started: Instant,
     next_repaint: Option<Instant>,
@@ -29,26 +44,33 @@ pub(crate) struct AppUi {
 pub(crate) struct Paint {
     pub colors: Surfaces,
     pub gui: GuiFrame,
+    pub terminal: Option<TerminalView>,
 }
 
 impl AppUi {
-    pub fn new() -> Self {
+    pub fn new(app: &AndroidApp) -> std::io::Result<Self> {
         let context = Context::default();
         for theme in [egui::Theme::Dark, egui::Theme::Light] {
             context.style_mut_of(theme, |style| {
                 style.spacing.interact_size.y = 42.0;
             });
         }
-        Self {
+        Ok(Self {
             context,
             textures: GuiTextures::default(),
             frame: None,
             pointer: pointer::Pointer::default(),
+            workspace: WorkspaceUi::new(app)?,
+            keyboard: keyboard::Keyboard::default(),
+            editor: Editor::default(),
+            edit_target: None,
+            selection: [0; 2],
+            composing: false,
             theme: Theme::default(),
             started: Instant::now(),
             next_repaint: None,
             focused: true,
-        }
+        })
     }
 
     pub fn invalidate(&mut self) {
@@ -60,9 +82,110 @@ impl AppUi {
             self.focused = focused;
             if !focused {
                 self.pointer.cancel();
+                self.workspace.clear_modifiers();
+                self.keyboard.reset();
             }
             self.invalidate();
         }
+    }
+
+    pub fn refresh(&mut self, visible: bool) -> bool {
+        let edited = self.drain_editor();
+        let updated = self.workspace.refresh(visible) || edited;
+        if updated {
+            self.invalidate();
+        }
+        updated
+    }
+
+    fn drain_editor(&mut self) -> bool {
+        let events = self.editor.drain();
+        let edited = !events.is_empty();
+        if let Some(target) = self.edit_target {
+            for event in events {
+                self.composing = self.workspace.apply_editor(&self.context, target, event);
+            }
+        }
+        edited
+    }
+
+    pub fn hide_editor(&mut self, app: &AndroidApp) {
+        self.drain_editor();
+        self.editor.close(app);
+        self.workspace.close_keyboard();
+        self.edit_target = None;
+        self.composing = false;
+        self.context.memory_mut(|memory| {
+            if let Some(focused) = memory.focused() {
+                memory.surrender_focus(focused);
+            }
+        });
+        self.invalidate();
+    }
+
+    fn sync_editor(&mut self, app: &AndroidApp) {
+        let target = self
+            .focused
+            .then(|| self.workspace.editor_target(&self.context))
+            .flatten();
+        if self.edit_target != target {
+            self.workspace.preedit.clear();
+            self.composing = false;
+            let result = match target {
+                Some(Target::Field(field)) => {
+                    let (text, selection) = self.workspace.editor_content(&self.context, field);
+                    self.selection = selection;
+                    self.editor
+                        .open(app, field.mode(), field.limit(), text, selection)
+                }
+                Some(Target::Terminal(_)) => self.editor.open(app, 3, 4096, "", [0; 2]),
+                None => {
+                    self.editor.close(app);
+                    Ok(())
+                }
+            };
+            if let Err(error) = result {
+                self.workspace.client.error = Some(format!("Keyboard unavailable: {error}"));
+            } else {
+                self.edit_target = target;
+            }
+        } else if let Some(Target::Field(field)) = target
+            && !self.composing
+        {
+            let (_, selection) = self.workspace.editor_content(&self.context, field);
+            if selection != self.selection {
+                let _ = self.editor.select(app, selection);
+                self.selection = selection;
+            }
+        }
+    }
+
+    pub fn key(&mut self, app: &AndroidApp, event: &android_activity::input::KeyEvent<'_>) -> bool {
+        use android_activity::input::{KeyAction, Keycode};
+        // The framework editor owns field mutations while its input lease is live.
+        if matches!(self.edit_target, Some(Target::Field(_)))
+            && !matches!(
+                event.key_code(),
+                Keycode::Tab | Keycode::Escape | Keycode::DpadUp | Keycode::DpadDown
+            )
+        {
+            return false;
+        }
+        let terminal = self.workspace.keys_target_terminal();
+        if !terminal && event.action() == KeyAction::Down && event.meta_state().ctrl_on() {
+            let clipboard = match event.key_code() {
+                Keycode::V => read_clipboard(app).ok().flatten().map(Event::Paste),
+                Keycode::C => Some(Event::Copy),
+                Keycode::X => Some(Event::Cut),
+                _ => None,
+            };
+            if let Some(clipboard) = clipboard {
+                self.keyboard.push(clipboard);
+                return true;
+            }
+        }
+        self.keyboard
+            .event(app, event, terminal, &mut self.workspace)
     }
 
     pub fn next_repaint(&self) -> Option<Duration> {
@@ -70,7 +193,13 @@ impl AppUi {
             .map(|deadline| deadline.saturating_duration_since(Instant::now()))
     }
 
-    pub fn paint(&mut self, app: &AndroidApp, extent: vk::Extent2D) -> Result<&Paint> {
+    pub fn is_current(&self, paint: &Arc<Paint>) -> bool {
+        self.frame
+            .as_ref()
+            .is_some_and(|frame| Arc::ptr_eq(frame, paint))
+    }
+
+    pub fn paint(&mut self, app: &AndroidApp, extent: vk::Extent2D) -> Result<Arc<Paint>> {
         if self.frame.is_none() || self.next_repaint().is_some_and(|d| d.is_zero()) {
             let now = Instant::now();
             let scale = density(app) * self.context.zoom_factor();
@@ -98,11 +227,13 @@ impl AppUi {
             self.context.set_theme(gui_theme);
             self.context
                 .set_visuals_of(gui_theme, visuals(gui_theme, palette.surfaces));
+            let mut events = self.pointer.take();
+            events.extend(self.keyboard.take());
             let mut input = RawInput {
                 screen_rect: Some(screen),
                 max_texture_side: Some(MAX_TEXTURE_SIDE),
                 time: Some((now - self.started).as_secs_f64()),
-                events: self.pointer.take(),
+                events,
                 focused: self.focused,
                 ..Default::default()
             };
@@ -113,15 +244,36 @@ impl AppUi {
                 .native_pixels_per_point = Some(density(app));
             let previous = self.theme;
             let output = self.context.run_ui(input, |ui| {
-                egui::Panel::bottom("appearance")
+                egui::Panel::top("application")
                     .resizable(false)
                     .frame(
                         Frame::new()
                             .fill(color(palette.surfaces.panel))
-                            .inner_margin(12),
+                            .inner_margin(8),
                     )
-                    .show(ui, |ui| appearance(ui, &mut self.theme));
+                    .show(ui, |ui| self.workspace.toolbar(ui));
+                match self.workspace.page {
+                    Page::Machines => self.workspace.machines(ui, app),
+                    Page::Workspace => self.workspace.terminal(ui, app, palette),
+                    Page::Settings => appearance(ui, &mut self.theme),
+                }
+                if let Some(error) = &self.workspace.client.error {
+                    egui::Panel::bottom("error")
+                        .resizable(false)
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(error).color(color(palette.status.error)));
+                        });
+                }
+                self.workspace.host_key_dialog(ui);
             });
+            if !matches!(self.edit_target, Some(Target::Field(Field::Password))) {
+                for command in &output.platform_output.commands {
+                    if let egui::OutputCommand::CopyText(text) = command {
+                        let _ = copy_clipboard(app, text);
+                    }
+                }
+            }
+            self.sync_editor(app);
             self.next_repaint = if self.theme != previous {
                 Some(now)
             } else {
@@ -131,12 +283,21 @@ impl AppUi {
                     .and_then(|root| now.checked_add(root.repaint_delay))
             };
             let gui = self.textures.frame(&self.context, output)?;
-            self.frame = Some(Paint {
+            let terminal = self.workspace.viewport().and_then(|viewport| {
+                Some(TerminalView {
+                    grid: self.workspace.client.snapshot()?,
+                    viewport,
+                    palette,
+                    selection: None,
+                })
+            });
+            self.frame = Some(Arc::new(Paint {
                 colors: palette.surfaces,
                 gui,
-            });
+                terminal,
+            }));
         }
-        Ok(self.frame.as_ref().unwrap())
+        Ok(self.frame.as_ref().unwrap().clone())
     }
 }
 

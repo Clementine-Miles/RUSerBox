@@ -230,6 +230,14 @@ The Android build composes egui appearance controls and the GPU SDF title in one
 - The egui texture test verified that a partial update preserves old pixels and the complete image seen by the prior frame. The Linux Vulkan presentation test used llvmpipe and Khronos synchronization validation. It read both overlay colors from the final swapchain image while retaining the existing SDF and resize checks.
 - Host Clippy with `sdf-validation` and Android-target Clippy passed. The ARM64 debug APK `193210` passed package verification. SHA-256 `9ffe235d806f7c622b9ea2c92f91ec1b5f6ad1d9cfc46ca82dae1baf368dc0ba`.
 
+## Interactive native workspace checkpoint
+
+The app connects the egui workspace to the authenticated SSH and Zellij services. The Android Keystore unlock is performed by a storage worker. The terminal viewport records GPU-generated multichannel glyphs, cursor shapes and cell colors into the same swapchain attachment as the egui controls. Android editor leases separate field edits from terminal preedit and commits.
+
+- Host Clippy and 16 app tests with `sdf-validation` passed, with 18 opt-in tests ignored in that run. Separate runs passed 17 OpenSSH cases and the Vulkan readback with Khronos synchronization validation. The pinned foot oracle passed three comparisons, including cursor styles and their replies. The atlas tests exercise abandonment, eviction protection and cursor composition.
+- Java compilation and API 33 DEX generation passed. ARM64 Clippy and the debug-signed APK `193211` passed package checks, including the new IME JNI export. APK SHA-256 `ed69c69c80f0ece6b5b5d5234281c8f1c8bdedb55af214f4e2dadff8685d047b`.
+- The Android path currently exposes password quick connect and remote Zellij. The multichannel shader is an initial field generator. Per-channel endpoint correction, color glyphs and the msdfgen reference comparison remain open. Neither the IME bridge nor the workspace was run on an Android device in this checkpoint.
+
 ## Remaining device checks
 
 The recorded runs had no Android device attached. Check installation and upgrade with the release signing lineage, Vulkan features and synchronization logs, rotation/background/resume, `uiMode`, physical keys and Chinese IME, accessibility, SAF, Android Keystore, cross-signature import and power-loss recovery. Release Vulkan support for devices without presentation fences remains open. [Graphics](GRAPHICS.md#presentation-completion)

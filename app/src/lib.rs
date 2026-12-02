@@ -11,6 +11,7 @@ mod platform {
     pub mod display;
     #[cfg(target_os = "android")]
     pub mod fonts;
+    pub mod ime;
     #[cfg(target_os = "android")]
     pub mod keystore;
     #[cfg(any(target_os = "android", all(test, unix)))]
@@ -35,7 +36,13 @@ fn android_main(app: android_activity::AndroidApp) {
     use android_activity::{InputStatus, MainEvent, PollEvent};
     let mut state = platform::window::WindowState::default();
     let mut presentation = platform::display::Presentation::new(&app);
-    let mut ui = ui::AppUi::new();
+    let mut ui = match ui::AppUi::new(&app) {
+        Ok(ui) => ui,
+        Err(error) => {
+            let _ = report_status(&app, &format!("Application runtime unavailable: {error}"));
+            return;
+        }
+    };
     let mut timeout = None;
     let mut running = true;
     while running {
@@ -47,13 +54,17 @@ fn android_main(app: android_activity::AndroidApp) {
             }
             PollEvent::Main(MainEvent::TerminateWindow { .. }) => state.set_window(false),
             PollEvent::Main(MainEvent::Resume { .. }) => state.set_resumed(true),
-            PollEvent::Main(MainEvent::Pause | MainEvent::Stop) => state.set_resumed(false),
+            PollEvent::Main(MainEvent::Pause | MainEvent::Stop) => {
+                ui.hide_editor(&app);
+                state.set_resumed(false);
+            }
             PollEvent::Main(MainEvent::GainedFocus) => {
                 ui.set_focus(true);
                 state.redraw();
             }
             PollEvent::Main(MainEvent::LostFocus) => {
                 ui.set_focus(false);
+                ui.hide_editor(&app);
                 state.redraw();
             }
             PollEvent::Main(
@@ -68,9 +79,14 @@ fn android_main(app: android_activity::AndroidApp) {
             PollEvent::Main(MainEvent::InputAvailable) => {
                 if let Ok(mut events) = app.input_events_iter() {
                     while events.next(|event| {
-                        if let InputEvent::MotionEvent(event) = event
-                            && ui.pointer.motion(event, ui::density(&app))
-                        {
+                        let handled = match event {
+                            InputEvent::MotionEvent(event) => {
+                                ui.pointer.motion(event, ui::density(&app))
+                            }
+                            InputEvent::KeyEvent(event) => ui.key(&app, event),
+                            _ => false,
+                        };
+                        if handled {
                             ui.invalidate();
                             state.redraw();
                             return InputStatus::Handled;
@@ -83,6 +99,9 @@ fn android_main(app: android_activity::AndroidApp) {
             _ => {}
         });
         if running {
+            if ui.refresh(state.can_render()) {
+                state.redraw();
+            }
             timeout = presentation.step(&app, &mut state, &mut ui);
         }
     }

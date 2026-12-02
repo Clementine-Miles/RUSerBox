@@ -11,6 +11,22 @@ use super::{
     all(test, target_os = "linux", feature = "sdf-validation")
 ))]
 use super::gui::{GuiFrame, GuiRenderer, TextureSet};
+#[cfg(any(
+    target_os = "android",
+    all(test, target_os = "linux", feature = "sdf-validation")
+))]
+use super::terminal::{TerminalRenderer, TerminalView};
+
+#[cfg(any(
+    target_os = "android",
+    all(test, target_os = "linux", feature = "sdf-validation")
+))]
+struct Layers<'a> {
+    #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
+    title: Option<&'a super::sdf::GlyphField>,
+    terminal: Option<(&'a mut TerminalRenderer, usize)>,
+    gui: Option<(&'a mut GuiRenderer, &'a GuiFrame, vk::Fence)>,
+}
 
 struct Frame {
     ctx: Arc<Context>,
@@ -80,16 +96,18 @@ pub enum Outcome {
 pub struct Renderer {
     chain: Option<Swapchain>,
     frames: [Frame; 2],
-    #[cfg(any(
-        target_os = "android",
-        all(test, target_os = "linux", feature = "sdf-validation")
-    ))]
+    #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
     glyph: Option<super::sdf::GlyphField>,
     #[cfg(any(
         target_os = "android",
         all(test, target_os = "linux", feature = "sdf-validation")
     ))]
     gui: Option<GuiRenderer>,
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", feature = "sdf-validation")
+    ))]
+    terminal: Option<TerminalRenderer>,
     pub ctx: Arc<Context>,
     surface: Surface,
     frame: usize,
@@ -116,34 +134,26 @@ impl Renderer {
         let renderer = Self {
             chain,
             frames,
-            #[cfg(any(
-                target_os = "android",
-                all(test, target_os = "linux", feature = "sdf-validation")
-            ))]
+            #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
             glyph: None,
             #[cfg(any(
                 target_os = "android",
                 all(test, target_os = "linux", feature = "sdf-validation")
             ))]
             gui: None,
+            #[cfg(any(
+                target_os = "android",
+                all(test, target_os = "linux", feature = "sdf-validation")
+            ))]
+            terminal: None,
             ctx,
             surface,
             frame: 0,
         };
-        #[cfg(target_os = "android")]
-        let renderer = {
-            let mut renderer = renderer;
-            let title = super::preview::title(renderer.ctx.clone())?;
-            renderer.set_glyph(title)?;
-            renderer
-        };
         Ok(renderer)
     }
 
-    #[cfg(any(
-        target_os = "android",
-        all(test, target_os = "linux", feature = "sdf-validation")
-    ))]
+    #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
     pub(super) fn set_glyph(&mut self, mut glyph: super::sdf::GlyphField) -> Result<()> {
         if self.glyph.is_some() {
             self.drain()?;
@@ -159,12 +169,16 @@ impl Renderer {
     pub fn resize(&mut self, window: vk::Extent2D) -> Result<()> {
         self.release_swapchain()?;
         let chain = Swapchain::new(self.ctx.clone(), &self.surface, window)?;
+        #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
+        if let (Some(glyph), Some(chain)) = (&mut self.glyph, &chain) {
+            glyph.set_format(chain.format)?;
+        }
         #[cfg(any(
             target_os = "android",
             all(test, target_os = "linux", feature = "sdf-validation")
         ))]
-        if let (Some(glyph), Some(chain)) = (&mut self.glyph, &chain) {
-            glyph.set_format(chain.format)?;
+        if let (Some(terminal), Some(chain)) = (&mut self.terminal, &chain) {
+            terminal.set_format(chain.format)?;
         }
         self.chain = chain;
         Ok(())
@@ -234,6 +248,45 @@ impl Renderer {
             .upload(&self.ctx, self.frames[0].pool, textures)
     }
 
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", feature = "sdf-validation")
+    ))]
+    pub fn terminal_ready(&self, view: &TerminalView) -> bool {
+        self.chain.is_none()
+            || self
+                .terminal
+                .as_ref()
+                .is_some_and(|terminal| terminal.ready(view))
+    }
+
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", feature = "sdf-validation")
+    ))]
+    pub fn prepare_terminal(&mut self, view: TerminalView) -> Result<()> {
+        let Some(chain) = &self.chain else {
+            return Ok(());
+        };
+        if self.terminal.is_none() {
+            self.terminal = Some(TerminalRenderer::new(self.ctx.clone())?);
+        }
+        let terminal = self.terminal.as_mut().unwrap();
+        terminal.set_format(chain.format)?;
+        terminal.prepare(view);
+        Ok(())
+    }
+
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", feature = "sdf-validation")
+    ))]
+    pub fn terminal_needs_redraw(&self) -> bool {
+        self.terminal
+            .as_ref()
+            .is_some_and(TerminalRenderer::needs_redraw)
+    }
+
     #[cfg(test)]
     pub fn draw(&mut self, colors: crate::theme::Surfaces) -> Result<Outcome> {
         self.draw_inner(
@@ -242,7 +295,7 @@ impl Renderer {
                 target_os = "android",
                 all(target_os = "linux", feature = "sdf-validation")
             ))]
-            None,
+            (None, false),
         )
     }
 
@@ -250,8 +303,13 @@ impl Renderer {
         target_os = "android",
         all(test, target_os = "linux", feature = "sdf-validation")
     ))]
-    pub fn draw_gui(&mut self, colors: crate::theme::Surfaces, gui: &GuiFrame) -> Result<Outcome> {
-        self.draw_inner(colors, Some(gui))
+    pub fn draw_gui(
+        &mut self,
+        colors: crate::theme::Surfaces,
+        gui: &GuiFrame,
+        terminal: bool,
+    ) -> Result<Outcome> {
+        self.draw_inner(colors, (Some(gui), terminal))
     }
 
     fn draw_inner(
@@ -261,7 +319,7 @@ impl Renderer {
             target_os = "android",
             all(test, target_os = "linux", feature = "sdf-validation")
         ))]
-        gui_frame: Option<&GuiFrame>,
+        (gui_frame, draw_terminal): (Option<&GuiFrame>, bool),
     ) -> Result<Outcome> {
         let Some(chain) = &self.chain else {
             return Ok(Outcome::ZeroExtent);
@@ -316,12 +374,16 @@ impl Renderer {
                     target_os = "android",
                     all(test, target_os = "linux", feature = "sdf-validation")
                 ))]
-                self.glyph.as_ref(),
-                #[cfg(any(
-                    target_os = "android",
-                    all(test, target_os = "linux", feature = "sdf-validation")
-                ))]
-                overlay,
+                Layers {
+                    #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
+                    title: (!draw_terminal).then_some(self.glyph.as_ref()).flatten(),
+                    terminal: self
+                        .terminal
+                        .as_mut()
+                        .filter(|_| draw_terminal)
+                        .map(|terminal| (terminal, slot)),
+                    gui: overlay,
+                },
             );
             if let Err(error) = recorded {
                 // A failed encoder still owns an acquired image. Consume the
@@ -348,12 +410,18 @@ impl Renderer {
                 .command_buffers(&cmds)
                 .signal_semaphores(&signal);
             dev.queue_submit(self.ctx.graphics, &[submit], frame.fence)?;
+            #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
+            if let Some(glyph) = &mut self.glyph
+                && !draw_terminal
+            {
+                glyph.submitted();
+            }
             #[cfg(any(
                 target_os = "android",
                 all(test, target_os = "linux", feature = "sdf-validation")
             ))]
-            if let Some(glyph) = &mut self.glyph {
-                glyph.submitted();
+            if draw_terminal && let Some(terminal) = &mut self.terminal {
+                terminal.submitted();
             }
             self.frame = next_slot;
             let fences = [frame.present_fence];
@@ -392,12 +460,7 @@ fn record(
         target_os = "android",
         all(test, target_os = "linux", feature = "sdf-validation")
     ))]
-    glyph: Option<&super::sdf::GlyphField>,
-    #[cfg(any(
-        target_os = "android",
-        all(test, target_os = "linux", feature = "sdf-validation")
-    ))]
-    gui: Option<(&mut GuiRenderer, &GuiFrame, vk::Fence)>,
+    mut layers: Layers<'_>,
 ) -> Result<()> {
     let barrier = vk::ImageMemoryBarrier::default()
         .image(chain.images[index])
@@ -436,19 +499,20 @@ fn record(
             .render_area(vk::Rect2D::default().extent(chain.size))
             .layer_count(1)
             .color_attachments(&attachments);
-        #[cfg(any(
-            target_os = "android",
-            all(test, target_os = "linux", feature = "sdf-validation")
-        ))]
-        if let Some(glyph) = glyph {
+        #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
+        if let Some(glyph) = layers.title {
             glyph.generate(cmd);
         }
-        dev.cmd_begin_rendering(cmd, &info);
         #[cfg(any(
             target_os = "android",
             all(test, target_os = "linux", feature = "sdf-validation")
         ))]
-        if let Some(glyph) = glyph {
+        if let Some((terminal, slot)) = &mut layers.terminal {
+            terminal.record_compute(cmd, *slot)?;
+        }
+        dev.cmd_begin_rendering(cmd, &info);
+        #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
+        if let Some(glyph) = layers.title {
             glyph.draw(
                 cmd,
                 chain.size,
@@ -459,7 +523,14 @@ fn record(
             target_os = "android",
             all(test, target_os = "linux", feature = "sdf-validation")
         ))]
-        if let Some((gui, data, fence)) = gui {
+        if let Some((terminal, slot)) = layers.terminal {
+            terminal.record_draw(cmd, slot, chain.size);
+        }
+        #[cfg(any(
+            target_os = "android",
+            all(test, target_os = "linux", feature = "sdf-validation")
+        ))]
+        if let Some((gui, data, fence)) = layers.gui {
             gui.record(cmd, chain.size, fence, data)?;
         }
         dev.cmd_end_rendering(cmd);
@@ -487,7 +558,7 @@ pub(super) fn is_srgb(format: vk::Format) -> bool {
     )
 }
 
-fn attachment_rgb(format: vk::Format, rgb: [u8; 3]) -> [f32; 3] {
+pub(super) fn attachment_rgb(format: vk::Format, rgb: [u8; 3]) -> [f32; 3] {
     // sRGB attachments encode linear input. UNORM attachments take display values.
     let linearize = is_srgb(format);
     rgb.map(|channel| {
