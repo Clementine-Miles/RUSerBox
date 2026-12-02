@@ -248,6 +248,12 @@ shell exit and durable password-change revocation of live sessions and tickets.
 Package-scoped Clippy passed with warnings denied. Retained-session attachment
 and the Android Monitor terminal client remain open.
 
+## Integrated native checkpoint
+
+The code revision `723b2d8111b1ac689e9e4e2c181f1b3fa92968be` passed the Rust workspace suite with 1,485 tests passed and 34 ignored. Workspace Clippy completed with warnings denied. Cargo reports a future Rust compatibility warning in the transitive `proc-macro-error2` dependency.
+
+The ARM64 debug APK `193211` passed manifest, DEX, JNI, signature and ELF/ZIP alignment checks. SHA-256 `79f1bb01fcb73bae60fc1d4d47dae1737d666412928380a0f8801ae294c20f9e`. The Android and Linux Monitor normal dependency closures contain no SQLite or Flutter runtime. The Monitor closure contains no Android, egui or Vulkan dependency.
+
 ## Remaining device checks
 
 The recorded runs had no Android device attached. Check installation and upgrade with the release signing lineage, Vulkan features and synchronization logs, rotation/background/resume, `uiMode`, physical keys and Chinese IME, accessibility, SAF, Android Keystore, cross-signature import and power-loss recovery. Release Vulkan support for devices without presentation fences remains open. [Graphics](GRAPHICS.md#presentation-completion)
