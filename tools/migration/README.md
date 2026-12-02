@@ -1,6 +1,6 @@
 # Check an encrypted v44 snapshot
 
-`ruserbox-check-v44` reads a detached, password-protected migration export from the Flutter Backup screen. It checks the schema version and minimum reader, copies settings, private keys, SSH and Monitor host configuration, tags, transport passwords and ordered SSH jump links into a temporary encrypted redb store, then reopens it and compares the values and references. It skips retired AI, remote-desktop and widget settings. It keeps the wrapping key in memory for the check and prints counts. Other host children, credentials, sync history and installed-database activation have separate migration work.
+`ruserbox-check-v44` reads a detached, password-protected migration export from the Flutter Backup screen. It checks the schema version and minimum reader, copies settings, private keys, SSH and Monitor host configuration, tags, transport passwords, ordered SSH jump links and port forwards into a temporary encrypted redb store, then reopens it and compares the values and references. It skips retired AI, remote-desktop and widget settings. It keeps the wrapping key in memory for the check and retains the report format expected by the pinned fixtures. The forward check verifies stable IDs, host references, nullable endpoints, signed port values, kind names, timestamps and revisions. Other host children, credentials, sync history and installed-database activation have separate migration work.
 
 ## Build on Linux
 

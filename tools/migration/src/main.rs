@@ -1,4 +1,5 @@
 //! Run on a private v44 encrypted export. Only this host executable links SQLite3MC.
+mod forwards;
 mod jumps;
 mod profiles;
 
@@ -270,6 +271,7 @@ fn check(path: &Path, password: &[u8]) -> Result<(), &'static str> {
     })?;
     let hosts = profiles::copy(&source, &store)?;
     let jump_count = jumps::copy(&source, &store)?;
+    let forward_count = forwards::copy(&source, &store)?;
     drop(store);
     let store = ClientStore::open(&client, &provider).map_err(|_| "cannot reopen trial store")?;
     settings(&source, |key, value| {
@@ -306,6 +308,7 @@ fn check(path: &Path, password: &[u8]) -> Result<(), &'static str> {
     })?;
     profiles::verify(&source, &store, hosts)?;
     jumps::verify(&source, &store, jump_count)?;
+    forwards::verify(&source, &store, forward_count)?;
     println!(
         "Verified {count} v44 settings and timestamps in a reopened redb staging database ({skipped} excluded as retired)."
     );

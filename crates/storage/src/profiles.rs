@@ -8,7 +8,9 @@ use crate::{
     record::{RecordType, validate_name},
 };
 
+mod forwards;
 mod jumps;
+pub use forwards::PortForward;
 pub use jumps::{HostJump, MAX_HOST_JUMPS};
 
 const HOSTS: TableDefinition<&str, &[u8]> = TableDefinition::new("host_profiles");
@@ -404,5 +406,53 @@ mod tests {
         assert!(store.host_profile("a").unwrap().unwrap() == profile("a"));
         store.import_host_jumps("a", &[]).unwrap();
         assert!(store.host_jumps("a").unwrap().is_empty());
+    }
+
+    #[test]
+    fn port_forward_import_preserves_host_relationship_and_exact_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.redb");
+        let provider = HostProvider([11; 32]);
+        let store = ClientStore::create(&path, &provider).unwrap();
+        let mut forward = PortForward {
+            id: "stable-forward-id".into(),
+            host_id: "host-a".into(),
+            name: "转发".into(),
+            kind: "dynamic".into(),
+            local_host: None,
+            local_port: 0,
+            remote_host: Some("".into()),
+            remote_port: None,
+            updated_at: 1_700_000_000_123,
+            rev: 13,
+        };
+        assert_eq!(store.port_forward_count().unwrap(), 0);
+        assert!(matches!(
+            store.import_port_forward(&forward),
+            Err(Error::PortForwardHost)
+        ));
+        let mut owner = host("host-a");
+        owner.ssh.password_id = None;
+        store.put_host_profile(&owner).unwrap();
+        store.import_port_forward(&forward).unwrap();
+        store.import_port_forward(&forward).unwrap();
+        let kind = std::mem::replace(&mut forward.kind, "unsupported".into());
+        assert!(matches!(
+            store.import_port_forward(&forward),
+            Err(Error::PortForwardKind)
+        ));
+        forward.kind = kind;
+        let host_id = std::mem::replace(&mut forward.host_id, "missing".into());
+        assert!(matches!(
+            store.import_port_forward(&forward),
+            Err(Error::PortForwardHost)
+        ));
+        forward.host_id = host_id;
+        drop(store);
+
+        let store = ClientStore::open(&path, &provider).unwrap();
+        assert_eq!(store.port_forward_count().unwrap(), 1);
+        assert_eq!(store.port_forward(&forward.id).unwrap(), Some(forward));
+        assert!(store.host_profile(&owner.id).unwrap().unwrap() == owner);
     }
 }
