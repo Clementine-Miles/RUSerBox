@@ -122,3 +122,26 @@ fn stale_identity_and_required_jump_block_saved_login_resolution() {
         "This machine requires an SSH jump route"
     );
 }
+
+#[test]
+fn forgetting_saved_password_keeps_endpoint_pins_and_requires_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = ClientStore::create(&dir.path().join("client.redb"), &TestDevice::default()).unwrap();
+    let saved = save(&db, draft("known machine", Some("fixture password"))).unwrap();
+    let endpoint = crate::services::endpoint(&saved.ssh.as_ref().unwrap().endpoint.host);
+    db.remember_host_key(endpoint, "ssh-ed25519", b"test public key")
+        .unwrap();
+    let updated = forget_password(&db, saved.clone()).unwrap();
+    assert_eq!(updated.id, saved.id);
+    assert!(
+        matches!(db.host_key(endpoint, "ssh-ed25519").unwrap(), Some(key) if key == b"test public key")
+    );
+    assert_eq!(db.credential_count().unwrap(), 0);
+    assert!(login(&db, saved.clone(), None).is_err());
+    assert!(forget_password(&db, saved).is_err());
+    assert!(login(&db, updated.clone(), None).is_err());
+    let (_, login) = login(&db, updated, Some(Zeroizing::new("typed".into()))).unwrap();
+    assert!(
+        matches!(login.credential, Credential::Password(password) if password.as_str() == "typed")
+    );
+}

@@ -91,6 +91,12 @@ pub enum Error {
     CredentialReference,
     #[error("host profile ID already exists")]
     HostAlreadyExists,
+    #[error("host profile does not exist")]
+    HostMissing,
+    #[error("host profile changed during review")]
+    HostRevisionChanged,
+    #[error("host profile revision is exhausted")]
+    HostRevisionExhausted,
     #[error("credential ID already exists")]
     CredentialAlreadyExists,
     #[error("SSH jump owner or target profile does not exist")]

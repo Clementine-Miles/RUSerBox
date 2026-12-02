@@ -61,6 +61,10 @@ references in the same transaction. The repository can create a host with
 its new password atomically and list host profiles in pages of up to 32.
 Port forwards and jump links check host references before committing.
 
+Forgetting a saved SSH password checks the reviewed host revision, detaches
+the password from that host and removes the credential when its last
+reference is gone. These operations share one redb writer transaction.
+
 The private-key name index uses HMAC-SHA256 with a database-specific HKDF key.
 The repository checks the authenticated name on lookup and updates the index
 and record in a single transaction.

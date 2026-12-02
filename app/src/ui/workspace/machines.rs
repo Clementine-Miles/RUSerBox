@@ -20,7 +20,7 @@ impl WorkspaceUi {
             }
             return;
         }
-        if let Some(host) = self.client.newest_host.take() {
+        if let Some(host) = self.client.updated_host.take() {
             self.show_host(ui, Some(host));
         }
         ScrollArea::vertical().show(ui, |ui| {
@@ -91,12 +91,21 @@ impl WorkspaceUi {
             return;
         };
         ui.label(endpoint.label());
-        if *remembered
-            && ui
-                .checkbox(&mut self.use_remembered_password, "Use stored SSH password")
-                .changed()
-        {
-            drop(self.form.take_password(ui));
+        if *remembered {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .checkbox(&mut self.use_remembered_password, "Use stored SSH password")
+                    .changed()
+                {
+                    drop(self.form.take_password(ui));
+                }
+                if ui
+                    .add_enabled(!self.client.storage_busy(), Button::new("Forget password"))
+                    .clicked()
+                {
+                    self.forget_host = Some(host.clone());
+                }
+            });
         }
         let enter_password = !remembered || !self.use_remembered_password;
         if enter_password {
@@ -187,6 +196,36 @@ impl WorkspaceUi {
                 memory.surrender_focus(id);
             }
         });
+    }
+
+    pub fn password_dialog(&mut self, ui: &Ui) {
+        let Some(host) = &self.forget_host else {
+            return;
+        };
+        let response =
+            egui::Modal::new(egui::Id::new("forget_ssh_password")).show(ui.ctx(), |ui| {
+                ui.heading("Forget saved SSH password?");
+                ui.label(&host.name);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        Some(false)
+                    } else if ui
+                        .add_enabled(!self.client.storage_busy(), Button::new("Forget"))
+                        .clicked()
+                    {
+                        Some(true)
+                    } else {
+                        None
+                    }
+                })
+                .inner
+            });
+        if response.inner == Some(true) {
+            let host = self.forget_host.take().unwrap();
+            self.client.forget_password(host);
+        } else if response.inner == Some(false) || response.should_close() {
+            self.forget_host = None;
+        }
     }
 
     fn enter_workspace(&mut self) {

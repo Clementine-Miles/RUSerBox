@@ -31,6 +31,8 @@ saved machine can use an entered password or a password explicitly stored
 in the encrypted repository. Each saved machine has its own pin scope.
 Quick connect uses an endpoint-scoped namespace. The storage worker checks
 the saved identity and connection policy before loading a credential.
+Use **Forget password** on a saved machine to return it to per-connection
+password entry. [Credential retention](STORAGE.md#settings-hosts-and-credentials)
 
 First-use prompts identify the profile, endpoint, port, SSH algorithm and SHA256 fingerprint. Authentication follows explicit confirmation and a durable pin. Reconnects prefer pinned algorithms. A mismatch, store error or disposed prompt ends the attempt. [Stored pins](STORAGE.md#ssh-host-pins)
 

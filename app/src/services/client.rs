@@ -46,7 +46,7 @@ pub(crate) struct Client {
     repaint: Arc<Repaint>,
     repository: Repository,
     pub hosts: HostPage,
-    pub newest_host: Option<SavedHost>,
+    pub updated_host: Option<SavedHost>,
     pub persisted_theme: Option<Result<Theme, String>>,
     workspace: Option<Workspace>,
     tabs: BTreeMap<TabId, Tab>,
@@ -146,7 +146,7 @@ impl Client {
             repository: Repository::new(executor, repaint.clone()),
             repaint,
             hosts: HostPage::default(),
-            newest_host: None,
+            updated_host: None,
             persisted_theme: None,
             workspace: None,
             tabs: BTreeMap::new(),
@@ -186,6 +186,10 @@ impl Client {
         self.submit(Work::Save(host))
     }
 
+    pub fn forget_password(&mut self, host: SavedHost) {
+        self.submit(Work::ForgetPassword(host));
+    }
+
     pub fn save_appearance(&mut self, theme: Theme) {
         self.submit(Work::SaveAppearance(theme));
     }
@@ -220,8 +224,8 @@ impl Client {
                     self.load_hosts(None);
                 }
                 Ok(Update::List(page)) => self.hosts = page,
-                Ok(Update::Saved(host)) => {
-                    self.newest_host = Some(host);
+                Ok(Update::HostUpdated(host)) => {
+                    self.updated_host = Some(host);
                     self.load_hosts(None);
                 }
                 Ok(Update::Connect(name, login, program)) => {

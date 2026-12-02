@@ -278,7 +278,11 @@ impl AppUi {
                             ui.label(egui::RichText::new(error).color(color(palette.status.error)));
                         });
                 }
-                self.workspace.host_key_dialog(ui);
+                if self.workspace.client.prompt.is_some() {
+                    self.workspace.host_key_dialog(ui);
+                } else {
+                    self.workspace.password_dialog(ui);
+                }
             });
             if !matches!(self.edit_target, Some(Target::Field(Field::Password))) {
                 for command in &output.platform_output.commands {

@@ -33,6 +33,7 @@ pub(super) struct WorkspaceUi {
     form: HostForm,
     selected_host: Option<SavedHost>,
     use_remembered_password: bool,
+    forget_host: Option<SavedHost>,
     modifiers: Modifiers,
     viewport: Option<TerminalViewport>,
     keyboard_open: bool,
@@ -69,6 +70,7 @@ impl WorkspaceUi {
             },
             selected_host: None,
             use_remembered_password: true,
+            forget_host: None,
             modifiers: Modifiers::default(),
             viewport: None,
             keyboard_open: false,
@@ -295,7 +297,7 @@ impl WorkspaceUi {
     }
 
     pub fn editor_target(&self, ctx: &Context) -> Option<Target> {
-        if self.client.prompt.is_some() {
+        if self.client.prompt.is_some() || self.forget_host.is_some() {
             return None;
         }
         match self.page {

@@ -61,7 +61,13 @@ The Conduit design reference is `9cd2ff9174e4ee8e9f0679d1da6aa4aa0edcf742`.
   Monitor test provisions and starts a service from TOML and checks retention
   through the protocol. A separate Linux release build served verified HTTPS
   with relative certificate paths and an 11-day retention setting. The release
-  binary SHA-256 was `72f6b6966fc31e08e4cb75aefde2388a8553e1a81bf55db1f7fbea6b671f4b26`.
+  binary SHA-256 was `72f6b6966fc31e08e4cb75aefde2388a8553e1a81bf55db1f7fbea6b671f4b26`. [GitHub Actions](https://github.com/Clementine-Miles/RUSerBox/actions/runs/46996176454)
+- The saved password removal checkpoint passed 1,496 workspace tests with 33
+  ignored by default, 16 separate OpenSSH tests and host and Android Clippy.
+  The new regression tests verify shared-credential retention, last-reference
+  removal across reopening, stale revision refusal and preserved host pins.
+  The verified ARM64 debug APK `193214` had SHA-256
+  `68b7dfd7d15de724d0c46427c9bfad46fe9b08597cfc900d6f485ff854f1718a`.
 
 Native package reproducibility across clean checkouts remains open. A previous
 comparison found differences in three `android-activity` Java API initializers

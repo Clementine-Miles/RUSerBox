@@ -13,6 +13,7 @@ use crate::{
 
 mod forwards;
 mod jumps;
+mod passwords;
 pub use forwards::PortForward;
 pub use jumps::{HostJump, MAX_HOST_JUMPS};
 
@@ -459,6 +460,57 @@ mod tests {
             (stored.secret.as_str(), stored.updated_at, stored.rev),
             ("test secret bytes", 175, 2)
         );
+    }
+
+    #[test]
+    fn forgetting_a_password_reclaims_only_the_last_reference() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.redb");
+        let provider = HostProvider([17; 32]);
+        let store = ClientStore::create(&path, &provider).unwrap();
+        let credential = Credential {
+            id: "shared".into(),
+            kind: CredentialKind::SshPassword,
+            secret: Zeroizing::new("retained fixture credential".into()),
+            updated_at: 170,
+            rev: 1,
+        };
+        store
+            .create_host_profile(&host("a"), Some(&credential))
+            .unwrap();
+        store.create_host_profile(&host("b"), None).unwrap();
+        let a = store.forget_ssh_password("a", 3, 201).unwrap();
+        assert_eq!((a.id.as_str(), a.rev, a.updated_at), ("a", 4, 201));
+        assert!(a.ssh.password_id.is_none());
+        assert!(matches!(
+            store.forget_ssh_password("a", 3, 202),
+            Err(Error::HostRevisionChanged)
+        ));
+        assert!(store.credential("shared").unwrap().is_some());
+        assert_eq!(
+            store
+                .host_profile("b")
+                .unwrap()
+                .unwrap()
+                .ssh
+                .password_id
+                .as_deref(),
+            Some("shared")
+        );
+        assert_eq!(
+            store.forget_ssh_password("a", 4, 300).unwrap().updated_at,
+            201
+        );
+
+        store.forget_ssh_password("b", 3, 210).unwrap();
+        drop(store);
+        let reopened = ClientStore::open(&path, &provider).unwrap();
+        assert!(reopened.credential("shared").unwrap().is_none());
+        for id in ["a", "b"] {
+            let host = reopened.host_profile(id).unwrap().unwrap();
+            assert!(host.ssh.password_id.is_none());
+            assert_eq!(host.rev, 4);
+        }
     }
 
     #[test]

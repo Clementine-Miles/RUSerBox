@@ -57,6 +57,7 @@ pub(crate) struct SavedHost {
     pub id: String,
     pub name: String,
     pub ssh: Option<DirectSsh>,
+    revision: i64,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -85,6 +86,7 @@ impl SavedHost {
             id: profile.id,
             name: profile.name,
             ssh,
+            revision: profile.rev,
         }
     }
 }
@@ -199,7 +201,7 @@ pub(crate) fn login(
         .map_err(storage_error)?
         .ok_or("The saved machine was removed")?;
     let ssh = direct_ssh(&profile).ok_or("This machine requires a different connection policy")?;
-    if selected.ssh.as_ref() != Some(&ssh) {
+    if profile.rev != selected.revision || selected.ssh.as_ref() != Some(&ssh) {
         return Err("The machine changed. Select it again before connecting".into());
     }
     // Never dial a saved target directly if its profile requires jump hosts.
@@ -223,6 +225,16 @@ pub(crate) fn login(
         (None, None) => return Err("Enter the SSH password".into()),
     };
     Ok((profile.name, ssh.endpoint.login(password)))
+}
+
+pub(crate) fn forget_password(
+    store: &ClientStore,
+    selected: SavedHost,
+) -> Result<SavedHost, String> {
+    store
+        .forget_ssh_password(&selected.id, selected.revision, super::timestamp_millis()?)
+        .map(SavedHost::from_profile)
+        .map_err(storage_error)
 }
 
 fn random_id(prefix: &str) -> Result<String, String> {

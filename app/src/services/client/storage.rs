@@ -22,6 +22,7 @@ use crate::{
 pub(super) enum Work {
     List(Option<String>),
     Save(NewHost),
+    ForgetPassword(SavedHost),
     Connect(SavedHost, Option<Zeroizing<String>>, Program),
     SaveAppearance(Theme),
 }
@@ -29,7 +30,7 @@ pub(super) enum Work {
 pub(super) enum Update {
     Opened(Arc<ClientStore>, Result<Theme, String>),
     List(HostPage),
-    Saved(SavedHost),
+    HostUpdated(SavedHost),
     Connect(String, Login, Program),
     AppearanceSaved(Theme),
 }
@@ -91,7 +92,10 @@ impl Repository {
         let preparing_connection = matches!(work, Work::Connect(..));
         self.launch(preparing_connection, move || match work {
             Work::List(after) => hosts::page(&store, after).map(Update::List),
-            Work::Save(new) => hosts::save(&store, new).map(Update::Saved),
+            Work::Save(new) => hosts::save(&store, new).map(Update::HostUpdated),
+            Work::ForgetPassword(host) => {
+                hosts::forget_password(&store, host).map(Update::HostUpdated)
+            }
             Work::Connect(host, password, program) => hosts::login(&store, host, password)
                 .map(|(name, login)| Update::Connect(name, login, program)),
             Work::SaveAppearance(theme) => {
