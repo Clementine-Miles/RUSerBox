@@ -10,6 +10,8 @@ import tempfile
 from pathlib import Path
 from zipfile import ZipFile
 
+from native_toolchain import ROOT, android_toolchain
+
 
 def output(*args):
     return subprocess.check_output(args, text=True)
@@ -22,9 +24,9 @@ def require(condition, message):
 
 def verify(apk):
     sdk = Path(os.environ["ANDROID_HOME"])
-    pins = Path(__file__).resolve().parents[1] / "android"
-    build_tools = sdk / "build-tools" / (pins / "build-tools-version.txt").read_text().strip()
-    ndk = Path(os.environ.get("ANDROID_NDK_HOME", sdk / "ndk" / (pins / "ndk-version.txt").read_text().strip()))
+    pins = android_toolchain()
+    build_tools = sdk / "build-tools" / pins["build_tools"]
+    ndk = Path(os.environ.get("ANDROID_NDK_HOME") or sdk / "ndk" / pins["ndk"])
     readelf, = ndk.glob("toolchains/llvm/prebuilt/*/bin/llvm-readelf")
     subprocess.run([build_tools / "apksigner", "verify", apk], check=True)
     subprocess.run([build_tools / "zipalign", "-c", "-P", "16", "4", apk], check=True)
@@ -51,7 +53,7 @@ def verify(apk):
         if int(package[1]) >= 193206:
             notice = "JetBrainsMono-Nerd-Font-LICENSE.txt"
             archived_notice = f"assets/notices/{notice}"
-            license_file = pins.parent / "assets" / "fonts" / notice
+            license_file = ROOT / "assets" / "fonts" / notice
             require(archived_notice in members, "Bundled font notice is missing")
             require(archive.read(archived_notice) == license_file.read_bytes(), "Bundled font notice differs from source")
         require("classes.dex" in members, "Missing Android bytecode")

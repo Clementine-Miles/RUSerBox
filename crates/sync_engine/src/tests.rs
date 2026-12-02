@@ -852,15 +852,3 @@ fn a_batch_reads_back_and_a_bad_one_is_unreadable() {
     assert!(matches!(crate::engine::parse(&crate::engine::gzip(br#"{"v":0,"ops":[]}"#).unwrap()), Err(Error::Unreadable(_))));
     assert!(matches!(crate::engine::parse(b"plain"), Err(Error::Unreadable(_))));
 }
-
-// What the Dart engine wrote reads here: the batch shape as `jsonEncode`
-// wrote it, keys in its order.
-#[test]
-fn a_dart_batch_reads() {
-    let json = br#"{"v":2,"ops":[{"c":"kv:setting","id":"theme","h":"0192f3a1b2c30000000000000000002a","d":"dark"},{"c":"server","id":"s1","h":"0192f3a1b2c30001000000000000002a","d":null}]}"#;
-    let (ops, _) = crate::engine::parse(&crate::engine::gzip(json).unwrap()).unwrap();
-    assert_eq!(ops.len(), 2);
-    assert_eq!(ops[0].d, Some(json!("dark")));
-    assert_eq!(ops[1].d, None);
-    assert_eq!(ops[1].h.device, 42);
-}

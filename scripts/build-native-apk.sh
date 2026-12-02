@@ -4,12 +4,13 @@ repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd -- "$repo_dir"
 
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK directory}"
-: "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to the pinned NDK directory}"
 : "${JAVA_HOME:?Set JAVA_HOME to the JDK directory}"
 
+toolchain="$(python3 scripts/native_toolchain.py build_tools ndk)"
+read -r build_tools ndk_version <<< "$toolchain"
+export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/$ndk_version}"
 # cargo-ndk prefers HOME and cargo-apk2's ndk-build2 prefers ROOT.
 export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
-build_tools="$(tr -d '[:space:]' < android/build-tools-version.txt)"
 shader_tools="$ANDROID_NDK_HOME/shader-tools/linux-x86_64"
 export RUSERBOX_GLSLC="${RUSERBOX_GLSLC:-$shader_tools/glslc}"
 export RUSERBOX_SPIRV_VAL="${RUSERBOX_SPIRV_VAL:-$shader_tools/spirv-val}"

@@ -2,24 +2,24 @@
 
 ## Supported versions
 
-Fixes go into the latest release of the Android app only. Before reporting, check that the issue still happens on the [latest release](https://github.com/Clementine-Miles/RUSerBox/releases/latest).
+Fixes target the current Rust Android and Linux Monitor sources. Include the affected commit or release. [Releases](https://github.com/Clementine-Miles/RUSerBox/releases)
 
 ## Reporting a vulnerability
 
-Report it privately through GitHub: **[Report a vulnerability](https://github.com/Clementine-Miles/RUSerBox/security/advisories/new)** (the repository's Security tab). Do not open a public issue, pull request or discussion for it.
+Report vulnerabilities privately through the repository's Security tab. [Report a vulnerability](https://github.com/Clementine-Miles/RUSerBox/security/advisories/new)
 
-Include:
+Include these details in your report.
 
-- the affected component: the app's Dart, Kotlin or Rust code;
-- the version, and how the server is reached (SSH, Monitor agent or both);
-- steps to reproduce, and what an attacker gains;
-- a proof of concept, if you have one.
+- The affected Android, Monitor or shared Rust component
+- The version and affected transport, such as SSH or Monitor HTTPS
+- Reproduction steps and the impact
+- A proof of concept if available
 
 The report stays private until a fix is released. Credit is given in the advisory unless you ask otherwise.
 
 ## Scope
 
-In scope: this repository's Android app and its Rust crates. The Monitor agent is a separate project.
+This policy covers the repository's Android app, Linux Monitor service and shared Rust crates.
 
 Out of scope:
 

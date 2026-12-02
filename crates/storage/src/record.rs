@@ -16,16 +16,16 @@ const FORMAT: u8 = 1;
 const ARCHIVE: u16 = 1;
 const TAG: usize = 16;
 const MAX_ARCHIVE: usize = 16 * 1024 * 1024;
-pub(super) const MAX_RECORD: usize = HEADER + MAX_ARCHIVE + TAG;
 #[derive(Clone, Copy)]
 pub(super) struct RecordType {
     pub(super) purpose: &'static [u8],
     pub(super) max_archive: usize,
 }
 const SETTING: RecordType = RecordType {
-    purpose: b"RUSerBox/client/settings/v1",
+    purpose: b"RUSerBox/client/toml_settings/v1",
     max_archive: MAX_ARCHIVE,
 };
+pub(super) const MAX_SETTING_RECORD: usize = HEADER + SETTING.max_archive + TAG;
 const HOST_KEY: RecordType = RecordType {
     purpose: b"RUSerBox/client/known_hosts/v1",
     max_archive: 64 * 1024,
@@ -40,7 +40,7 @@ pub(super) const MAX_PRIVATE_KEY_CONTENT: usize = PRIVATE_KEY.max_archive - 256;
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 struct SettingArchive {
-    json: String,
+    toml: String,
     updated_at: i64,
 }
 
@@ -96,16 +96,16 @@ impl Cipher {
 
     pub(super) fn seal(&self, name: &str, value: &Setting) -> Result<Vec<u8>, Error> {
         validate_name(name)?;
-        if value.json.len() > MAX_ARCHIVE - 256 {
+        if value.toml.len() > MAX_ARCHIVE - 256 {
             return Err(Error::Bounds);
         }
-        validate_json(&value.json)?;
+        validate_toml(&value.toml)?;
         let mut archived = SettingArchive {
-            json: value.json.clone(),
+            toml: value.toml.clone(),
             updated_at: value.updated_at,
         };
         let bytes = rkyv::to_bytes::<ArchiveError>(&archived);
-        archived.json.zeroize();
+        archived.toml.zeroize();
         self.seal_archive(SETTING, name.as_bytes(), bytes.map_err(|_| Error::Archive)?)
     }
 
@@ -214,9 +214,9 @@ impl Cipher {
         self.read_archive(SETTING, name.as_bytes(), record, |aligned| {
             let archived = rkyv::from_bytes::<SettingArchive, ArchiveError>(aligned)
                 .map_err(|_| Error::Archive)?;
-            validate_json(&archived.json)?;
+            validate_toml(&archived.toml)?;
             Ok(Setting {
-                json: archived.json,
+                toml: archived.toml,
                 updated_at: archived.updated_at,
             })
         })
@@ -284,11 +284,10 @@ pub(super) fn validate_name(name: &str) -> Result<(), Error> {
     }
 }
 
-fn validate_json(json: &str) -> Result<(), Error> {
-    // Validate without building a second in-memory object containing the value.
-    serde_json::from_str::<serde::de::IgnoredAny>(json)
+fn validate_toml(toml: &str) -> Result<(), Error> {
+    toml_edit::Document::parse(toml)
         .map(|_| ())
-        .map_err(|_| Error::Json)
+        .map_err(|_| Error::Toml)
 }
 
 fn associated(kind: RecordType, id: &[u8; 16], identity: &[u8], header: &[u8]) -> Vec<u8> {
@@ -350,7 +349,7 @@ mod tests {
             .seal(
                 "pref",
                 &Setting {
-                    json: String::from("null"),
+                    toml: String::new(),
                     updated_at: 0,
                 },
             )
@@ -376,5 +375,36 @@ mod tests {
         .unwrap();
         record.extend_from_slice(&invalid);
         assert!(matches!(cipher.open("pref", &record), Err(Error::Archive)));
+    }
+
+    #[test]
+    fn toml_settings_refuse_legacy_records_and_excessive_nesting() {
+        let cipher = Cipher::new([2; 16], 1, Zeroizing::new([10; 32])).unwrap();
+        let archive = rkyv::to_bytes::<ArchiveError>(&SettingArchive {
+            toml: r#"{"appearance":"dark"}"#.into(),
+            updated_at: 7,
+        })
+        .unwrap();
+        let retired = RecordType {
+            purpose: b"RUSerBox/client/settings/v1",
+            max_archive: MAX_ARCHIVE,
+        };
+        let record = cipher.seal_archive(retired, b"pref", archive).unwrap();
+        assert!(matches!(
+            cipher.open("pref", &record),
+            Err(Error::Authentication)
+        ));
+
+        let deep = format!("nested = {}0{}", "[".repeat(4096), "]".repeat(4096));
+        assert!(matches!(
+            cipher.seal(
+                "pref",
+                &Setting {
+                    toml: deep,
+                    updated_at: 8
+                }
+            ),
+            Err(Error::Toml)
+        ));
     }
 }

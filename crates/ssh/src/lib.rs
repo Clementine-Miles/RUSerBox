@@ -32,7 +32,7 @@ pub use sftp::{
 };
 pub use tokio_util::sync::CancellationToken;
 use trust::Verifier;
-pub use trust::{HostAuthority, HostKeyPrompt, HostKeyPrompts, KnownHostKey, KnownHosts, PinScope};
+pub use trust::{HostAuthority, HostKeyPrompt, HostKeyPrompts, KnownHosts, PinScope};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -48,10 +48,6 @@ pub enum Error {
     Protocol,
     #[error("SSH host key differs from its pin")]
     HostKeyMismatch,
-    #[error("imported SSH fingerprint requires explicit trust review")]
-    HostTrustReview,
-    #[error("stored SSH trust changed during confirmation")]
-    HostTrustChanged,
     #[error("SSH host key was not approved")]
     HostKeyRejected,
     #[error("SSH host certificate verification failed")]

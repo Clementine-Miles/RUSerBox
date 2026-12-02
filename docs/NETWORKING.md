@@ -26,7 +26,7 @@ The caller cancels an upload through its transfer token and awaits the outcome s
 
 ## Trust and authentication
 
-First-use prompts identify the profile, endpoint, port, SSH algorithm and SHA256 fingerprint. Authentication follows explicit confirmation and a durable pin. Reconnects prefer pinned algorithms. A mismatch, store error or disposed prompt ends the attempt. Imported v44 fingerprints require endpoint confirmation before becoming wire-key pins. [Stored pins and import](STORAGE.md#ssh-host-pins)
+First-use prompts identify the profile, endpoint, port, SSH algorithm and SHA256 fingerprint. Authentication follows explicit confirmation and a durable pin. Reconnects prefer pinned algorithms. A mismatch, store error or disposed prompt ends the attempt. [Stored pins](STORAGE.md#ssh-host-pins)
 
 Host CA rules support comma-separated patterns, `*`, `?`, negation and bracketed non-default ports. For an endpoint covered by a rule the client requires a host certificate and checks the signer, signature, validity interval, type, critical options and host principal. An empty principal list matches any host within the configured authority's scope, following the shipping client's behavior.
 

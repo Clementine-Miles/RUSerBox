@@ -1,7 +1,6 @@
 use redb::{ReadableDatabase, ReadableTable, TableDefinition, TableError};
 
-use crate::{ClientStore, Error, SETTINGS, db_error, imported_trust, record};
-use ring::digest::{SHA256, digest};
+use crate::{ClientStore, Error, db_error, record};
 
 const PINS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("known_hosts");
 
@@ -75,9 +74,7 @@ impl ClientStore {
         endpoint: KnownHostEndpoint<'_>,
     ) -> Result<Vec<String>, Error> {
         let prefix = endpoint.prefix()?;
-        let legacy = self.setting_bytes(imported_trust::NAME)?;
-        let imported = self.imported_pins(endpoint.profile_id, legacy.as_deref())?;
-        let mut names: Vec<String> = imported.algorithms().cloned().collect();
+        let mut names = Vec::new();
         let read = self.db.begin_read().map_err(db_error)?;
         let table = match read.open_table(PINS) {
             Ok(table) => table,
@@ -95,17 +92,16 @@ impl ClientStore {
                 return Err(Error::Bounds);
             }
             let name = std::str::from_utf8(suffix).map_err(|_| Error::Envelope)?;
-            if !names.iter().any(|alg| alg == name) {
-                if names.len() == 64 {
-                    return Err(Error::Bounds);
-                }
-                names.push(name.to_owned());
+            if names.len() == 64 {
+                return Err(Error::Bounds);
             }
+            names.push(name.to_owned());
         }
         Ok(names)
     }
 
-    /// A concurrent confirmation can win but cannot overwrite another key.
+    /// Save the key after an explicit first-use confirmation. A concurrent
+    /// confirmation can win but cannot overwrite another key.
     /// Existing pins are authenticated outside the write transaction.
     pub fn remember_host_key(
         &self,
@@ -113,38 +109,9 @@ impl ClientStore {
         algorithm: &str,
         wire_key: &[u8],
     ) -> Result<(), Error> {
-        self.confirm_host_key(endpoint, algorithm, wire_key, None)
-    }
-
-    /// Bind the key to an endpoint after an explicit prompt. Check the same
-    /// imported fingerprint again, including whether it was removed during the prompt.
-    pub fn confirm_host_key(
-        &self,
-        endpoint: KnownHostEndpoint<'_>,
-        algorithm: &str,
-        wire_key: &[u8],
-        reviewed_import: Option<[u8; 32]>,
-    ) -> Result<(), Error> {
         let id = endpoint.record_id(algorithm)?;
         let sealed = self.cipher.seal_pin(&id, wire_key)?;
-        let legacy = self.setting_bytes(imported_trust::NAME)?;
-        let expected = self
-            .imported_pins(endpoint.profile_id, legacy.as_deref())?
-            .digest(algorithm)?;
-        if expected != reviewed_import {
-            return Err(Error::HostTrustChanged);
-        }
-        if expected.is_some_and(|pin| digest(&SHA256, wire_key).as_ref() != pin) {
-            return Err(Error::HostKeyMismatch);
-        }
         let write = self.db.begin_write().map_err(db_error)?;
-        {
-            let settings = write.open_table(SETTINGS).map_err(db_error)?;
-            let latest = settings.get(imported_trust::NAME).map_err(db_error)?;
-            if latest.as_ref().map(|row| row.value()) != legacy.as_deref() {
-                return Err(Error::HostTrustChanged);
-            }
-        }
         let mut table = write.open_table(PINS).map_err(db_error)?;
         let current = table
             .get(id.as_slice())

@@ -1,4 +1,4 @@
-//! The operation-log sync every app on fl_lib runs.
+//! Encrypted operation-log and folder-backed synchronization.
 //!
 //! Everything synced is a record `(c, id)` the host keeps and stamps
 //! ([`fl_sync::Hlc`]). The engine sends this device's changes as batches of
@@ -11,9 +11,7 @@
 //! - [`segment::SegmentSync`]: a folder nothing orders writes in (WebDAV,
 //!   iCloud), where each device writes only its own files.
 //!
-//! What either writes is read by both ServerBox's Dart engine before this
-//! one and this: the batch format, the blob names and the key file are
-//! unchanged.
+//! Batches, blob names and key files are independent of the client's database.
 
 use std::collections::HashSet;
 use std::future::Future;

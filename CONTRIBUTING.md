@@ -8,6 +8,6 @@ Run locked host tests and Clippy. For Android integration changes,
 run `scripts/build-native-apk.sh check` and `scripts/build-native-apk.sh debug`.
 Report package and runtime observations separately. [Testing](docs/TESTING.md)
 
-Keep genuine historical fixtures byte-identical. Use the legacy checkout
-to reproduce historical behavior and the isolated checker for encrypted
-v44 snapshots. [Migration](tools/migration/README.md)
+Use TOML for project-owned configuration. GitHub Actions and Dependabot use
+GitHub's YAML format. Keep recorded service responses in their wire format so
+the parser tests exercise the data emitted by real servers.

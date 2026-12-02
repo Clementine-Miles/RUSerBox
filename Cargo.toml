@@ -15,7 +15,6 @@ members = [
     "crates/terminal",
     "monitor",
 ]
-exclude = ["tools/migration"]
 
 [profile.release]
 strip = true

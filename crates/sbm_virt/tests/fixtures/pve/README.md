@@ -1,9 +1,11 @@
 # PVE fixtures
 
-API answers `sbm_virt::pve::resources`, `pve::hardware` and `pve::backup` read,
-asserted by `tests/pve_storage.rs`, `tests/pve_hardware.rs` and `tests/pve_backup.rs`. Captured from **PVE 9.2.2** through its API (moved
-from the app's `test/fixtures/pve/`, whose README describes the capture).
-Each file is the endpoint's `data` alone.
+Captured JSON API responses for the PVE client, hardware, backup, and storage
+tests. Most captures came from **PVE 9.2.2** (`pve-manager/9.2.2/b9984c6d90a4bd80`).
+The host ran VMs 100 and 101 and container 200, alongside temporary guests and
+resources named `sb*` that were removed after capture.
+
+Each fixture retains the endpoint's JSON `data` value with formatted whitespace.
 
 | File | Endpoint | Notes |
 | --- | --- | --- |
@@ -19,6 +21,8 @@ Each file is the endpoint's `data` alone.
 | `mapping_usb.json`, `mapping_pci.json` | `GET /cluster/mapping/usb`, `.../pci` | resource mappings |
 | `node_storage_p8.json` | `GET /nodes/{node}/storage` | an older capture with `lvmthin` and a `dir`; only `local` holds backups |
 | `backup_content.json` | `GET /nodes/{node}/storage/local/content?content=backup&vmid=` | one `vzdump` archive, with `notes`, `size`, `subtype`, `vmid` |
+| `snapshots_qemu.json`, `snapshots_none.json` | `GET /nodes/{node}/qemu/{vmid}/snapshot` | includes a snapshot with `vmstate: 1` and a guest with no snapshots |
+| `snapshot_config.json`, `snapshot_current_config.json` | `GET /nodes/{node}/qemu/{vmid}/snapshot/{name}/config` | a saved configuration and the current configuration used to test the diff |
 | `backup_job_fields.json` | `GET /cluster/backup` | one job that names its guests: `vmid` a comma list, `prune-backups` an object of strings, `notes-template` with PVE's `{{guestname}}` variables, `mailnotification` |
 | `backup_jobs_all.json` | `GET /cluster/backup` | the same job plus one with `all: 1`, `exclude` and `enabled: 0` — the two shapes `BackupJob::takes` distinguishes |
 | `backup_jobs.json` | `GET /cluster/backup` | one disabled job of one guest, with `prune-backups` |

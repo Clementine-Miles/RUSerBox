@@ -1,32 +1,24 @@
-//! Compatibility with existing passphrase-protected exports.
-//! The contents and restore policy belong to the client repository.
+//! Passphrase-authenticated, gzip-compressed native backup envelopes.
+//! The client repository owns the payload schema and restore policy.
 
-use std::{
-    io::{Read, Write},
-    num::NonZeroU32,
-};
+use std::io::{Read, Write};
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use flate2::{Compression, read::MultiGzDecoder, write::GzEncoder};
-use ring::{aead, pbkdf2};
 use zeroize::Zeroizing;
 
 use crate::{Error, Result, key};
 
 pub const MAX_BACKUP_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ENVELOPE_BYTES: usize = 384 * 1024 * 1024;
+const MAX_PASSWORD_BYTES: usize = 4096;
 const AGE_ARMOR: &[u8] = b"-----BEGIN AGE ENCRYPTED FILE-----";
 const AGE_BINARY: &[u8] = b"age-encryption.org/v1\n";
-const LEGACY_ENCODED: &[u8] = b"TEtGTF9FTkNfVjA";
-const V01: &[u8] = b"LKFL_ENC_V01";
-const V02: &[u8] = b"LKFL_ENC_V02";
+const GZIP: &[u8] = &[0x1f, 0x8b];
 
-/// Write the same gzip and passphrase-mode armored age envelope as the legacy client.
-/// Call from a storage worker because the password derivation is synchronous.
+/// Compress a native payload and seal it in passphrase-mode armored age.
+/// Call from a storage worker because compression and key derivation block.
 pub fn seal(plain: &[u8], password: &str) -> Result<Vec<u8>> {
-    if password.is_empty() {
-        return Err(Error::PasswordMissing);
-    }
+    validate_password(password)?;
     if plain.is_empty() || plain.len() > MAX_BACKUP_BYTES {
         return Err(Error::Host("invalid backup size".into()));
     }
@@ -38,45 +30,37 @@ pub fn seal(plain: &[u8], password: &str) -> Result<Vec<u8>> {
     key::seal_with_password(&compressed, password)
 }
 
-/// Read the authenticated plaintext as JSON bytes, with historical gzip support.
-/// Reading a payload does not activate it or interpret its schema.
-pub fn open(file: &[u8], password: Option<&str>) -> Result<Zeroizing<Vec<u8>>> {
+/// Authenticate an armored or binary age envelope before decompressing its
+/// gzip payload. Callers must validate the payload schema before restoring it.
+pub fn open(file: &[u8], password: &str) -> Result<Zeroizing<Vec<u8>>> {
+    validate_password(password)?;
     if file.is_empty() || file.len() > MAX_ENVELOPE_BYTES {
         return Err(Error::Unreadable("invalid backup envelope size".into()));
     }
-    let trimmed = file.trim_ascii_start();
-    let plain = if trimmed.starts_with(AGE_ARMOR) || trimmed.starts_with(AGE_BINARY) {
-        let password = require_password(password)?;
-        key::open_password_bounded(trimmed, password, MAX_ENVELOPE_BYTES)?
-            .ok_or_else(wrong_password)?
-    } else if trimmed.starts_with(LEGACY_ENCODED) {
-        open_legacy(trimmed.trim_ascii_end(), require_password(password)?)?
-    } else {
-        return unwrap_gzip(file);
-    };
-    unwrap_gzip(&plain)
-}
-
-fn require_password(password: Option<&str>) -> Result<&str> {
-    password
-        .filter(|p| !p.is_empty())
-        .ok_or(Error::PasswordMissing)
-}
-
-fn wrong_password() -> Error {
-    Error::PasswordMismatch("backup".into())
-}
-
-fn unwrap_gzip(bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-    if bytes.starts_with(&[0x1f, 0x8b]) {
-        read_bounded(MultiGzDecoder::new(bytes), MAX_BACKUP_BYTES)
-    } else if bytes.len() <= MAX_BACKUP_BYTES {
-        Ok(Zeroizing::new(bytes.to_vec()))
-    } else {
-        Err(Error::Unreadable(
-            "backup exceeds the plaintext limit".into(),
-        ))
+    let file = file.trim_ascii_start();
+    if !file.starts_with(AGE_ARMOR) && !file.starts_with(AGE_BINARY) {
+        return Err(Error::Unreadable("expected an age backup envelope".into()));
     }
+    let compressed = key::open_password_bounded(file, password, MAX_ENVELOPE_BYTES)?
+        .ok_or_else(|| Error::PasswordMismatch("backup".into()))?;
+    if !compressed.starts_with(GZIP) {
+        return Err(Error::Unreadable("expected a gzip backup payload".into()));
+    }
+    let payload = read_bounded(MultiGzDecoder::new(compressed.as_slice()), MAX_BACKUP_BYTES)?;
+    if payload.is_empty() {
+        return Err(Error::Unreadable("empty backup payload".into()));
+    }
+    Ok(payload)
+}
+
+fn validate_password(password: &str) -> Result<()> {
+    if password.is_empty() {
+        return Err(Error::PasswordMissing);
+    }
+    if password.len() > MAX_PASSWORD_BYTES {
+        return Err(Error::Host("backup password exceeds the size limit".into()));
+    }
+    Ok(())
 }
 
 pub(crate) fn read_bounded(reader: impl Read, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
@@ -93,96 +77,76 @@ pub(crate) fn read_bounded(reader: impl Read, limit: usize) -> Result<Zeroizing<
     Ok(output)
 }
 
-fn open_legacy(input: &[u8], password: &str) -> Result<Zeroizing<Vec<u8>>> {
-    let malformed = || Error::Unreadable("invalid LKFL backup envelope".into());
-    let mut encrypted = Zeroizing::new(STANDARD.decode(input).map_err(|_| malformed())?);
-    let (offset, rounds) = if encrypted.starts_with(V02) {
-        let offset = V02.len() + 4;
-        let bytes = encrypted.get(V02.len()..offset).ok_or_else(malformed)?;
-        let rounds = u32::from_be_bytes(bytes.try_into().unwrap());
-        (offset, rounds)
-    } else if encrypted.starts_with(V01) {
-        (V01.len(), 100_000)
-    } else {
-        return Err(malformed());
-    };
-    let rounds = NonZeroU32::new(rounds)
-        .filter(|v| v.get() <= 2_000_000)
-        .ok_or_else(malformed)?;
-    let [salt, nonce, ciphertext] = encrypted
-        .get_mut(offset..)
-        .and_then(|bytes| {
-            if bytes.len() < 32 + 12 + 16 {
-                return None;
-            }
-            let (salt, bytes) = bytes.split_at_mut(32);
-            let (nonce, ciphertext) = bytes.split_at_mut(12);
-            Some([salt, nonce, ciphertext])
-        })
-        .ok_or_else(malformed)?;
-    let mut derived = Zeroizing::new([0u8; 32]);
-    pbkdf2::derive(
-        pbkdf2::PBKDF2_HMAC_SHA256,
-        rounds,
-        salt,
-        password.as_bytes(),
-        &mut *derived,
-    );
-    let key = aead::UnboundKey::new(&aead::AES_256_GCM, &*derived).map_err(|_| malformed())?;
-    let nonce = aead::Nonce::try_assume_unique_for_key(nonce).map_err(|_| malformed())?;
-    let plaintext = aead::LessSafeKey::new(key)
-        .open_in_place(nonce, aead::Aad::empty(), ciphertext)
-        .map_err(|_| wrong_password())?;
-    Ok(Zeroizing::new(plaintext.to_vec()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
 
-    const PASSWORD: &str = "fixture-password";
-    const EXPECTED: &[u8] = include_bytes!("../../../test/fixtures/backup/backup_v4.json");
-
-    #[test]
-    fn reads_genuine_exports_in_each_historical_envelope() {
-        let fixtures: &[&[u8]] = &[
-            include_bytes!("../../../test/fixtures/backup/lkfl_enc_v01.txt"),
-            include_bytes!("../../../test/fixtures/backup/lkfl_enc_v02.txt"),
-            include_bytes!("../../../test/fixtures/backup/age_armored.txt"),
-            include_bytes!("../../../test/fixtures/backup/age_binary.age"),
-        ];
-        let expected: Value = serde_json::from_slice(EXPECTED).unwrap();
-        for &file in fixtures {
-            let plain = open(file, Some(PASSWORD)).unwrap();
-            assert_eq!(serde_json::from_slice::<Value>(&plain).unwrap(), expected);
-            assert!(matches!(open(file, None), Err(Error::PasswordMissing)));
-            assert!(matches!(
-                open(file, Some("wrong")),
-                Err(Error::PasswordMismatch(_))
-            ));
-        }
-    }
+    const PASSWORD: &str = "native-backup-test-password";
+    // Synthetic native payload. The backup envelope can carry arbitrary bytes
+    // and this fixture makes no assumptions about the repository's schema.
+    const PAYLOAD: &[u8] = b"RUSerBox native backup fixture\0\x01\xff\x0a";
 
     #[test]
-    fn writes_a_compatible_armored_gzip_export() {
-        let sealed = seal(EXPECTED, PASSWORD).unwrap();
+    fn native_envelope_round_trips_and_authenticates_armored_and_binary_age() {
+        let sealed = seal(PAYLOAD, PASSWORD).unwrap();
         assert!(sealed.starts_with(AGE_ARMOR));
-        assert_eq!(&*open(&sealed, Some(PASSWORD)).unwrap(), EXPECTED);
-        assert_eq!(&*open(EXPECTED, None).unwrap(), EXPECTED);
-    }
-
-    #[test]
-    fn rejects_invalid_pbkdf_cost_and_expansion_beyond_a_limit() {
-        let mut bytes = V02.to_vec();
-        bytes.extend_from_slice(&2_000_001u32.to_be_bytes());
-        bytes.resize(64, 0);
+        assert_eq!(&*open(&sealed, PASSWORD).unwrap(), PAYLOAD);
         assert!(matches!(
-            open(STANDARD.encode(bytes).as_bytes(), Some(PASSWORD)),
+            open(&sealed, "wrong"),
+            Err(Error::PasswordMismatch(_))
+        ));
+
+        let mut binary = Vec::new();
+        age::armor::ArmoredReader::new(sealed.as_slice())
+            .read_to_end(&mut binary)
+            .unwrap();
+        assert!(binary.starts_with(AGE_BINARY));
+        assert_eq!(&*open(&binary, PASSWORD).unwrap(), PAYLOAD);
+        let mut excessive_work = binary.clone();
+        let factor = excessive_work
+            .windows(4)
+            .position(|window| window == b" 17\n")
+            .expect("native scrypt work factor");
+        excessive_work[factor + 1..factor + 3].copy_from_slice(b"21");
+        assert!(matches!(
+            open(&excessive_work, PASSWORD),
             Err(Error::Unreadable(_))
         ));
+        *binary.last_mut().unwrap() ^= 1;
+        assert!(matches!(open(&binary, PASSWORD), Err(Error::Unreadable(_))));
+    }
+
+    #[test]
+    fn requires_an_age_envelope_with_a_gzip_payload() {
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+        gzip.write_all(PAYLOAD).unwrap();
+        let gzip = gzip.finish().unwrap();
+        for input in [
+            br#"{"hosts":[]}"#.as_slice(),
+            gzip.as_slice(),
+            b"TEtGTF9FTkNfVjA=",
+        ] {
+            assert!(matches!(open(input, PASSWORD), Err(Error::Unreadable(_))));
+        }
+        let sealed_without_gzip = key::seal_with_password(PAYLOAD, PASSWORD).unwrap();
         assert!(matches!(
-            read_bounded(&[1, 2, 3][..], 2),
+            open(&sealed_without_gzip, PASSWORD),
+            Err(Error::Unreadable(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_empty_or_oversize_passwords_and_excessive_expansion() {
+        assert!(matches!(open(PAYLOAD, ""), Err(Error::PasswordMissing)));
+        assert!(matches!(seal(PAYLOAD, ""), Err(Error::PasswordMissing)));
+        let oversized = "a".repeat(MAX_PASSWORD_BYTES + 1);
+        assert!(matches!(open(PAYLOAD, &oversized), Err(Error::Host(_))));
+        assert!(matches!(seal(PAYLOAD, &oversized), Err(Error::Host(_))));
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+        gzip.write_all(PAYLOAD).unwrap();
+        let gzip = gzip.finish().unwrap();
+        assert!(matches!(
+            read_bounded(MultiGzDecoder::new(gzip.as_slice()), PAYLOAD.len() - 1),
             Err(Error::Unreadable(_))
         ));
     }

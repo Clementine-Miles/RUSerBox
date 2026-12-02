@@ -3,10 +3,10 @@
 //! hand-written and labelled as such), plus the generated scripts run by a
 //! real `sh` against a stub `virsh`.
 //!
-//! `overview.expected.json` / `detail_*.expected.json` are also what the
-//! Dart FFI test compares against. Regenerate them with
-//! `SBM_UPDATE_VIRT_FIXTURES=1 cargo test -p sbm_virt --test libvirt`, and
-//! review the diff: they are the contract, not a snapshot to accept blindly.
+//! The expected JSON fixtures compare the serialized results, including
+//! explicit null fields. Regenerate them with
+//! `SBM_UPDATE_VIRT_FIXTURES=1 cargo test -p sbm_virt --test libvirt` and review
+//! the diff against the parser's serialization contract.
 
 use sbm_parser::script;
 use sbm_virt::libvirt::{self as virt, VirtAction, VirtError, VirtState};

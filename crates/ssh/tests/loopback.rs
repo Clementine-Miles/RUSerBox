@@ -180,21 +180,10 @@ impl KnownHosts for Pins {
             .map(|key| key.algorithm.clone())
             .collect())
     }
-    fn lookup(&self, scope: &PinScope) -> Result<Option<KnownHostKey>, Error> {
-        Ok(self
-            .entries
-            .lock()
-            .unwrap()
-            .get(scope)
-            .cloned()
-            .map(KnownHostKey::PublicKey))
+    fn lookup(&self, scope: &PinScope) -> Result<Option<Vec<u8>>, Error> {
+        Ok(self.entries.lock().unwrap().get(scope).cloned())
     }
-    fn remember(
-        &self,
-        scope: &PinScope,
-        wire: &[u8],
-        _reviewed_import: Option<[u8; 32]>,
-    ) -> Result<(), Error> {
+    fn remember(&self, scope: &PinScope, wire: &[u8]) -> Result<(), Error> {
         if self.write_error.load(Ordering::SeqCst) {
             return Err(Error::TrustStorage);
         }
@@ -510,7 +499,7 @@ impl Fixture {
             algorithm: "ssh-ed25519".into(),
         };
         self.pins
-            .remember(&scope, &key(seed).public_key().to_bytes().unwrap(), None)
+            .remember(&scope, &key(seed).public_key().to_bytes().unwrap())
             .unwrap();
     }
     async fn approve(&mut self, seed: u8) -> AttemptId {
@@ -761,6 +750,37 @@ async fn changed_key_and_failed_pin_storage_precede_all_credentials() {
     within(rotated).await.unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(f.pins.entries.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn conflicting_native_pin_added_during_confirmation_blocks_authentication() {
+    let mut f = Fixture::new().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let peer = f.peer(
+        1,
+        Peer {
+            auth_calls: calls.clone(),
+            ..Default::default()
+        },
+    );
+    let attempt = f.open(password());
+    let prompt = within(f.prompts.next()).await.unwrap();
+    assert_eq!(prompt.scope.host, f.host);
+    let scope = prompt.scope.clone();
+    let fingerprint = key(1).public_key().fingerprint(HashAlg::Sha256).to_string();
+    assert_eq!(prompt.fingerprint(), fingerprint);
+    f.pin(2);
+    prompt.confirm(&fingerprint).unwrap();
+    assert_eq!(
+        within(attempt).await.unwrap().err(),
+        Some(Error::HostKeyMismatch)
+    );
+    within(peer).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        f.pins.lookup(&scope).unwrap(),
+        Some(key(2).public_key().to_bytes().unwrap()),
+    );
 }
 
 #[tokio::test]

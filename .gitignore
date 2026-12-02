@@ -1,102 +1,46 @@
-# Miscellaneous
+# Local tooling and editor state
 *.class
 *.log
 *.pyc
 *.swp
 .DS_Store
-.atom/
-.buildlog/
-.history
-.svn/
-node_modules/
-
-# IntelliJ related
+.idea/
+.vscode/
 *.iml
 *.ipr
 *.iws
-.idea/
+/TODOS.md
+/.claude/worktrees/
+/untranslated.json
 
-.vscode/
-
-# Flutter/Dart/Pub related
-**/doc/api/
-# .dart_tool/
-.flutter-plugins
-.flutter-plugins-dependencies
-.packages
-.pub-cache/
-.pub/
-/build/
-android/build/
-# `make coverage` output. Was committed once and then went stale for a year,
-# naming files that have since moved.
-/coverage/
-
-# Symbolication related
-app.*.symbols
-
-# Obfuscation related
-app.*.map.json
-
-# Android Studio will place build artifacts here
-/android/app/debug
-/android/app/profile
-/android/app/release
-
-/android/app/fjy.androidstudio.key
-# TODO: remove with the old plaintext signing files.
-/android/app/app.key
-/release
-test.dart
-
-# Keep generated l10n files
-# /.dart_tool/*
-# !/.dart_tool/flutter_gen
-
-.dart_tool
-
-untranslated.json
-
-# Per-developer overrides merged into BuildData by fl_build's updateBuildData().
-# Optional by design, so a committed one silently changes every build made from
-# that checkout.
-more_build_data.json
-
-trans.txt
-android/app/.cxx
-.env
-
-# Rust workspace
+# Build outputs
 /target/
 /target-alpine/
-/tools/migration/target/
+/build/
+/coverage/
+/android/build/
 
-# Runtime artifacts of a locally-run monitor agent. `monitor/.gitignore`
-# already covers these when it runs from its own directory; these rules catch
-# the case where it was started from the repo root instead.
-/config.toml
-/jwt.secret
+# Android signing material and local SDK paths
+.env
+*.keystore
+*.jks
+key.properties
+/android/local.properties
 
-# SQLite databases (monitor's metrics store, and anything else local)
+# Leftovers from local Gradle builds
+/android/.gradle/
+/android/.kotlin/
+/android/app/
+/android/gradle/
+/android/gradlew
+/android/gradlew.bat
+
+# Local application and Monitor state
+/monitor-data/
+credentials.key
+*.redb
 *.db
 *.db-shm
 *.db-wal
 *.sqlite
 *.sqlite3
-
-# Agent scratch space: worktrees here are checkouts of this same repo.
-.claude/worktrees/
-# Widget Preview related
-.widget_preview/
-
-# proot built ahead of the build for F-Droid (packages/fl_tty/scripts/build-proot-android.sh).
-/build/proot-android/
-/.fdroid-cache/
-
-# The working scratchpad for what is not done yet. Kept on disk, out of the
-# history: it churns every session, and what belongs in the repo is the TODO
-# beside the code it is about.
-/TODOS.md
-
-# Written by the website build from store/ (scripts/store-tarball.sh).
-website/public/store.tar.gz

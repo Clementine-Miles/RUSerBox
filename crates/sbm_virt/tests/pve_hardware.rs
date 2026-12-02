@@ -4,12 +4,9 @@
 //! PVE API — each request's form, the `digest` it carries, and what is
 //! refused before anything is sent.
 //!
-//! The `hw_*`, `hardware_*` and `mapping_*` fixtures are PVE 9.2 captures
-//! from the app's `test/fixtures/pve/`. Ported from the app's
-//! `test/unit/virt/pve_backend_test.dart` (the hardware, cloud-init and
-//! devices groups). Unlike the app, a change is checked against the guest
-//! as the host has it now: a test that changes the guest changes the
-//! configuration the fake answers with.
+//! The `hw_*`, `hardware_*` and `mapping_*` fixtures are PVE 9.2
+//! captures. Tests update the fake API's guest configuration when a change
+//! must be checked against the state of the real guest.
 
 mod common;
 

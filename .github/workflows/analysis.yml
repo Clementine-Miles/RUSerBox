@@ -20,7 +20,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-rust-pinned
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$(python3 scripts/native_toolchain.py rust_channel)" --profile minimal -c clippy --no-self-update
       - name: Install native test prerequisites
         run: |
           sudo apt-get update
@@ -47,18 +48,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-rust-pinned
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$(python3 scripts/native_toolchain.py rust_channel)" --profile minimal -c clippy --no-self-update
+      - name: Read the pinned JDK
+        id: jdk
+        run: |
+          pins="$(python3 scripts/native_toolchain.py jdk_distribution jdk_version)"
+          read -r distribution version <<< "$pins"
+          printf 'distribution=%s\nversion=%s\n' "$distribution" "$version" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
-          distribution: temurin
-          java-version: '25'
-      - uses: ./.github/actions/setup-android-sdk
+          distribution: ${{ steps.jdk.outputs.distribution }}
+          java-version: ${{ steps.jdk.outputs.version }}
       - name: Install the native build tools
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35"
+          pins="$(python3 scripts/native_toolchain.py compile_sdk ndk_compat_sdk build_tools ndk cargo_apk2 cargo_ndk)"
+          read -r compile_sdk ndk_compat_sdk build_tools ndk cargo_apk2 cargo_ndk <<< "$pins"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-$compile_sdk" "platforms;android-$ndk_compat_sdk" \
+            "build-tools;$build_tools" "ndk;$ndk"
+          printf 'ANDROID_NDK_HOME=%s\n' "$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
           rustup target add aarch64-linux-android
-          cargo install --locked --version '=1.5.0' cargo-apk2
-          cargo install --locked --version '=4.1.2' cargo-ndk
+          cargo install --locked --version "=$cargo_apk2" cargo-apk2
+          cargo install --locked --version "=$cargo_ndk" cargo-ndk
           # The offline build also compiles build scripts and proc macros on the runner.
           cargo fetch --locked --target host-tuple --target aarch64-linux-android
       - name: Check and package the native app

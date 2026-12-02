@@ -6,7 +6,7 @@ use crate::{ClientStore, Error, db_error, record};
 pub(super) const KEYS: TableDefinition<&str, &[u8]> = TableDefinition::new("private_keys");
 const NAMES: TableDefinition<&[u8], &str> = TableDefinition::new("private_key_names");
 
-/// The stable ID and exact v44 values of an SSH private key.
+/// A stored SSH private key with a stable ID.
 pub struct PrivateKey {
     pub id: String,
     pub name: String,

@@ -5,6 +5,8 @@
 //! Ported from the app's `test/unit/virt/pve_backend_test.dart`, which these
 //! replace. TLS is `pve_tls.rs`, against a real TLS server.
 
+mod common;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1221,11 +1223,6 @@ async fn consoles_termproxy_and_vncproxy_tickets() {
 // Snapshots
 // ---------------------------------------------------------------------------
 
-fn pve_fixture(name: &str) -> Value {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures/pve").join(name);
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-}
-
 fn vm100() -> Guest {
     Guest {
         id: "qemu/100".into(),
@@ -1335,7 +1332,10 @@ async fn the_config_diff_the_snapshots_own_config_against_the_guests() {
 
 #[test]
 fn the_captured_payloads_a_real_snapshot_config_against_the_current_one() {
-    let (snap, cur) = (pve_fixture("snapshot_config.json"), pve_fixture("snapshot_current_config.json"));
+    let (snap, cur) = (
+        common::fixture("snapshot_config.json"),
+        common::fixture("snapshot_current_config.json"),
+    );
     let diff = resources::snapshot_diff(snap.as_object().unwrap(), cur.as_object().unwrap());
     let memory = diff.iter().find(|d| d.key == "memory").unwrap();
     assert_eq!((memory.before.as_deref(), memory.after.as_deref()), (Some("512"), Some("768")));
@@ -1344,7 +1344,7 @@ fn the_captured_payloads_a_real_snapshot_config_against_the_current_one() {
 
 #[test]
 fn snapshot_listing_the_current_entry_marks_and_is_not_one() {
-    let list = resources::parse_snapshots(pve_fixture("snapshots_qemu.json").as_array().unwrap());
+    let list = resources::parse_snapshots(&common::list("snapshots_qemu.json"));
     assert_eq!(list.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["sbx-disk", "sbx-mem"]);
     let disk = &list[0];
     assert_eq!(disk.description.as_deref(), Some("disk only"));
@@ -1354,7 +1354,7 @@ fn snapshot_listing_the_current_entry_marks_and_is_not_one() {
     assert!(mem.with_memory && !mem.current);
     assert_eq!(mem.parent.as_deref(), Some("sbx-disk"));
     assert_eq!(mem.description, None, "an empty description is none");
-    assert!(resources::parse_snapshots(pve_fixture("snapshots_none.json").as_array().unwrap()).is_empty());
+    assert!(resources::parse_snapshots(&common::list("snapshots_none.json")).is_empty());
 }
 
 #[tokio::test]

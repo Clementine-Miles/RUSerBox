@@ -61,8 +61,8 @@ pub struct MonitorSettings {
     pub enabled: bool,
 }
 
-/// Client repository record. Stable ID and modification metadata are supplied
-/// by the caller. Historical settings can be retained for a disabled transport.
+/// Client repository record. The caller supplies its stable ID and
+/// modification metadata. Disabled transports can retain their settings.
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, PartialEq, Eq)]
 pub struct HostProfile {
     pub id: String,

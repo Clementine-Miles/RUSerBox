@@ -1,7 +1,6 @@
 # virt fixtures
 
-Inputs for `sbm_virt::libvirt` (`tests/libvirt.rs`, and through FFI
-`test/unit/virt/virt_ffi_test.dart` and `test/unit/virt/libvirt_backend_test.dart`).
+Inputs and expected serialized outcomes for `sbm_virt::libvirt` tests.
 
 **Captured** files are raw `virsh --connect qemu:///system -q … </dev/null`
 output (stderr included for errors, `LC_ALL=C`) from a Debian 13 host running
@@ -19,8 +18,7 @@ a host that has the case is available.
 
 The opt-in e2e test (`SBM_E2E_SSH_HOST`,
 `cargo test -p sbm_parser --test ssh_e2e ssh_e2e_virt -- --ignored`) runs the
-real scripts and is the check that the formats hold; the Dart one is
-`test/e2e/virt_real_test.dart`.
+real scripts against a libvirt host to check the output formats.
 
 | File | Source | Command | Notes |
 | --- | --- | --- | --- |
@@ -97,8 +95,8 @@ throwaway domain `sbxe2e-f1` with a qcow2 disk in `images` and a second pool
 
 `overview.expected.json`, `detail_*.expected.json`, `snapshots_*.expected.json`,
 `storage.expected.json`, `volumes_*.expected.json` and `networks.expected.json`
-are the parsers' output for these inputs, asserted by the Rust test; the
-Dart test checks the overview crosses the FFI typed.
+are the parsers' serialized output for these inputs. The Rust integration
+test compares the JSON values exactly, including explicit nulls and arrays.
 
 `script_create_*`, `script_define_*` and `script_undefine.txt` are what the
 create and delete scripts printed on the same host (2026-09-25):
