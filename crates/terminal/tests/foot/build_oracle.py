@@ -1,4 +1,4 @@
-"""Compile pinned foot VT transitions and graphics substitution for host tests."""
+"""Compile selected code from pinned foot for host comparisons."""
 
 import hashlib
 import os
@@ -17,10 +17,11 @@ def main():
         raise SystemExit(f"Unexpected foot source archive SHA-256 {digest}")
 
     with tarfile.open(archive) as source:
-        vt_file = source.extractfile("foot-1.28.0/vt.c")
-        vt = vt_file.read().decode("utf-8")
-        terminal_file = source.extractfile("foot-1.28.0/terminal.c")
-        terminal = terminal_file.read().decode("utf-8")
+        files = ("vt.c", "terminal.c", "csi.c", "dcs.c")
+        vt, terminal, csi, dcs = (
+            source.extractfile(f"foot-1.28.0/{name}").read().decode("utf-8")
+            for name in files
+        )
 
     graphics_start = terminal.index(
         "    if (unlikely(term->charsets.set[term->charsets.selected] == CHARSET_GRAPHIC)",
@@ -30,9 +31,20 @@ def main():
     enum_start = vt.index("enum state {")
     enum_end = vt.index("\n};", enum_start) + len("\n};")
     vt_start = vt.index("static void\naction_utf8_print(")
-    shim = Path(__file__).with_name("trace.c").read_text().replace(
-        "/* FOOT_DEC_SPECIAL_GRAPHICS */", terminal[graphics_start:graphics_end]
-    )
+    csi_space = csi.index("    case ' ': {", csi.index("csi_dispatch(struct terminal *"))
+    csi_cursor_start = csi.index("        case 'q': {", csi_space)
+    csi_cursor_end = csi.index("\n\n        default:", csi_cursor_start)
+    dcs_cursor = dcs.index('    else if (n == 2 && memcmp(query, " q", 2) == 0) {')
+    dcs_cursor_start = dcs.index("\n", dcs_cursor) + 1
+    dcs_cursor_end = dcs.index("\n    }", dcs_cursor_start)
+
+    shim = Path(__file__).with_name("trace.c").read_text()
+    for marker, block in [
+        ("FOOT_DEC_SPECIAL_GRAPHICS", terminal[graphics_start:graphics_end]),
+        ("FOOT_SET_CURSOR_STYLE", csi[csi_cursor_start:csi_cursor_end]),
+        ("FOOT_REPORT_CURSOR_STYLE", dcs[dcs_cursor_start:dcs_cursor_end]),
+    ]:
+        shim = shim.replace(f"/* {marker} */", block)
     with tempfile.TemporaryDirectory() as temp:
         code = Path(temp) / "foot_vt_oracle.c"
         code.write_text(vt[enum_start:enum_end] + "\n" + shim + "\n" + vt[vt_start:])

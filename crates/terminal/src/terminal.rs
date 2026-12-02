@@ -4,12 +4,14 @@ use crate::parser::{Event, Parser, Sequence};
 use crate::{Color, Cursor, Dimensions, MouseTracking, Rendition, Screen};
 
 mod charset;
+mod cursor;
 
 use charset::{Charsets, Register};
+pub use cursor::{CursorShape, CursorStyle};
 
 const SYNC_UPDATE_LIMIT: Duration = Duration::from_secs(1);
 
-/// Input modes and visibility selected by the remote application.
+/// Input and cursor modes selected by the remote application.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Modes {
     pub application_cursor: bool,
@@ -18,6 +20,7 @@ pub struct Modes {
     pub mouse_tracking: MouseTracking,
     pub sgr_mouse: bool,
     pub cursor_visible: bool,
+    pub cursor_style: CursorStyle,
     pub auto_wrap: bool,
     pub origin_relative: bool,
 }
@@ -31,6 +34,7 @@ impl Default for Modes {
             mouse_tracking: MouseTracking::Off,
             sgr_mouse: false,
             cursor_visible: true,
+            cursor_style: CursorStyle::default(),
             auto_wrap: true,
             origin_relative: false,
         }
@@ -67,6 +71,7 @@ impl Terminal {
                 alternate: false,
                 rendition: Rendition::default(),
                 modes: Modes::default(),
+                dec_cursor_blink: false,
                 charsets: Charsets::default(),
                 region: 0..dimensions.rows(),
                 sync_remaining: None,
@@ -111,7 +116,10 @@ impl Terminal {
     }
 
     pub fn modes(&self) -> Modes {
-        self.state.modes
+        Modes {
+            cursor_style: self.state.effective_cursor_style(),
+            ..self.state.modes
+        }
     }
 
     pub fn alternate_screen(&self) -> bool {
@@ -156,6 +164,7 @@ struct State {
     alternate: bool,
     rendition: Rendition,
     modes: Modes,
+    dec_cursor_blink: bool,
     charsets: Charsets,
     region: Range<usize>,
     sync_remaining: Option<Duration>,
@@ -193,16 +202,16 @@ impl State {
                     && sequence.intermediates == b"$"
                     && sequence.final_byte == b'q' =>
             {
-                if payload == b"r" {
-                    let reply = format!(
+                let reply = match payload {
+                    b"r" => format!(
                         "\x1bP1$r{};{}r\x1b\\",
                         self.region.start + 1,
                         self.region.end
-                    );
-                    emit(TerminalEvent::Reply(reply.as_bytes()));
-                } else {
-                    emit(TerminalEvent::Reply(b"\x1bP0$r\x1b\\"));
-                }
+                    ),
+                    b" q" => format!("\x1bP1$r{} q\x1b\\", self.modes.cursor_style.parameter()),
+                    _ => return emit(TerminalEvent::Reply(b"\x1bP0$r\x1b\\")),
+                };
+                emit(TerminalEvent::Reply(reply.as_bytes()));
             }
             Event::Dcs { sequence, .. }
                 if sequence.private == Some(b'=')
@@ -274,18 +283,35 @@ impl State {
     }
 
     fn csi(&mut self, sequence: Sequence<'_>, emit: &mut impl FnMut(TerminalEvent<'_>)) {
-        if sequence.private == Some(b'?')
-            && sequence.intermediates == b"$"
-            && sequence.final_byte == b'p'
-            && parameter(sequence, 0, 0) == 2026
-        {
-            let reply = if self.sync_remaining.is_some() {
-                b"\x1b[?2026;1$y"
-            } else {
-                b"\x1b[?2026;2$y"
-            };
-            emit(TerminalEvent::Reply(reply));
-            return;
+        match (
+            sequence.private,
+            sequence.intermediates,
+            sequence.final_byte,
+        ) {
+            (Some(b'?'), b"$", b'p') => {
+                let mode = parameter(sequence, 0, 0);
+                let enabled = match mode {
+                    12 => self.dec_cursor_blink,
+                    25 => self.modes.cursor_visible,
+                    2026 => self.sync_remaining.is_some(),
+                    _ => return,
+                };
+                let status = if enabled { 1 } else { 2 };
+                let reply = format!("\x1b[?{mode};{status}$y");
+                emit(TerminalEvent::Reply(reply.as_bytes()));
+                return;
+            }
+            (None, b" ", b'q') => {
+                if let Some(style) = CursorStyle::from_parameter(parameter(sequence, 0, 0)) {
+                    let previous = self.effective_cursor_style();
+                    self.modes.cursor_style = style;
+                    if previous != self.effective_cursor_style() {
+                        self.screen().damage_cursor();
+                    }
+                }
+                return;
+            }
+            _ => {}
         }
         if sequence.private == Some(b'?') && sequence.intermediates.is_empty() {
             if matches!(sequence.final_byte, b'h' | b'l') {
@@ -421,7 +447,14 @@ impl State {
                 self.modes.auto_wrap = enabled;
                 self.screen().restore_wrap(false);
             }
-            25 => {
+            12 => {
+                let previous = self.effective_cursor_style();
+                self.dec_cursor_blink = enabled;
+                if previous != self.effective_cursor_style() {
+                    self.screen().damage_cursor();
+                }
+            }
+            25 if self.modes.cursor_visible != enabled => {
                 self.modes.cursor_visible = enabled;
                 self.screen().damage_cursor();
             }
@@ -436,6 +469,13 @@ impl State {
             2004 => self.modes.bracketed_paste = enabled,
             2026 => self.synchronized_update(enabled),
             _ => {}
+        }
+    }
+
+    fn effective_cursor_style(&self) -> CursorStyle {
+        CursorStyle {
+            blink: self.modes.cursor_style.blink || self.dec_cursor_blink,
+            ..self.modes.cursor_style
         }
     }
 
@@ -490,6 +530,7 @@ impl State {
         self.region = 0..size.rows();
         self.sync_remaining = None;
         self.modes = Modes::default();
+        self.dec_cursor_blink = false;
         self.charsets = Charsets::default();
         self.rendition = Rendition::default();
     }

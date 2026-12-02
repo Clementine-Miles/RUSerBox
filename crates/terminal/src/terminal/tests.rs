@@ -416,3 +416,100 @@ fn restores_saved_character_sets_and_clears_designations_on_reset() {
     feed(&mut terminal, b"\x1bc\x0eq");
     assert_eq!(row(&terminal, 0), ["q", "", "", ""]);
 }
+
+#[test]
+fn cursor_style_changes_damage_the_cursor_row_and_match_status_queries() {
+    let mut terminal = terminal(3, 4);
+    feed(&mut terminal, b"\x1b[2;2H");
+    terminal.take_damage();
+    let mut replies = Vec::new();
+
+    // Cursor Style in foot 1.28.0 csi.c and dcs.c. The default format is steady block.
+    for (sequence, shape, blink, status) in [
+        (b"\x1b[1 q".as_slice(), CursorShape::Block, true, 1),
+        (b"\x1b[2 q", CursorShape::Block, false, 2),
+        (b"\x1b[3 q", CursorShape::Underline, true, 3),
+        (b"\x1b[4 q", CursorShape::Underline, false, 4),
+        (b"\x1b[5 q", CursorShape::Bar, true, 5),
+        (b"\x1b[6 q", CursorShape::Bar, false, 6),
+        (b"\x1b[0 q", CursorShape::Block, false, 2),
+    ] {
+        for byte in sequence {
+            feed(&mut terminal, std::slice::from_ref(byte));
+        }
+        terminal.feed(b"\x1bP$q q\x1b\\", |event| {
+            if let TerminalEvent::Reply(reply) = event {
+                replies.push(reply.to_vec());
+            }
+        });
+        assert_eq!(terminal.modes().cursor_style, CursorStyle { shape, blink });
+        assert_eq!(terminal.screen().cursor(), Cursor { row: 1, column: 1 });
+        assert_eq!(terminal.take_damage(), [1]);
+        assert_eq!(
+            replies.pop().unwrap(),
+            format!("\x1bP1$r{status} q\x1b\\").as_bytes(),
+        );
+    }
+
+    feed(&mut terminal, b"\x1b[ q\x1b[7 q\x1b[5q");
+    assert_eq!(terminal.modes().cursor_style, CursorStyle::default());
+    assert!(terminal.take_damage().is_empty());
+}
+
+#[test]
+fn cursor_style_and_dec_blink_are_independent_and_visibility_has_a_mode_report() {
+    let mut terminal = terminal(2, 4);
+    terminal.take_damage();
+    feed(&mut terminal, b"\x1b[6 q");
+    assert_eq!(terminal.take_damage(), [0]);
+    feed(&mut terminal, b"\x1b[?12h\x1b[?25l");
+    assert_eq!(
+        terminal.modes().cursor_style,
+        CursorStyle {
+            shape: CursorShape::Bar,
+            blink: true
+        },
+    );
+    assert!(!terminal.modes().cursor_visible);
+    assert_eq!(terminal.take_damage(), [0]);
+
+    let mut replies = Vec::new();
+    terminal.feed(
+        b"\x1b[?12$p\x1b[?25$p\x1bP$q q\x1b\\\x1b[5 q\x1b[?12l\x1b[?25h\x1b[?12$p\x1b[?25$p",
+        |event| {
+            if let TerminalEvent::Reply(reply) = event {
+                replies.push(reply.to_vec());
+            }
+        },
+    );
+    assert_eq!(
+        replies,
+        [
+            b"\x1b[?12;1$y".to_vec(),
+            b"\x1b[?25;2$y".to_vec(),
+            b"\x1bP1$r6 q\x1b\\".to_vec(),
+            b"\x1b[?12;2$y".to_vec(),
+            b"\x1b[?25;1$y".to_vec(),
+        ]
+    );
+    assert!(terminal.modes().cursor_style.blink);
+    assert!(terminal.modes().cursor_visible);
+    feed(&mut terminal, b"\x1b[?12h\x1b[?25l\x1bc");
+    assert_eq!(terminal.modes(), Modes::default());
+}
+
+#[test]
+fn synchronized_updates_defer_cursor_damage_but_send_style_replies_immediately() {
+    let mut terminal = terminal(1, 4);
+    terminal.take_damage();
+    let mut replies = Vec::new();
+    terminal.feed(b"\x1b[?2026h\x1b[4 q\x1bP$q q\x1b\\", |event| {
+        if let TerminalEvent::Reply(reply) = event {
+            replies.push(reply.to_vec());
+        }
+    });
+    assert_eq!(replies, [b"\x1bP1$r4 q\x1b\\".to_vec()]);
+    assert!(terminal.take_damage().is_empty());
+    feed(&mut terminal, b"\x1b[?2026l");
+    assert_eq!(terminal.take_damage(), [0]);
+}

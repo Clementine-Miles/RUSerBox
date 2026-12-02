@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use ruserbox_terminal::parser::{Event, Parser, Sequence, StringTerminator};
-use ruserbox_terminal::{Dimensions, Terminal};
+use ruserbox_terminal::{Dimensions, Terminal, TerminalEvent};
 
 fn hex(output: &mut String, bytes: &[u8]) {
     for byte in bytes {
@@ -160,4 +160,25 @@ fn matches_pinned_foot_dec_special_graphics_substitution() {
 
     let expected = run_oracle(&oracle.binary(), &["--dec-special-graphics"], &bytes);
     assert_eq!(actual, expected);
+}
+
+#[test]
+#[ignore = "requires RUSERBOX_FOOT_ARCHIVE, Python 3.11+, and a GNU-compatible C compiler"]
+fn matches_pinned_foot_cursor_style_reports() {
+    let oracle = build_oracle("cursor");
+    let parameters = [0, 1, 2, 3, 4, 5, 6, 7, 0];
+    let mut terminal = Terminal::new(Dimensions::new(1, 1).unwrap());
+    let mut actual = Vec::new();
+
+    for parameter in parameters {
+        let command = format!("\x1b[{parameter} q\x1bP$q q\x1b\\");
+        terminal.feed(command.as_bytes(), |event| {
+            if let TerminalEvent::Reply(bytes) = event {
+                actual.extend_from_slice(bytes);
+            }
+        });
+    }
+
+    let expected = run_oracle(&oracle.binary(), &["--cursor-style"], &parameters);
+    assert_eq!(actual, expected.as_bytes());
 }

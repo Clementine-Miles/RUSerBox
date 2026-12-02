@@ -1,6 +1,6 @@
 /*
- * Test-only actions for the foot VT state transitions. vt.c is extracted
- * from the verified source archive by build_oracle.py.
+ * Test-only state and callbacks for code extracted from the verified
+ * foot source archive by build_oracle.py.
  */
 #include <assert.h>
 #include <stdint.h>
@@ -16,6 +16,14 @@
 #define xassert assert
 
 enum charset { CHARSET_ASCII, CHARSET_GRAPHIC };
+enum cursor_style { CURSOR_BLOCK, CURSOR_HOLLOW, CURSOR_UNDERLINE, CURSOR_BEAM };
+
+struct config {
+    struct {
+        enum cursor_style style;
+        struct { int enabled; } blink;
+    } cursor;
+};
 
 struct terminal {
     struct {
@@ -26,6 +34,9 @@ struct terminal {
         enum charset set[1];
         size_t selected;
     } charsets;
+    const struct config *conf;
+    enum cursor_style cursor_style;
+    struct { int deccsusr; } cursor_blink;
     uint8_t header[256];
     size_t header_len;
 };
@@ -141,15 +152,52 @@ static char32_t dec_special_graphics(const struct terminal *term, char32_t wc)
     return wc;
 }
 
+static void term_cursor_blink_update(struct terminal *term)
+{
+}
+
+static void term_to_slave(struct terminal *term, const char *bytes, size_t len)
+{
+    if (fwrite(bytes, 1, len, stdout) != len)
+        exit(EXIT_FAILURE);
+}
+
+static void set_cursor_style(struct terminal *term, int parameter)
+{
+#define vt_param_get(term, index, fallback) parameter
+#define UNHANDLED() ((void)0)
+    switch ('q') {
+        /* FOOT_SET_CURSOR_STYLE */
+    }
+#undef UNHANDLED
+#undef vt_param_get
+}
+
+static void report_cursor_style(struct terminal *term)
+{
+#define xsnprintf snprintf
+#define BUG(message) abort()
+    /* FOOT_REPORT_CURSOR_STYLE */
+#undef BUG
+#undef xsnprintf
+}
+
 int main(int argc, char **argv)
 {
-    struct terminal term = {0};
+    /* Pinned foot's default config is a steady block. */
+    const struct config config = {.cursor = {.style = CURSOR_BLOCK, .blink = {0}}};
+    struct terminal term = {.conf = &config, .cursor_style = config.cursor.style};
     int input;
 
     if (argc == 2 && strcmp(argv[1], "--dec-special-graphics") == 0) {
         term.charsets.set[0] = CHARSET_GRAPHIC;
         while ((input = getchar()) != EOF)
             term_process_and_print_non_ascii(&term, dec_special_graphics(&term, input));
+    } else if (argc == 2 && strcmp(argv[1], "--cursor-style") == 0) {
+        while ((input = getchar()) != EOF) {
+            set_cursor_style(&term, input);
+            report_cursor_style(&term);
+        }
     } else if (argc == 1) {
         while ((input = getchar()) != EOF) {
             uint8_t byte = (uint8_t)input;
