@@ -21,7 +21,7 @@ const MAX_ARCHIVE: usize = 128 * 1024;
 const NONCE: [u8; 12] = [0; 12];
 const PURPOSE: &[u8] = b"RUSerBox/monitor/control/account/v1";
 
-pub(super) fn random<const N: usize>() -> Result<[u8; N], Error> {
+pub(crate) fn random<const N: usize>() -> Result<[u8; N], Error> {
     let mut bytes = [0; N];
     SystemRandom::new()
         .fill(&mut bytes)

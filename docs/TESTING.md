@@ -238,6 +238,16 @@ The app connects the egui workspace to the authenticated SSH and Zellij services
 - Java compilation and API 33 DEX generation passed. ARM64 Clippy and the debug-signed APK `193211` passed package checks, including the new IME JNI export. APK SHA-256 `ed69c69c80f0ece6b5b5d5234281c8f1c8bdedb55af214f4e2dadff8685d047b`.
 - The Android path currently exposes password quick connect and remote Zellij. The multichannel shader is an initial field generator. Per-channel endpoint correction, color glyphs and the msdfgen reference comparison remain open. Neither the IME bridge nor the workspace was run on an Android device in this checkpoint.
 
+## Monitor WebSocket checkpoint
+
+The independent Linux service issues single-use owner tickets and runs the
+login shell in a bounded remote PTY. `cargo test --locked -p server_box_monitor`
+passed 20 tests including the live HTTP/WebSocket integration. It exercises
+watch-token refusal, origin checks, ticket replay, PTY resize, binary output,
+shell exit and durable password-change revocation of live sessions and tickets.
+Package-scoped Clippy passed with warnings denied. Retained-session attachment
+and the Android Monitor terminal client remain open.
+
 ## Remaining device checks
 
 The recorded runs had no Android device attached. Check installation and upgrade with the release signing lineage, Vulkan features and synchronization logs, rotation/background/resume, `uiMode`, physical keys and Chinese IME, accessibility, SAF, Android Keystore, cross-signature import and power-loss recovery. Release Vulkan support for devices without presentation fences remains open. [Graphics](GRAPHICS.md#presentation-completion)

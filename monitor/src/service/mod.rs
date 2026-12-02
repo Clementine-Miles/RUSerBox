@@ -1,6 +1,7 @@
 mod api;
 mod collector;
 mod history;
+mod terminal;
 mod velocity;
 
 pub(crate) use history::{DEFAULT_RETENTION_DAYS, History, MAX_RETENTION_DAYS};
@@ -38,7 +39,15 @@ pub(crate) async fn run(
     let velocity = Arc::new(velocity::Velocity::default());
     let (snapshots, snapshot) = watch::channel(None);
     let sampler = tokio::spawn(collector::run(snapshots, history.clone(), velocity.clone()));
-    let state = api::State::new(control, snapshot, history, velocity);
+    let terminal = terminal::Terminal::load().await;
+    let state = api::State::new(
+        control,
+        snapshot,
+        history,
+        velocity,
+        terminal,
+        tls.is_some(),
+    );
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let result = loop {
         let (socket, peer) = match listener.accept().await {
@@ -80,6 +89,7 @@ async fn connection(
         .timer(TokioTimer::new())
         .header_read_timeout(Duration::from_secs(10))
         .max_buf_size(32 * 1024)
-        .serve_connection(TokioIo::new(socket), handler);
+        .serve_connection(TokioIo::new(socket), handler)
+        .with_upgrades();
     let _ = time::timeout(Duration::from_secs(120), connection).await;
 }

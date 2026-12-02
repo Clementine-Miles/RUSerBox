@@ -1,8 +1,8 @@
 # Monitor API (client contract)
 
 The independent Linux Monitor serves health, login, password changes,
-watch-token issuance and revocation, capabilities, status, live metrics and
-metrics history.
+watch-token issuance and revocation, capabilities, status, live metrics,
+metrics history and the owner-authenticated host terminal.
 The contract below includes routes served by earlier Monitor releases.
 Use capabilities to determine which management features a running server
 offers. [Monitor build and deployment](BUILDING.md#independent-linux-monitor)
@@ -202,14 +202,9 @@ Errors are `{"error": "<code>", "message": "..."}`:
 
 ### Password change
 
-A password change signs out everything else. Account tokens issued before it
-answer `401` everywhere (a token from the same second still counts, so
-signing in again right after works), watch tokens and the LK Cloud session are
-deleted, and in a running Monitor
-terminal sessions, outstanding tickets, running Agent mode tasks, relays and listeners receive
-`{"type":"error","code":"password_changed"}` and are closed. A reset from the
-command line cannot reach a running Monitor's open connections; they end when
-the Monitor restarts.
+A password change invalidates previous account and watch tokens. In a running
+Monitor, outstanding terminal tickets become unusable and active sessions
+receive `{"type":"error","code":"password_changed"}` before closing.
 
 ### Transport
 
@@ -246,6 +241,14 @@ directories cannot be renamed, removed, or chmod-ed.
 
 ### Terminal endpoint
 
-The terminal in the app is a local shell running as the
-Monitor process user, on a PTY. The Monitor does not sign in to sshd: an `open`
-carrying SSH credentials is refused.
+The terminal opens the Monitor's login shell on a Linux PTY, under the Monitor
+service account. Owners request a 30-second single-use ticket with
+`POST /api/v1/ws-ticket` and `{"purpose":"terminal"}`. They then upgrade
+`GET /api/v1/terminal/ws` with `Sec-WebSocket-Protocol: sbm-ticket.<ticket>`.
+The endpoint requires TLS or an actual loopback peer. Watch tokens have no
+terminal access. Browser origins must match the request host.
+
+Text frames carry `open`, `resize` and `close`; binary frames carry raw terminal
+bytes. Shell startup acknowledges `ready` and shell completion sends `exit`.
+The recovered server reports `session_gone` for `attach`. Session replay,
+container consoles and the other historical ticket purposes remain staged.

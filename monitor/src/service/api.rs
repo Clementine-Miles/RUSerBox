@@ -20,6 +20,7 @@ use super::{
     LIVE_SAMPLE_MAX_AGE,
     collector::Snapshot,
     history::{History, Window},
+    terminal::{self, Terminal},
     velocity::Velocity,
 };
 use crate::control::{Access, Control, Error};
@@ -34,6 +35,8 @@ pub(super) struct State {
     history_workers: Arc<Semaphore>,
     snapshot: watch::Receiver<Option<Arc<Snapshot>>>,
     velocity: Arc<Velocity>,
+    terminal: Arc<Terminal>,
+    tls_active: bool,
 }
 
 impl State {
@@ -42,6 +45,8 @@ impl State {
         snapshot: watch::Receiver<Option<Arc<Snapshot>>>,
         history: Arc<History>,
         velocity: Arc<Velocity>,
+        terminal: Terminal,
+        tls_active: bool,
     ) -> Self {
         Self {
             control: Arc::new(control),
@@ -50,6 +55,8 @@ impl State {
             history_workers: Arc::new(Semaphore::new(2)),
             snapshot,
             velocity,
+            terminal: Arc::new(terminal),
+            tls_active,
         }
     }
 
@@ -82,7 +89,11 @@ impl State {
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(|value| value.eq_ignore_ascii_case("websocket"));
         if is_upgrade {
-            return Ok(not_found());
+            return if path == "/api/v1/terminal/ws" {
+                self.upgrade_terminal(peer, req).await
+            } else {
+                Ok(not_found())
+            };
         }
         let named = req
             .headers()
@@ -124,25 +135,33 @@ impl State {
             }
             (&Method::GET, "/api/v1/capabilities") => {
                 let access = self.access(req.headers()).await?;
+                let terminal_enabled = self.terminal.available();
+                let may_open_terminal =
+                    terminal_enabled && access == Access::Owner && self.secure(peer);
                 let history = self.history.clone();
                 let oldest =
                     blocking(&self.workers, move || history.oldest().ok().flatten()).await?;
                 let mut body = json!({
                     "version": env!("CARGO_PKG_VERSION"),
                     "access": {"ok": access == Access::Owner},
-                    "features": [],
+                    "features": if terminal_enabled { vec!["terminal"] } else { vec![] },
                     "platform": "linux",
                     "retention_days": self.history.retention_days,
                     "oldest_sample": oldest,
                 });
                 if client == protocol::UNNAMED {
                     body["remote_access"] = json!({
-                        "terminal": false, "full_access": false,
+                        "terminal": may_open_terminal, "full_access": false,
                         "files": false, "stream": false, "listen": false,
                     });
                     let denied = json!({"ok": false, "why": "not_granted"});
+                    let shell = if may_open_terminal {
+                        json!({"ok": true})
+                    } else {
+                        denied.clone()
+                    };
                     body["grants"] = json!({
-                        "shell": denied, "ssh_terminal": denied, "files": denied,
+                        "shell": shell, "ssh_terminal": denied, "files": denied,
                         "connect": denied, "listen": denied, "virt": denied,
                     });
                 }
@@ -198,6 +217,37 @@ impl State {
                 };
                 Ok(json_reply(StatusCode::OK, value))
             }
+            (&Method::POST, "/api/v1/ws-ticket") => {
+                let changes = self.control.password_changes();
+                let generation = *changes.borrow();
+                let token = bearer(req.headers())?;
+                let owner = self
+                    .control(move |control| control.owner_lease(&token))
+                    .await?;
+                let input: TicketBody = body(req.into_body()).await?;
+                if !self.secure(peer)
+                    || !self.terminal.available()
+                    || input.purpose != TicketPurpose::Terminal
+                {
+                    let description = match input.purpose {
+                        TicketPurpose::Terminal => "terminal not available",
+                        TicketPurpose::Stream => "stream not available",
+                        TicketPurpose::Listen => "listen not available",
+                        TicketPurpose::Virt => "virt consoles are opened through /virt/console",
+                    };
+                    return Ok(json_reply(
+                        StatusCode::FORBIDDEN,
+                        json!({"error": description}),
+                    ));
+                }
+                if changes.has_changed().unwrap_or(true) {
+                    return Err(Error::Unauthorized);
+                }
+                Ok(json_reply(
+                    StatusCode::OK,
+                    self.terminal.issue(owner, generation)?,
+                ))
+            }
             (&Method::PUT, "/api/v1/me/password") => {
                 let owner = self.owner(req.headers()).await?;
                 let input: PasswordBody = body(req.into_body()).await?;
@@ -226,6 +276,48 @@ impl State {
             }
             _ => Ok(not_found()),
         }
+    }
+
+    fn secure(&self, peer: IpAddr) -> bool {
+        self.tls_active || peer.is_loopback()
+    }
+
+    async fn upgrade_terminal(
+        &self,
+        peer: IpAddr,
+        mut req: Request<Incoming>,
+    ) -> Result<Reply, Error> {
+        use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body;
+
+        if !terminal::origin_allowed(req.headers()) {
+            return Err(Error::Unauthorized);
+        }
+        if !self.secure(peer) {
+            return Ok(json_reply(
+                StatusCode::FORBIDDEN,
+                json!({"error":"forbidden"}),
+            ));
+        }
+        let offered = terminal::subprotocol(req.headers()).ok_or(Error::Unauthorized)?;
+        let mut response = create_response_with_body(&req, || Full::new(Bytes::new()))
+            .map_err(|_| Error::Invalid)?;
+        let selected = header::HeaderValue::from_str(offered).map_err(|_| Error::Invalid)?;
+        let authorized = self
+            .terminal
+            .authorize(offered, self.control.password_changes())?;
+        let owner = authorized.owner;
+        self.control(move |control| control.check_owner_lease(owner))
+            .await?;
+        response
+            .headers_mut()
+            .insert(header::SEC_WEBSOCKET_PROTOCOL, selected);
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-store"),
+        );
+        let upgrade = hyper::upgrade::on(&mut req);
+        tokio::spawn(authorized.run(upgrade, self.control.clone()));
+        Ok(response)
     }
 
     async fn control<R: Send + 'static>(
@@ -287,6 +379,20 @@ struct PasswordBody {
 #[derive(Deserialize)]
 struct WatchBody {
     client_id: String,
+}
+
+#[derive(Deserialize)]
+struct TicketBody {
+    purpose: TicketPurpose,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum TicketPurpose {
+    Terminal,
+    Stream,
+    Listen,
+    Virt,
 }
 
 async fn body<T: serde::de::DeserializeOwned>(input: Incoming) -> Result<T, Error> {
@@ -369,6 +475,11 @@ fn problem(error: Error) -> Reply {
             "throttled",
             "Try again later",
         ),
+        Error::TicketCapacity(_) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_tickets",
+            "Too many outstanding WebSocket tickets",
+        ),
         Error::Invalid => (StatusCode::BAD_REQUEST, "bad_request", "Invalid request"),
         Error::Worker => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -382,7 +493,7 @@ fn problem(error: Error) -> Reply {
         ),
     };
     let mut response = json_reply(status, json!({"error": code, "message": message}));
-    if let Error::Throttled(seconds) = error {
+    if let Error::Throttled(seconds) | Error::TicketCapacity(seconds) = error {
         response
             .headers_mut()
             .insert(header::RETRY_AFTER, seconds.into());

@@ -2,6 +2,8 @@
 
 #[path = "velocity/cases.rs"]
 mod velocity;
+#[path = "terminal/cases.rs"]
+mod terminal;
 
 use std::{
     fs,
@@ -153,7 +155,8 @@ fn linux_service_checks_protocol_scopes_live_metrics_and_durable_revocation() {
         Value::Null,
     );
     assert_eq!(code, 200);
-    assert_eq!(old_client["grants"]["shell"]["ok"], false);
+    let terminal = old_client["features"].as_array().unwrap().contains(&json!("terminal"));
+    assert_eq!(old_client["grants"]["shell"]["ok"], terminal);
     let (code, known, _) = service.login(PASSWORD, Some(device));
     assert_eq!(code, 200);
     assert!(known.get("device").is_none());

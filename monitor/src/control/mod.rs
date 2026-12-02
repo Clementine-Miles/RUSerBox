@@ -18,8 +18,10 @@ use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use ring::{digest, pbkdf2};
 use rkyv::rancor::Error as ArchiveError;
 use serde::Serialize;
+use tokio::sync::watch;
 
-use sealed::{Sealer, ensure_private_dir, key_file, random};
+pub(crate) use sealed::random;
+use sealed::{Sealer, ensure_private_dir, key_file};
 use throttle::{Key, Throttle};
 
 const CONTROL: TableDefinition<&str, &[u8]> = TableDefinition::new("monitor_control");
@@ -55,6 +57,8 @@ pub(crate) enum Error {
     Throttled(u64),
     #[error("Monitor control worker unavailable")]
     Worker,
+    #[error("Monitor ticket limit reached")]
+    TicketCapacity(u64),
 }
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -105,6 +109,14 @@ impl PasswordV1 {
 struct LeaseV1 {
     hash: [u8; 32],
     expires_at: i64,
+}
+
+/// Owner authorization carried by a short-lived ticket and its socket. It
+/// contains the stored credential hash instead of the original bearer token.
+#[derive(Clone, Copy)]
+pub(crate) struct OwnerLease {
+    hash: [u8; 32],
+    pub expires_at: i64,
 }
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -158,6 +170,7 @@ pub(crate) struct Control {
     db: Database,
     sealer: Sealer,
     throttle: Mutex<Throttle>,
+    password_changes: watch::Sender<u64>,
 }
 
 impl Control {
@@ -239,6 +252,7 @@ impl Control {
             db,
             sealer: Sealer { database, master },
             throttle: Mutex::default(),
+            password_changes: watch::channel(0).0,
         };
         control.read()?;
         Ok(control)
@@ -318,6 +332,29 @@ impl Control {
         self.read()?.access(token, Utc::now().timestamp())
     }
 
+    pub fn owner_lease(&self, token: &str) -> Result<OwnerLease, Error> {
+        let hash = hash(token);
+        let state = self.read()?;
+        let lease = state
+            .owner_session(hash, Utc::now().timestamp())
+            .ok_or(Error::Unauthorized)?;
+        Ok(OwnerLease {
+            hash,
+            expires_at: lease.expires_at,
+        })
+    }
+
+    pub fn check_owner_lease(&self, lease: OwnerLease) -> Result<(), Error> {
+        self.read()?
+            .owner_session(lease.hash, Utc::now().timestamp())
+            .ok_or(Error::Unauthorized)?;
+        Ok(())
+    }
+
+    pub fn password_changes(&self) -> watch::Receiver<u64> {
+        self.password_changes.subscribe()
+    }
+
     pub fn change_password(
         &self,
         ip: IpAddr,
@@ -346,6 +383,8 @@ impl Control {
             state.record_login(ip, now, LoginOutcome::PasswordChanged);
             Ok(())
         })?;
+        self.password_changes
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
         throttle.clear(&keys);
         Ok(())
     }
@@ -424,10 +463,16 @@ impl Control {
 }
 
 impl AccountV1 {
+    fn owner_session(&self, hash: [u8; 32], now: i64) -> Option<&LeaseV1> {
+        self.sessions
+            .iter()
+            .find(|lease| lease.hash == hash && lease.expires_at > now)
+    }
+
     fn access(&self, token: &str, now: i64) -> Result<Access, Error> {
         let digest = hash(token);
         let valid = |lease: &LeaseV1| lease.hash == digest && lease.expires_at > now;
-        if self.sessions.iter().any(valid) {
+        if self.owner_session(digest, now).is_some() {
             Ok(Access::Owner)
         } else if self.watch.iter().any(|record| valid(&record.lease)) {
             Ok(Access::Watch)
