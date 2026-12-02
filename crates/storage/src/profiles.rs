@@ -1,6 +1,9 @@
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition, TableError};
+use redb::{
+    ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition, TableError,
+    WriteTransaction,
+};
 use rkyv::rancor::Error as ArchiveError;
-use std::collections::HashSet;
+use std::{collections::HashSet, ops::Bound};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
@@ -17,6 +20,7 @@ const HOSTS: TableDefinition<&str, &[u8]> = TableDefinition::new("host_profiles"
 const CREDENTIALS: TableDefinition<&str, &[u8]> = TableDefinition::new("credentials");
 pub const MAX_HOST_TAGS: usize = 1024;
 pub const MAX_HOST_FIELD_BYTES: usize = 256 * 1024;
+pub const MAX_HOST_PROFILE_PAGE_SIZE: usize = 32;
 const HOST: RecordType = RecordType {
     purpose: b"RUSerBox/client/host_profiles/v1",
     max_archive: MAX_HOST_FIELD_BYTES,
@@ -98,17 +102,51 @@ struct CredentialV1 {
 
 impl ClientStore {
     pub fn host_profile(&self, id: &str) -> Result<Option<HostProfile>, Error> {
-        self.profile_record(HOSTS, id, |bytes| {
-            self.cipher
-                .read_archive(HOST, id.as_bytes(), bytes, |archive| {
-                    let profile = rkyv::from_bytes::<HostProfile, ArchiveError>(archive)
-                        .map_err(|_| Error::Archive)?;
-                    if profile.id != id {
-                        return Err(Error::Archive);
-                    }
-                    Ok(profile)
-                })
-        })
+        self.profile_record(HOSTS, id, |bytes| self.open_host_profile(id, bytes))
+    }
+
+    fn open_host_profile(&self, id: &str, bytes: &[u8]) -> Result<HostProfile, Error> {
+        self.cipher
+            .read_archive(HOST, id.as_bytes(), bytes, |archive| {
+                let profile = rkyv::from_bytes::<HostProfile, ArchiveError>(archive)
+                    .map_err(|_| Error::Archive)?;
+                if profile.id != id {
+                    return Err(Error::Archive);
+                }
+                Ok(profile)
+            })
+    }
+
+    /// Return a bounded page in ascending stable-ID order. Use the last ID
+    /// as the exclusive cursor when requesting the next page.
+    pub fn list_host_profiles(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<HostProfile>, Error> {
+        if !(1..=MAX_HOST_PROFILE_PAGE_SIZE).contains(&limit) {
+            return Err(Error::Bounds);
+        }
+        if let Some(id) = after {
+            validate_name(id)?;
+        }
+        let read = self.db.begin_read().map_err(db_error)?;
+        let table = match read.open_table(HOSTS) {
+            Ok(table) => table,
+            Err(TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+            Err(error) => return Err(db_error(error)),
+        };
+        let start = after.map_or(Bound::Unbounded, Bound::Excluded);
+        table
+            .range((start, Bound::Unbounded))
+            .map_err(db_error)?
+            .take(limit)
+            .map(|entry| {
+                let (id, record) = entry.map_err(db_error)?;
+                validate_name(id.value())?;
+                self.open_host_profile(id.value(), record.value())
+            })
+            .collect()
     }
 
     pub fn host_count(&self) -> Result<u64, Error> {
@@ -164,9 +202,7 @@ impl ClientStore {
             })
     }
 
-    /// A reusable password keeps its kind across updates so all referring
-    /// profiles continue to point to the same type of authentication.
-    pub fn put_credential(&self, credential: &Credential) -> Result<(), Error> {
+    fn seal_credential(&self, credential: &Credential) -> Result<Vec<u8>, Error> {
         let id = &credential.id;
         validate_name(id)?;
         if credential.secret.len() > CREDENTIAL.max_archive - 128 {
@@ -180,22 +216,27 @@ impl ClientStore {
         };
         let archive = rkyv::to_bytes::<ArchiveError>(&value);
         value.secret.zeroize();
-        let record = self.cipher.seal_archive(
+        self.cipher.seal_archive(
             CREDENTIAL,
             id.as_bytes(),
             archive.map_err(|_| Error::Archive)?,
-        )?;
+        )
+    }
+
+    /// A reusable password keeps its kind across updates so all referring
+    /// profiles continue to point to the same type of authentication.
+    pub fn put_credential(&self, credential: &Credential) -> Result<(), Error> {
+        let id = credential.id.as_str();
+        let record = self.seal_credential(credential)?;
         let write = self.db.begin_write().map_err(db_error)?;
         {
             let mut table = write.open_table(CREDENTIALS).map_err(db_error)?;
-            if let Some(previous) = table.get(id.as_str()).map_err(db_error)?
+            if let Some(previous) = table.get(id).map_err(db_error)?
                 && self.open_credential(id, previous.value())?.kind != credential.kind
             {
                 return Err(Error::CredentialKind);
             }
-            table
-                .insert(id.as_str(), record.as_slice())
-                .map_err(db_error)?;
+            table.insert(id, record.as_slice()).map_err(db_error)?;
         }
         write.commit().map_err(db_error)
     }
@@ -203,6 +244,58 @@ impl ClientStore {
     /// Store the host and its tags together. Referenced keys and passwords are
     /// checked in the same write transaction as the host.
     pub fn put_host_profile(&self, host: &HostProfile) -> Result<(), Error> {
+        let record = self.seal_host_profile(host)?;
+        let write = self.db.begin_write().map_err(db_error)?;
+        self.write_host_profile(&write, host, &record)?;
+        write.commit().map_err(db_error)
+    }
+
+    /// Create a host and its optional new password credential atomically.
+    /// To reference an existing reusable credential, supply its ID in the
+    /// host and pass `None` as the credential argument.
+    pub fn create_host_profile(
+        &self,
+        host: &HostProfile,
+        credential: Option<&Credential>,
+    ) -> Result<(), Error> {
+        let record = self.seal_host_profile(host)?;
+        let new_credential = credential
+            .map(|credential| {
+                let reference = match credential.kind {
+                    CredentialKind::SshPassword => &host.ssh.password_id,
+                    CredentialKind::MonitorPassword => &host.monitor.password_id,
+                };
+                if reference.as_ref() != Some(&credential.id) {
+                    return Err(Error::CredentialReference);
+                }
+                self.seal_credential(credential)
+                    .map(|record| (credential.id.as_str(), record))
+            })
+            .transpose()?;
+        let write = self.db.begin_write().map_err(db_error)?;
+        if write
+            .open_table(HOSTS)
+            .map_err(db_error)?
+            .get(host.id.as_str())
+            .map_err(db_error)?
+            .is_some()
+        {
+            return Err(Error::HostAlreadyExists);
+        }
+        if let Some((id, record)) = new_credential {
+            let mut credentials = write.open_table(CREDENTIALS).map_err(db_error)?;
+            if credentials.get(id).map_err(db_error)?.is_some() {
+                return Err(Error::CredentialAlreadyExists);
+            }
+            credentials
+                .insert(id, record.as_slice())
+                .map_err(db_error)?;
+        }
+        self.write_host_profile(&write, host, &record)?;
+        write.commit().map_err(db_error)
+    }
+
+    fn seal_host_profile(&self, host: &HostProfile) -> Result<Vec<u8>, Error> {
         let id = host.id.as_str();
         validate_name(id)?;
         if host.ssh.address.is_none() && host.monitor.address.is_none() && !host.is_local {
@@ -248,8 +341,15 @@ impl ClientStore {
             return Err(Error::HostTags);
         }
         let archive = rkyv::to_bytes::<ArchiveError>(host).map_err(|_| Error::Archive)?;
-        let record = self.cipher.seal_archive(HOST, id.as_bytes(), archive)?;
-        let write = self.db.begin_write().map_err(db_error)?;
+        self.cipher.seal_archive(HOST, id.as_bytes(), archive)
+    }
+
+    fn write_host_profile(
+        &self,
+        write: &WriteTransaction,
+        host: &HostProfile,
+        record: &[u8],
+    ) -> Result<(), Error> {
         {
             let credentials = write.open_table(CREDENTIALS).map_err(db_error)?;
             for (password, kind) in [
@@ -277,13 +377,13 @@ impl ClientStore {
                     return Err(Error::CredentialReference);
                 }
             }
-            write
-                .open_table(HOSTS)
-                .map_err(db_error)?
-                .insert(id, record.as_slice())
-                .map_err(db_error)?;
         }
-        write.commit().map_err(db_error)
+        write
+            .open_table(HOSTS)
+            .map_err(db_error)?
+            .insert(host.id.as_str(), record)
+            .map_err(db_error)?;
+        Ok(())
     }
 }
 
@@ -454,5 +554,99 @@ mod tests {
         assert_eq!(store.port_forward_count().unwrap(), 1);
         assert_eq!(store.port_forward(&forward.id).unwrap(), Some(forward));
         assert!(store.host_profile(&owner.id).unwrap().unwrap() == owner);
+    }
+
+    #[test]
+    fn creating_a_host_and_password_commits_both_or_neither() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.redb");
+        let provider = HostProvider([12; 32]);
+        let store = ClientStore::create(&path, &provider).unwrap();
+        let mut credential = Credential {
+            id: "shared".into(),
+            kind: CredentialKind::SshPassword,
+            secret: Zeroizing::new("test password".into()),
+            updated_at: 100,
+            rev: 1,
+        };
+        let mut profile = host("first");
+        profile.ssh.private_key_id = Some("missing-key".into());
+        assert!(matches!(
+            store.create_host_profile(&profile, Some(&credential)),
+            Err(Error::CredentialReference)
+        ));
+        assert!(store.credential("shared").unwrap().is_none());
+        assert!(store.host_profile("first").unwrap().is_none());
+
+        profile.ssh.private_key_id = None;
+        store
+            .create_host_profile(&profile, Some(&credential))
+            .unwrap();
+        assert!(matches!(
+            store.create_host_profile(&host("second"), Some(&credential)),
+            Err(Error::CredentialAlreadyExists)
+        ));
+        assert!(store.host_profile("second").unwrap().is_none());
+        store.create_host_profile(&host("second"), None).unwrap();
+
+        credential.id = "new-unused-credential".into();
+        profile.ssh.password_id = Some(credential.id.clone());
+        assert!(matches!(
+            store.create_host_profile(&profile, Some(&credential)),
+            Err(Error::HostAlreadyExists)
+        ));
+        assert!(store.credential(&credential.id).unwrap().is_none());
+        drop(store);
+
+        let store = ClientStore::open(&path, &provider).unwrap();
+        assert_eq!(store.host_count().unwrap(), 2);
+        assert_eq!(store.credential_count().unwrap(), 1);
+        assert!(store.host_profile("first").unwrap().unwrap() == host("first"));
+        assert!(store.host_profile("second").unwrap().unwrap() == host("second"));
+        assert!(store.credential("shared").unwrap().unwrap().secret.as_str() == "test password");
+    }
+
+    #[test]
+    fn list_host_profiles_pages_by_stable_id_and_authenticates_each_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.redb");
+        let store = ClientStore::create(&path, &HostProvider([13; 32])).unwrap();
+        assert!(store.list_host_profiles(None, 2).unwrap().is_empty());
+        for (id, name) in [("c", "alpha"), ("a", "charlie"), ("b", "bravo")] {
+            let mut profile = host(id);
+            profile.ssh.password_id = None;
+            profile.name = name.into();
+            store.create_host_profile(&profile, None).unwrap();
+        }
+        let first = store.list_host_profiles(None, 2).unwrap();
+        assert_eq!(
+            first
+                .iter()
+                .map(|profile| profile.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        let next = store.list_host_profiles(Some(&first[1].id), 2).unwrap();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].id, "c");
+        assert!(store.list_host_profiles(Some("c"), 1).unwrap().is_empty());
+        for invalid_limit in [0, MAX_HOST_PROFILE_PAGE_SIZE + 1] {
+            assert!(matches!(
+                store.list_host_profiles(None, invalid_limit),
+                Err(Error::Bounds)
+            ));
+        }
+
+        let write = store.db.begin_write().unwrap();
+        {
+            let mut table = write.open_table(HOSTS).unwrap();
+            let record = table.get("a").unwrap().unwrap().value().to_vec();
+            table.insert("f", record.as_slice()).unwrap();
+        }
+        write.commit().unwrap();
+        assert!(matches!(
+            store.list_host_profiles(Some("c"), 2),
+            Err(Error::Authentication)
+        ));
     }
 }

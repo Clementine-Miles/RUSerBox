@@ -120,6 +120,10 @@ The archive bounds are 256 KiB and 1,024 tags per host and 64 KiB per password r
 
 `host_jumps` stores the v44 owner ID and a version 1 encrypted list of target IDs with their original signed ordinals. A list can retain ordinal gaps and repeated targets. Older host archives open with an empty list when no links have been imported. The checker imports link lists after writing all hosts, then compares each list after reopen. Each write replaces one owner's list under a 256 KiB archive limit and a 1,024-link limit, and checks both endpoints inside that transaction. Historical topology is kept for review by future route activation and sync code.
 
+The v44 checker also copies local, remote and dynamic port-forward profiles with their stable host references, nullable addresses and ports, timestamps and revisions. The isolated checker reopens the redb staging database and compares the records. It never activates a listener. The legacy regression from `3b589fb3` ran 48 tests over the genuine v1466, v1480 and v1491 exports with this checker.
+
+Native profile creation can commit a new host and its optional reusable password credential atomically. It rejects duplicate IDs and mismatched references before publishing the transaction. Profile lists decode authenticated pages of up to 32 rows ordered by stable ID, using the previous page's last ID as the exclusive cursor.
+
 ### SSH host pins
 
 The first confirmed host key creates the `known_hosts` table. Previous native stores with only settings can open and add their first pin without a rewrite. The redb key concatenates the profile ID and address (each prefixed with its u16 byte length), the u16 port, and the SSH algorithm name. These integers are big-endian. The encrypted rkyv archive contains the server's SSH wire public key. The envelope is version 1 with the purpose `RUSerBox/client/known_hosts/v1` in HKDF and AAD. Its archive limit is 64 KiB. The table key and envelope size remain visible.
