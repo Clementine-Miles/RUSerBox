@@ -59,7 +59,8 @@ jobs:
           rustup target add aarch64-linux-android
           cargo install --locked --version '=1.5.0' cargo-apk2
           cargo install --locked --version '=4.1.2' cargo-ndk
-          cargo fetch --locked --target aarch64-linux-android
+          # The offline build also compiles build scripts and proc macros on the runner.
+          cargo fetch --locked --target host-tuple --target aarch64-linux-android
       - name: Check and package the native app
         run: |
           scripts/build-native-apk.sh check

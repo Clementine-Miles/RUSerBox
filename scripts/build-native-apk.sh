@@ -7,6 +7,8 @@ cd -- "$repo_dir"
 : "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to the pinned NDK directory}"
 : "${JAVA_HOME:?Set JAVA_HOME to the JDK directory}"
 
+# cargo-ndk prefers HOME and cargo-apk2's ndk-build2 prefers ROOT.
+export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
 build_tools="$(tr -d '[:space:]' < android/build-tools-version.txt)"
 shader_tools="$ANDROID_NDK_HOME/shader-tools/linux-x86_64"
 export RUSERBOX_GLSLC="${RUSERBOX_GLSLC:-$shader_tools/glslc}"
@@ -36,5 +38,16 @@ case "${1:-debug}" in
 esac
 
 target_dir="$(cargo metadata --locked --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
-(cd app && cargo apk2 build "${build_args[@]}")
+(
+    # cargo-apk2 selects the newest SDK build-tools directory, independent of PATH.
+    sdk_dir="$(cd -- "$ANDROID_HOME" && pwd -P)"
+    sdk_view="$(mktemp -d)"
+    trap 'rm -rf -- "$sdk_view"' EXIT
+    mkdir "$sdk_view/build-tools"
+    ln -s "$sdk_dir/build-tools/$build_tools" "$sdk_view/build-tools/$build_tools"
+    ln -s "$sdk_dir/platforms" "$sdk_view/platforms"
+    export ANDROID_HOME="$sdk_view" ANDROID_SDK_ROOT="$sdk_view"
+    cd app
+    cargo apk2 build "${build_args[@]}"
+)
 python3 scripts/verify-native-apk.py "$target_dir/$profile/apk/ruserbox.apk"

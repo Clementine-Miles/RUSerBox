@@ -11,12 +11,16 @@ and `RUSERBOX_SPIRV_VAL`.
 rustup target add aarch64-linux-android
 cargo install --locked --version '=1.5.0' cargo-apk2
 cargo install --locked --version '=4.1.2' cargo-ndk
-cargo fetch --locked --target aarch64-linux-android
+cargo fetch --locked --target host-tuple --target aarch64-linux-android
 scripts/build-native-apk.sh check
 scripts/build-native-apk.sh debug
 ```
 
-The script uses cargo-ndk to check API 33 and cargo-apk2 to package ARM64.
+The offline build needs both ARM64 dependencies and the dependencies for build
+scripts and procedural macros that run on the host. The script uses cargo-ndk
+to check API 33 and cargo-apk2 to package ARM64. Both use the configured NDK,
+and packaging sees only the pinned SDK build-tools version even when the SDK
+contains newer versions.
 The verifier checks application ID `tech.lolli.toolbox`, runtime ABI, native
 symbols, signature and 16 KiB alignment.
 
