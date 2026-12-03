@@ -1,10 +1,10 @@
-use redb::{ReadableTable, TableDefinition};
+use redb::{ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition};
 use rkyv::{
     rancor::Error as ArchiveError,
     with::{AsVec, With},
 };
 
-use super::{HOSTS, MAX_HOST_FIELD_BYTES};
+use super::{HOSTS, MAX_HOST_FIELD_BYTES, profile_record_at};
 use crate::{
     ClientStore, Error, db_error,
     record::{RecordType, validate_name},
@@ -27,7 +27,16 @@ pub struct HostJump {
 impl ClientStore {
     /// Profiles without archived jump links return an empty list.
     pub fn host_jumps(&self, owner_id: &str) -> Result<Vec<HostJump>, Error> {
-        self.profile_record(JUMPS, owner_id, |bytes| {
+        let read = self.db.begin_read().map_err(db_error)?;
+        self.host_jumps_at(&read, owner_id)
+    }
+
+    pub(super) fn host_jumps_at(
+        &self,
+        read: &ReadTransaction,
+        owner_id: &str,
+    ) -> Result<Vec<HostJump>, Error> {
+        profile_record_at(read, JUMPS, owner_id, |bytes| {
             self.cipher
                 .read_archive(JUMP, owner_id.as_bytes(), bytes, |archive| {
                     let jumps = rkyv::from_bytes::<Vec<HostJump>, ArchiveError>(archive)

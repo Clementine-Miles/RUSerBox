@@ -16,6 +16,8 @@ pub use upload::{UploadFailure, UploadMode, UploadOptions, UploadReceipt};
 
 const SFTP_VERSION: u32 = 3;
 const MAX_PATH_BYTES: usize = 4096;
+const MAX_PACKET_BYTES: u32 = 256 * 1024;
+const MAX_DIRECTORY_ENTRIES: usize = 100_000;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const CHUNK_BYTES: u32 = 32 * 1024;
 
@@ -34,6 +36,8 @@ pub enum SftpError {
     Path,
     #[error("SFTP transfer exceeds its byte limit")]
     ByteLimit,
+    #[error("SFTP directory listing exceeds its entry limit")]
+    DirectoryLimit,
     #[error("remote path does not exist")]
     Missing,
     #[error("remote access denied")]
@@ -105,9 +109,13 @@ impl SftpSession {
         handle: &SftpHandle,
         visit: &mut impl FnMut(RemoteEntry) -> ControlFlow<()>,
     ) -> Result<ControlFlow<()>, SftpError> {
+        let mut remaining = MAX_DIRECTORY_ENTRIES;
         loop {
             match self.request(self.raw.readdir(handle.as_bytes())).await? {
                 Ok(page) if !page.files.is_empty() => {
+                    remaining = remaining
+                        .checked_sub(page.files.len())
+                        .ok_or(SftpError::DirectoryLimit)?;
                     for file in page.files {
                         let name = file.filename.into_bytes();
                         if matches!(name.as_slice(), b"." | b"..") {
@@ -278,6 +286,7 @@ pub(super) async fn start(mut channel: Channel<client::Msg>) -> Result<Negotiate
         }
     }
     let config = Config {
+        max_packet_len: MAX_PACKET_BYTES,
         max_concurrent_reads: 1,
         max_concurrent_writes: 1,
         ..Config::default()

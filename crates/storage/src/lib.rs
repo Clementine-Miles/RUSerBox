@@ -101,6 +101,8 @@ pub enum Error {
     CredentialAlreadyExists,
     #[error("SSH jump owner or target profile does not exist")]
     HostJumpReference,
+    #[error("host profile requires an SSH jump route")]
+    HostJumpRequired,
     #[error("SSH jump ordinals must be strictly increasing")]
     HostJumpOrder,
     #[error("port forward references a missing host")]

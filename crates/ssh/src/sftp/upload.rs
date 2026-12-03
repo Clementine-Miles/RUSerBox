@@ -10,7 +10,9 @@ use super::*;
 pub enum UploadMode {
     /// Publish only if the destination name is still unoccupied.
     CreateNew,
-    /// The caller confirmed that the destination path may be replaced atomically.
+    /// Authorizes replacing the entry at this path at publication time. The server
+    /// publishes the new inode and its metadata, so existing owner, mode, ACLs,
+    /// extended attributes and hard links are not carried over.
     Replace,
 }
 
@@ -155,7 +157,13 @@ impl SftpSession {
                 }
                 Err(UploadFailure {
                     cause,
-                    remaining_staging: self.discard_staging(staging).await,
+                    // An unacknowledged rename can have removed this name already.
+                    // Leave reconciliation to the caller instead of unlinking by name.
+                    remaining_staging: if publication_uncertain {
+                        Some(staging)
+                    } else {
+                        self.discard_staging(staging).await
+                    },
                     publication_uncertain,
                 })
             }
@@ -192,6 +200,9 @@ impl SftpSession {
             .await??;
             offset = next;
             progress(offset);
+        }
+        if options.cancel.is_cancelled() {
+            return Err(SftpError::Cancelled);
         }
         if self.extensions.fsync {
             self.request(self.raw.fsync(handle.as_bytes())).await??;

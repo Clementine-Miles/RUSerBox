@@ -196,34 +196,28 @@ pub(crate) fn login(
     selected: SavedHost,
     entered: Option<Zeroizing<String>>,
 ) -> Result<(String, Login), String> {
-    let profile = store
-        .host_profile(&selected.id)
-        .map_err(storage_error)?
-        .ok_or("The saved machine was removed")?;
+    let (profile, stored) = store
+        .direct_ssh_profile(&selected.id, selected.revision, entered.is_none())
+        .map_err(|error| match error {
+            ruserbox_storage::Error::HostMissing => "The saved machine was removed".into(),
+            ruserbox_storage::Error::HostRevisionChanged => {
+                "The machine changed. Select it again before connecting".into()
+            }
+            ruserbox_storage::Error::HostJumpRequired => {
+                "This machine requires an SSH jump route".into()
+            }
+            ruserbox_storage::Error::CredentialReference => {
+                "The saved SSH password is unavailable".into()
+            }
+            error => storage_error(error),
+        })?;
     let ssh = direct_ssh(&profile).ok_or("This machine requires a different connection policy")?;
-    if profile.rev != selected.revision || selected.ssh.as_ref() != Some(&ssh) {
+    if selected.ssh.as_ref() != Some(&ssh) {
         return Err("The machine changed. Select it again before connecting".into());
     }
-    // Never dial a saved target directly if its profile requires jump hosts.
-    if !store
-        .host_jumps(&profile.id)
-        .map_err(storage_error)?
-        .is_empty()
-    {
-        return Err("This machine requires an SSH jump route".into());
-    }
-    let password = match (profile.ssh.password_id, entered) {
-        (_, Some(password)) => password,
-        (Some(id), None) => {
-            store
-                .credential(&id)
-                .map_err(storage_error)?
-                .filter(|record| record.kind == CredentialKind::SshPassword)
-                .ok_or("The saved SSH password is unavailable")?
-                .secret
-        }
-        (None, None) => return Err("Enter the SSH password".into()),
-    };
+    let password = entered
+        .or_else(|| stored.map(|record| record.secret))
+        .ok_or("Enter the SSH password")?;
     Ok((profile.name, ssh.endpoint.login(password)))
 }
 

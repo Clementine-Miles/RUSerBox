@@ -1,6 +1,6 @@
 use redb::{
-    ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition, TableError,
-    WriteTransaction,
+    ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition,
+    TableError, WriteTransaction,
 };
 use rkyv::rancor::Error as ArchiveError;
 use std::{collections::HashSet, ops::Bound};
@@ -106,6 +106,36 @@ impl ClientStore {
         self.profile_record(HOSTS, id, |bytes| self.open_host_profile(id, bytes))
     }
 
+    /// Resolve the profile, route restriction and optional password in one read snapshot.
+    pub fn direct_ssh_profile(
+        &self,
+        id: &str,
+        revision: i64,
+        read_password: bool,
+    ) -> Result<(HostProfile, Option<Credential>), Error> {
+        let read = self.db.begin_read().map_err(db_error)?;
+        let profile =
+            profile_record_at(&read, HOSTS, id, |bytes| self.open_host_profile(id, bytes))?
+                .ok_or(Error::HostMissing)?;
+        if profile.rev != revision {
+            return Err(Error::HostRevisionChanged);
+        }
+        if !self.host_jumps_at(&read, id)?.is_empty() {
+            return Err(Error::HostJumpRequired);
+        }
+        let password = if read_password && let Some(id) = &profile.ssh.password_id {
+            let credential = profile_record_at(&read, CREDENTIALS, id, |bytes| {
+                self.open_credential(id, bytes)
+            })?
+            .filter(|credential| credential.kind == CredentialKind::SshPassword)
+            .ok_or(Error::CredentialReference)?;
+            Some(credential)
+        } else {
+            None
+        };
+        Ok((profile, password))
+    }
+
     fn open_host_profile(&self, id: &str, bytes: &[u8]) -> Result<HostProfile, Error> {
         self.cipher
             .read_archive(HOST, id.as_bytes(), bytes, |archive| {
@@ -177,15 +207,8 @@ impl ClientStore {
         id: &str,
         decode: impl FnOnce(&[u8]) -> Result<T, Error>,
     ) -> Result<Option<T>, Error> {
-        validate_name(id)?;
         let read = self.db.begin_read().map_err(db_error)?;
-        let table = match read.open_table(definition) {
-            Ok(table) => table,
-            Err(TableError::TableDoesNotExist(_)) => return Ok(None),
-            Err(error) => return Err(db_error(error)),
-        };
-        let value = table.get(id).map_err(db_error)?;
-        value.map(|record| decode(record.value())).transpose()
+        profile_record_at(&read, definition, id, decode)
     }
 
     fn open_credential(&self, id: &str, bytes: &[u8]) -> Result<Credential, Error> {
@@ -386,6 +409,22 @@ impl ClientStore {
             .map_err(db_error)?;
         Ok(())
     }
+}
+
+fn profile_record_at<T>(
+    read: &ReadTransaction,
+    definition: TableDefinition<&str, &[u8]>,
+    id: &str,
+    decode: impl FnOnce(&[u8]) -> Result<T, Error>,
+) -> Result<Option<T>, Error> {
+    validate_name(id)?;
+    let table = match read.open_table(definition) {
+        Ok(table) => table,
+        Err(TableError::TableDoesNotExist(_)) => return Ok(None),
+        Err(error) => return Err(db_error(error)),
+    };
+    let value = table.get(id).map_err(db_error)?;
+    value.map(|record| decode(record.value())).transpose()
 }
 
 #[cfg(test)]
