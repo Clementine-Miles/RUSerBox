@@ -76,8 +76,12 @@ impl History {
         if from >= window.to_ms {
             return Ok(Vec::new());
         }
+        // An inclusive, epoch-aligned range can touch one more bucket than
+        // its span covers. Budget for that partial bucket at the boundary.
+        let span_ms = window.to_ms - from;
+        let seconds = 1 + (span_ms - 1) / (1_000 * (window.limit as i64 - 1));
         self.store
-            .sample_history(from, window.to_ms, window.bucket_ms, window.limit)?
+            .sample_history(from, window.to_ms, seconds * 1_000, window.limit)?
             .into_iter()
             .map(wire_point)
             .collect()
@@ -92,7 +96,6 @@ pub(super) struct Window {
     from_ms: i64,
     to_ms: i64,
     now_ms: i64,
-    bucket_ms: i64,
     limit: usize,
 }
 
@@ -130,13 +133,10 @@ impl Window {
         let limit = integer("max_points")
             .unwrap_or(MAX_HISTORY_BUCKETS as i64)
             .clamp(2, MAX_HISTORY_BUCKETS as i64);
-        let span_secs = (to - from).num_seconds().max(1);
-        let bucket_ms = ((span_secs + limit - 1) / limit).max(1) * 1_000;
         Ok(Self {
             from_ms: from.timestamp_millis(),
             to_ms: to.timestamp_millis(),
             now_ms: now.timestamp_millis(),
-            bucket_ms,
             limit: limit as usize,
         })
     }
@@ -152,11 +152,11 @@ fn wire_point(point: HistoryPoint) -> Result<MetricsHistoryPoint, Error> {
         memory: values.memory_percent,
         swap: values.swap_percent,
         disk: values.disk_percent,
-        net_rx_speed: values.network_rate[0].unwrap_or_default(),
-        net_tx_speed: values.network_rate[1].unwrap_or_default(),
+        net_rx_speed: values.network_rate[0],
+        net_tx_speed: values.network_rate[1],
         temperature: values.temperature,
-        diskio_read_speed: values.diskio_rate[0].unwrap_or_default(),
-        diskio_write_speed: values.diskio_rate[1].unwrap_or_default(),
+        diskio_read_speed: values.diskio_rate[0],
+        diskio_write_speed: values.diskio_rate[1],
         battery_percent: values.battery_percent,
         ..Default::default()
     };

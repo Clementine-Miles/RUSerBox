@@ -179,21 +179,21 @@ impl MetricsStore {
         }
         let tx = self.db.begin_read().map_err(db)?;
         let table = tx.open_table(SAMPLES).map_err(db)?;
-        let mut buckets = std::collections::VecDeque::<Bucket>::with_capacity(limit);
+        let mut buckets = Vec::<Bucket>::with_capacity(limit);
         for row in table.range(from_ms..=to_ms).map_err(db)? {
             let (time, stored) = row.map_err(db)?;
             let time = time.value();
             let start = time
                 .checked_sub(time.rem_euclid(width_ms))
                 .ok_or(Error::InvalidRange)?;
-            if buckets.back().is_none_or(|item| item.start_ms != start) {
+            if buckets.last().is_none_or(|item| item.start_ms != start) {
                 if buckets.len() == limit {
-                    buckets.pop_front();
+                    return Err(Error::Capacity);
                 }
-                buckets.push_back(Bucket::new(start, time));
+                buckets.push(Bucket::new(start, time));
             }
             buckets
-                .back_mut()
+                .last_mut()
                 .expect("current history bucket")
                 .add(decode(stored.value())?);
         }

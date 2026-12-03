@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 const COMMAND: &str = env!("CARGO_BIN_EXE_server_box_monitor");
 const PASSWORD: &str = "monitor-test-password";
-const PROTOCOL: Option<&str> = Some("2");
+const PROTOCOL: Option<&str> = Some("3");
 
 struct Monitor {
     process: Child,
@@ -177,7 +177,7 @@ fn linux_service_checks_protocol_scopes_live_metrics_and_durable_revocation() {
     );
     let service = Monitor::start(&dir);
     let (code, health, _) = service.call("GET", "/api/v1/health", Some("0"), None, Value::Null);
-    assert_eq!((code, health["protocol"].as_u64()), (200, Some(2)));
+    assert_eq!((code, health["protocol"].as_u64()), (200, Some(3)));
     let (code, data, _) = service.call("POST", "/api/v1/login", Some("0"), None, Value::Null);
     assert_eq!(
         (code, data["error"].as_str()),
@@ -202,7 +202,7 @@ fn linux_service_checks_protocol_scopes_live_metrics_and_durable_revocation() {
         Value::Null,
     );
     assert_eq!(code, 426);
-    assert_eq!(unnamed["min_client_protocol"], 2);
+    assert_eq!(unnamed["min_client_protocol"], 3);
     let (code, known, _) = service.login(PASSWORD, Some(device));
     assert_eq!(code, 200);
     assert!(known.get("device").is_none());
@@ -302,7 +302,7 @@ fn linux_service_checks_protocol_scopes_live_metrics_and_durable_revocation() {
             .call(
                 "GET",
                 &format!("/api/v1/metrics/history?minutes=5&to={to}"),
-                None,
+                PROTOCOL,
                 Some(owner),
                 Value::Null,
             )

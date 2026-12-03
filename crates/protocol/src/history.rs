@@ -7,11 +7,12 @@ pub struct MetricsHistoryPoint {
     pub memory: f64,
     pub swap: Option<f64>,
     pub disk: f64,
-    pub net_rx_speed: f64,
-    pub net_tx_speed: f64,
+    /// Each rate is null when the bucket has no comparable measurements.
+    pub net_rx_speed: Option<f64>,
+    pub net_tx_speed: Option<f64>,
     pub temperature: Option<f64>,
-    pub diskio_read_speed: f64,
-    pub diskio_write_speed: f64,
+    pub diskio_read_speed: Option<f64>,
+    pub diskio_write_speed: Option<f64>,
     pub battery_percent: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mounts: Vec<MetricsHistoryMount>,

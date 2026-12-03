@@ -8,7 +8,7 @@ pub use history::{
     MetricsHistoryTemp,
 };
 
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 pub const MIN_CLIENT_PROTOCOL: u32 = PROTOCOL;
 pub const HEADER: &str = "x-sbm-protocol";
 

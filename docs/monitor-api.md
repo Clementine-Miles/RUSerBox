@@ -1,9 +1,9 @@
 # Native Monitor API
 
-The Linux Monitor exposes HTTP/JSON at `/api/v1`. The current protocol is 2,
+The Linux Monitor exposes HTTP/JSON at `/api/v1`. The current protocol is 3,
 defined in `crates/protocol`. `GET /api/v1/health` is public and reports
 `protocol` and `min_client_protocol`. Other HTTP requests send
-`X-SBM-Protocol: 2`. A missing or older version receives HTTP 426 with
+`X-SBM-Protocol: 3`. A missing or older version receives HTTP 426 with
 `client_too_old`. A malformed header receives HTTP 400 with `bad_protocol`.
 Health, OPTIONS and WebSocket upgrades are exempt. The HTTP request for a
 WebSocket ticket requires the version header.
@@ -57,8 +57,8 @@ retention limit is 1 to 90 days, with a default of 30.
 
 The collector separates counter totals from rates and uses monotonic
 elapsed time. An unavailable rate is excluded from the aggregate mean.
-The aggregate network rate uses zero when no sample in the bucket has a
-comparable rate. Device-detail fields are omitted when a bucket has no
+Aggregate network and disk I/O rates are null when the bucket has no
+comparable measurements. A measured idle rate is zero. Device-detail fields are omitted when a bucket has no
 detail. Each available mount, interface, GPU or temperature stretch
 contributes to every overlapping bucket using duration weighting. Interface
 detail is already in bytes per second.
