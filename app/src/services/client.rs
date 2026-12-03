@@ -10,7 +10,6 @@ use std::{
 
 use android_activity::{AndroidApp, AndroidAppWaker};
 use ruserbox_ssh::{ConnectionFactory, HostIdentity, HostKeyPrompt, HostKeyPrompts, PtySize};
-use ruserbox_terminal::{Key, Modifiers};
 use tokio::{
     runtime::Runtime,
     sync::{mpsc, watch},
@@ -31,26 +30,14 @@ use super::{
 };
 
 const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(16);
-const INPUT_QUEUE: usize = 32;
-type Input = (Arc<TerminalControl>, TerminalInput);
+pub(crate) use super::terminal::Input as TerminalInput;
 
-pub(crate) struct TerminalEditor {
-    sender: mpsc::Sender<Input>,
-    control: Arc<TerminalControl>,
-}
+pub(crate) struct TerminalEditor(Arc<TerminalControl>);
 
 impl TerminalEditor {
     pub fn send(&self, input: TerminalInput) -> bool {
-        self.control.subscribe().borrow().phase == Phase::Connected
-            && self.sender.try_send((self.control.clone(), input)).is_ok()
+        self.0.try_input(input).is_ok()
     }
-}
-
-pub(crate) enum TerminalInput {
-    Key(Key, Modifiers),
-    Commit(String),
-    Paste(String),
-    Delete { before: usize, after: usize },
 }
 
 pub(crate) struct Client {
@@ -70,15 +57,13 @@ pub(crate) struct Client {
     prompt_forwarder: Option<JoinHandle<()>>,
     pub prompt: Option<HostKeyPrompt>,
     pub error: Option<String>,
-    input: mpsc::Sender<Input>,
-    input_error: watch::Receiver<Option<InteractionError>>,
-    input_worker: JoinHandle<()>,
 }
 
 struct Focus {
     tab: TabId,
     control: Arc<TerminalControl>,
     frames: watch::Receiver<Option<Arc<Snapshot>>>,
+    input_error: Option<(u64, InteractionError)>,
     task: JoinHandle<()>,
     size: Option<PtySize>,
 }
@@ -134,25 +119,6 @@ impl Client {
             waker: app.create_waker(),
         });
         let (prompt_sink, prompts) = mpsc::channel(1);
-        let (input, mut actions) = mpsc::channel::<Input>(INPUT_QUEUE);
-        let (errors, input_error) = watch::channel(None);
-        let redraw = repaint.clone();
-        let input_worker = executor.spawn(async move {
-            while let Some((control, action)) = actions.recv().await {
-                let result = match action {
-                    TerminalInput::Key(key, modifiers) => control.send_key(key, modifiers).await,
-                    TerminalInput::Commit(text) => control.commit_text(text).await,
-                    TerminalInput::Paste(text) => control.paste(text).await,
-                    TerminalInput::Delete { before, after } => {
-                        delete_text(&control, before, after).await
-                    }
-                };
-                if let Err(error) = result {
-                    errors.send_replace(Some(error));
-                    redraw.signal();
-                }
-            }
-        });
         let mut client = Self {
             executor,
             repository: Repository::new(executor, repaint.clone()),
@@ -170,9 +136,6 @@ impl Client {
             prompt_forwarder: None,
             prompt: None,
             error: None,
-            input,
-            input_error,
-            input_worker,
         };
         client.unlock_storage(app);
         Ok(client)
@@ -256,11 +219,14 @@ impl Client {
         }
         self.next_prompt();
         self.attach_observer();
-        if self.input_error.has_changed().unwrap_or(false) {
-            let error = *self.input_error.borrow_and_update();
-            if let Some(error) = error {
+        if let Some(view) = &mut self.observer {
+            let error = view.control.subscribe().borrow().input_error;
+            if error != view.input_error
+                && let Some((_, error)) = error
+            {
                 self.error = Some(format!("Terminal input: {error:?}"));
             }
+            view.input_error = error;
         }
         true
     }
@@ -425,10 +391,8 @@ impl Client {
     }
 
     pub fn terminal_editor(&self) -> Option<TerminalEditor> {
-        self.accepts_input().then(|| TerminalEditor {
-            sender: self.input.clone(),
-            control: self.observer.as_ref().unwrap().control.clone(),
-        })
+        self.accepts_input()
+            .then(|| TerminalEditor(self.observer.as_ref().unwrap().control.clone()))
     }
 
     pub fn send(&mut self, input: TerminalInput) -> bool {
@@ -436,8 +400,8 @@ impl Client {
             return false;
         }
         let view = self.observer.as_ref().unwrap();
-        if self.input.try_send((view.control.clone(), input)).is_err() {
-            self.error = Some("Terminal input queue is full".into());
+        if let Err(error) = view.control.try_input(input) {
+            self.error = Some(format!("Terminal input: {error:?}"));
             return false;
         }
         true
@@ -500,10 +464,12 @@ impl Client {
                 tokio::time::sleep(SNAPSHOT_INTERVAL).await;
             }
         });
+        let input_error = control.subscribe().borrow().input_error;
         self.observer = Some(Focus {
             tab,
             control,
             frames,
+            input_error,
             task,
             size: None,
         });
@@ -511,22 +477,8 @@ impl Client {
     }
 }
 
-async fn delete_text(
-    control: &TerminalControl,
-    before: usize,
-    after: usize,
-) -> Result<(), InteractionError> {
-    for (count, key) in [(before, Key::Backspace), (after, Key::Delete)] {
-        for _ in 0..count {
-            control.send_key(key, Modifiers::default()).await?;
-        }
-    }
-    Ok(())
-}
-
 impl Drop for Client {
     fn drop(&mut self) {
-        self.input_worker.abort();
         if let Some(task) = self.prompt_forwarder.take() {
             task.abort();
         }

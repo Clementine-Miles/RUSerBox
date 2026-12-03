@@ -20,6 +20,7 @@ use tokio::{
 };
 
 const INPUT_QUEUE: usize = 16;
+const ACTION_QUEUE: usize = 4;
 const WRITE_QUEUE: usize = 8;
 const MAX_INPUT_BYTES: usize = 64 * 1024;
 const MAX_REPLY_BYTES: usize = 64 * 1024;
@@ -50,6 +51,7 @@ pub struct Status {
     pub revision: u64,
     pub bells: u64,
     pub title: Option<Arc<str>>,
+    pub input_error: Option<(u64, InteractionError)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,15 +76,24 @@ pub struct Snapshot {
     pub cells: Vec<Cell>,
 }
 
-enum Input {
+pub(crate) enum Input {
     Key(Key, Modifiers),
     Mouse(MouseEvent),
     Commit(String),
     Paste(String),
+    #[cfg(target_os = "android")]
+    Delete {
+        before: usize,
+        after: usize,
+    },
+}
+
+struct InputRequest {
+    event: Input,
+    reply: Option<oneshot::Sender<Result<(), InteractionError>>>,
 }
 
 enum Action {
-    Input(Input, oneshot::Sender<Result<(), InteractionError>>),
     Snapshot(oneshot::Sender<Option<Arc<Snapshot>>>),
     Copy(
         u64,
@@ -98,6 +109,7 @@ enum Action {
 
 pub struct TerminalControl {
     requests: mpsc::Sender<Action>,
+    inputs: mpsc::Sender<InputRequest>,
     sizes: watch::Sender<PtySize>,
     status: watch::Receiver<Status>,
     final_view: Arc<OnceLock<Arc<Snapshot>>>,
@@ -155,20 +167,11 @@ impl TerminalControl {
     }
 
     pub async fn paste(&self, text: String) -> Result<(), InteractionError> {
-        if text.len() > MAX_INPUT_BYTES {
-            return Err(InteractionError::TextTooLarge);
-        }
         self.input(Input::Paste(text)).await
     }
 
     /// For text already committed by the platform. Send Enter and Tab as explicit key events.
     pub async fn commit_text(&self, text: String) -> Result<(), InteractionError> {
-        if text.len() > MAX_INPUT_BYTES {
-            return Err(InteractionError::TextTooLarge);
-        }
-        if text.chars().any(char::is_control) {
-            return Err(InteractionError::UnsupportedInput);
-        }
         self.input(Input::Commit(text)).await
     }
 
@@ -177,12 +180,30 @@ impl TerminalControl {
     }
 
     async fn input(&self, input: Input) -> Result<(), InteractionError> {
+        validate_input(&input)?;
         let (acknowledge, receipt) = oneshot::channel();
-        self.requests
-            .send(Action::Input(input, acknowledge))
+        self.inputs
+            .send(InputRequest {
+                event: input,
+                reply: Some(acknowledge),
+            })
             .await
             .map_err(|_| InteractionError::Closed)?;
         receipt.await.map_err(|_| InteractionError::Closed)?
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn try_input(&self, input: Input) -> Result<(), InteractionError> {
+        if self.status.borrow().phase != Phase::Connected {
+            return Err(InteractionError::Closed);
+        }
+        validate_input(&input)?;
+        self.inputs
+            .try_send(InputRequest {
+                event: input,
+                reply: None,
+            })
+            .map_err(queue_error)
     }
 
     /// Copies the current visible grid on demand. An active synchronized update yields `None`.
@@ -205,18 +226,27 @@ impl TerminalControl {
     }
 
     fn enqueue(&self, action: Action) -> Result<(), InteractionError> {
-        self.requests.try_send(action).map_err(|error| match error {
-            mpsc::error::TrySendError::Full(_) => InteractionError::Busy,
-            mpsc::error::TrySendError::Closed(_) => InteractionError::Closed,
-        })
+        self.requests.try_send(action).map_err(queue_error)
     }
+}
+
+fn queue_error<T>(error: mpsc::error::TrySendError<T>) -> InteractionError {
+    match error {
+        mpsc::error::TrySendError::Full(_) => InteractionError::Busy,
+        mpsc::error::TrySendError::Closed(_) => InteractionError::Closed,
+    }
+}
+
+struct Inbox {
+    requests: mpsc::Receiver<Action>,
+    inputs: mpsc::Receiver<InputRequest>,
+    sizes: watch::Receiver<PtySize>,
 }
 
 pub struct TerminalTask {
     pty: PtySession,
     terminal: Terminal,
-    requests: mpsc::Receiver<Action>,
-    sizes: watch::Receiver<PtySize>,
+    inbox: Inbox,
     initial_size: PtySize,
     status: watch::Sender<Status>,
     final_view: Arc<OnceLock<Arc<Snapshot>>>,
@@ -255,27 +285,33 @@ impl TerminalTask {
     }
 
     fn from_pty(pty: PtySession, size: PtySize, dimensions: Dimensions) -> (Self, TerminalControl) {
-        let (controls, requests) = mpsc::channel(INPUT_QUEUE);
+        let (controls, requests) = mpsc::channel(ACTION_QUEUE);
+        let (input, inputs) = mpsc::channel(INPUT_QUEUE);
         let (viewport, sizes) = watch::channel(size);
         let (status, view) = watch::channel(Status {
             phase: Phase::Connected,
             revision: 0,
             bells: 0,
             title: None,
+            input_error: None,
         });
         let final_view = Arc::new(OnceLock::new());
         (
             Self {
                 pty,
                 terminal: Terminal::new(dimensions),
-                requests,
-                sizes,
+                inbox: Inbox {
+                    requests,
+                    inputs,
+                    sizes,
+                },
                 initial_size: size,
                 status,
                 final_view: final_view.clone(),
             },
             TerminalControl {
                 requests: controls,
+                inputs: input,
                 sizes: viewport,
                 status: view,
                 final_view,
@@ -297,7 +333,7 @@ impl TerminalTask {
         let (window_change, resizes) = watch::channel(self.initial_size);
         let outcome = tokio::select! {
             () = disconnect => Ok(Exit::Detached),
-            result = update_terminal(&mut self.terminal, read, &mut self.requests, &mut self.sizes, &outgoing, &window_change, &self.status) => result,
+            result = update_terminal(&mut self.terminal, read, &mut self.inbox, &outgoing, &window_change, &self.status) => result,
             failure = write_terminal(write, bytes, resizes, self.initial_size) => Err(failure),
         };
         self.terminal.finish(|_| {});
@@ -305,8 +341,7 @@ impl TerminalTask {
         let _ = self
             .final_view
             .set(Arc::new(snapshot(&self.terminal, revision)));
-        drop(self.requests);
-        drop(self.sizes);
+        drop(self.inbox);
         let close = self.pty.disconnect().await.map_err(Failure::Ssh);
         let outcome = outcome.and_then(|exit| close.map(|()| exit));
         self.status.send_modify(|status| {
@@ -349,6 +384,7 @@ async fn write_terminal(
 enum Wake<'a> {
     Remote(Option<ChannelMsg>),
     Request(Option<Action>),
+    Input(Option<InputRequest>),
     Resize(PtySize),
     InputReady(Option<mpsc::PermitIterator<'a, Vec<u8>>>),
     OutputSpace,
@@ -358,8 +394,7 @@ enum Wake<'a> {
 async fn update_terminal(
     terminal: &mut Terminal,
     read: &mut PtyOutput,
-    requests: &mut mpsc::Receiver<Action>,
-    sizes: &mut watch::Receiver<PtySize>,
+    inbox: &mut Inbox,
     outgoing: &mpsc::Sender<Vec<u8>>,
     window_change: &watch::Sender<PtySize>,
     status: &watch::Sender<Status>,
@@ -372,10 +407,11 @@ async fn update_terminal(
         let remaining = terminal.synchronized_update_remaining();
         let wake = tokio::select! {
             frame = read.wait(), if outgoing.capacity() > 0 => Wake::Remote(frame),
-            action = requests.recv(), if input.is_none() => Wake::Request(action),
+            action = inbox.requests.recv() => Wake::Request(action),
+            event = inbox.inputs.recv(), if input.is_none() => Wake::Input(event),
             permits = outgoing.reserve_many(2), if input.is_some() => Wake::InputReady(permits.ok()),
             _ = outgoing.reserve(), if outgoing.capacity() == 0 => Wake::OutputSpace,
-            size = next_resize(sizes) => Wake::Resize(size),
+            size = next_resize(&mut inbox.sizes) => Wake::Resize(size),
             () = sync_timer(remaining) => Wake::Timer,
         };
         let now = Instant::now();
@@ -395,20 +431,25 @@ async fn update_terminal(
             }
             Wake::Remote(Some(ChannelMsg::Close)) => return Ok(Exit::Remote(exit_status)),
             Wake::Remote(None) => return Ok(Exit::TransportClosed(exit_status)),
-            Wake::Request(None) => return Ok(Exit::Detached),
-            Wake::Request(Some(Action::Input(event, acknowledge))) => {
-                if !acknowledge.is_closed() {
-                    input = Some((event, acknowledge));
-                }
-            }
+            Wake::Request(None) | Wake::Input(None) => return Ok(Exit::Detached),
+            Wake::Input(event) => input = event,
             Wake::InputReady(Some(mut permits)) => {
-                let (event, acknowledge) = input.take().expect("input is pending");
-                if !acknowledge.is_closed() {
+                let InputRequest { event, reply } = input.take().expect("input is pending");
+                if reply.as_ref().is_none_or(|reply| !reply.is_closed()) {
                     // Reserve one slot for input and leave the other for replies.
                     let result = encode_input(terminal, event).map(|bytes| {
                         permits.next().expect("two reserved slots").send(bytes);
                     });
-                    let _ = acknowledge.send(result);
+                    if let Some(reply) = reply {
+                        let _ = reply.send(result);
+                    } else if let Err(error) = result {
+                        status.send_modify(|status| {
+                            let sequence = status
+                                .input_error
+                                .map_or(0, |(prior, _)| prior.wrapping_add(1));
+                            status.input_error = Some((sequence, error));
+                        });
+                    }
                 }
             }
             Wake::InputReady(None) => return Err(Failure::Ssh(ruserbox_ssh::Error::ChannelClosed)),
@@ -541,6 +582,22 @@ fn receive(
     Ok(())
 }
 
+fn validate_input(input: &Input) -> Result<(), InteractionError> {
+    match input {
+        Input::Paste(text) | Input::Commit(text) if text.len() > MAX_INPUT_BYTES => {
+            Err(InteractionError::TextTooLarge)
+        }
+        Input::Commit(text) if text.chars().any(char::is_control) => {
+            Err(InteractionError::UnsupportedInput)
+        }
+        #[cfg(target_os = "android")]
+        Input::Delete { before, after } if *before > 64 || *after > 64 => {
+            Err(InteractionError::TextTooLarge)
+        }
+        _ => Ok(()),
+    }
+}
+
 fn encode_input(terminal: &Terminal, input: Input) -> Result<Vec<u8>, InteractionError> {
     Ok(match input {
         Input::Key(key, modifiers) => terminal
@@ -553,6 +610,19 @@ fn encode_input(terminal: &Terminal, input: Input) -> Result<Vec<u8>, Interactio
         Input::Paste(text) => terminal
             .encode_paste(&text)
             .map_err(|_| InteractionError::TextTooLarge)?,
+        #[cfg(target_os = "android")]
+        Input::Delete { before, after } => {
+            let mut bytes = Vec::new();
+            for (count, key) in [(before, Key::Backspace), (after, Key::Delete)] {
+                let encoded = terminal
+                    .encode_key(key, Modifiers::default())
+                    .ok_or(InteractionError::UnsupportedInput)?;
+                for _ in 0..count {
+                    bytes.extend_from_slice(&encoded);
+                }
+            }
+            bytes
+        }
     })
 }
 
@@ -586,6 +656,7 @@ mod tests {
             revision: 0,
             bells: 0,
             title: None,
+            input_error: None,
         });
         let mut terminal = Terminal::new(Dimensions::new(2, 8).unwrap());
         let bytes = encode_input(&terminal, Input::Commit("first".into())).unwrap();
