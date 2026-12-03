@@ -1,14 +1,14 @@
 //! Linux PTY for a shell running as the Monitor's service account.
 
 use std::{
-    ffi::{CStr, OsString},
+    ffi::{CStr, CString, OsString},
     fs::File,
     io::{self, Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
-        unix::ffi::OsStringExt,
+        unix::ffi::{OsStrExt, OsStringExt},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
 };
 
@@ -73,8 +73,23 @@ impl Account {
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
+        if !shell.metadata()?.is_file() || !home.metadata()?.is_dir() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        searchable(&shell)?;
+        searchable(&home)?;
         Ok(Self { user, home, shell })
     }
+}
+
+fn searchable(path: &Path) -> io::Result<()> {
+    let path = CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)?;
+    // SAFETY: the path is a live NUL-terminated string and faccessat retains no pointer.
+    if unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::X_OK, libc::AT_EACCESS) } == -1
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 pub(super) struct Master(AsyncFd<File>);

@@ -57,6 +57,8 @@ pub(crate) enum Error {
     Throttled(u64),
     #[error("Monitor control worker unavailable")]
     Worker,
+    #[error("Monitor metrics history is unavailable")]
+    MetricsHistory,
     #[error("Monitor ticket limit reached")]
     TicketCapacity(u64),
 }
@@ -170,7 +172,7 @@ pub(crate) struct Control {
     db: Database,
     sealer: Sealer,
     throttle: Mutex<Throttle>,
-    password_changes: watch::Sender<u64>,
+    authorization_changes: watch::Sender<u64>,
 }
 
 impl Control {
@@ -252,7 +254,7 @@ impl Control {
             db,
             sealer: Sealer { database, master },
             throttle: Mutex::default(),
-            password_changes: watch::channel(0).0,
+            authorization_changes: watch::channel(0).0,
         };
         control.read()?;
         Ok(control)
@@ -294,8 +296,10 @@ impl Control {
         };
         let device_hash =
             known.unwrap_or_else(|| hash(device.as_deref().expect("new device token")));
-        self.update(|state| {
+        let revoked = self.update(|state| {
+            let before = state.sessions.len();
             state.sessions.retain(|lease| lease.expires_at > now);
+            let revoked = state.sessions.len() < before || state.sessions.len() >= MAX_SESSIONS;
             push_bounded(
                 &mut state.sessions,
                 MAX_SESSIONS,
@@ -322,8 +326,13 @@ impl Control {
                 LoginOutcome::AcceptedDevice
             };
             state.record_login(ip, now, outcome);
-            Ok(())
+            Ok(revoked)
         })?;
+        if revoked {
+            // The value is the password generation. Recheck leases on an
+            // eviction even though the password generation has not changed.
+            self.authorization_changes.send_modify(|_| {});
+        }
         throttle.clear(&keys);
         Ok(Login { token, device })
     }
@@ -351,8 +360,8 @@ impl Control {
         Ok(())
     }
 
-    pub fn password_changes(&self) -> watch::Receiver<u64> {
-        self.password_changes.subscribe()
+    pub fn authorization_changes(&self) -> watch::Receiver<u64> {
+        self.authorization_changes.subscribe()
     }
 
     pub fn change_password(
@@ -383,7 +392,7 @@ impl Control {
             state.record_login(ip, now, LoginOutcome::PasswordChanged);
             Ok(())
         })?;
-        self.password_changes
+        self.authorization_changes
             .send_modify(|generation| *generation = generation.wrapping_add(1));
         throttle.clear(&keys);
         Ok(())
@@ -509,8 +518,8 @@ impl AccountV1 {
 }
 
 fn push_bounded<T>(records: &mut Vec<T>, limit: usize, record: T) {
-    if records.len() == limit {
-        records.remove(0);
+    if records.len() >= limit {
+        records.drain(..=records.len() - limit);
     }
     records.push(record);
 }

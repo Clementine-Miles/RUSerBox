@@ -97,7 +97,7 @@ fn owner_ticket_opens_real_resizable_pty_and_password_change_revokes_sockets() {
     assert_eq!(service.call("POST", TICKET_PATH, PROTOCOL, None, terminal_body.clone()).0, 401);
     assert_eq!(service.call("POST", TICKET_PATH, PROTOCOL, Some(watch), terminal_body.clone()).0, 401);
     assert_eq!(service.call("POST", TICKET_PATH, Some("0"), Some(owner), terminal_body).0, 426);
-    assert_eq!(service.call("POST", TICKET_PATH, PROTOCOL, Some(owner), json!({"purpose":"stream"})).0, 403);
+    assert_eq!(service.call("POST", TICKET_PATH, PROTOCOL, Some(owner), json!({"purpose":"stream"})).0, 400);
 
     let once = issue(&service, owner);
     assert_eq!(connect(&service, &format!("{TERMINAL_PATH}?ticket={once}"), None, None).err(), Some(401));

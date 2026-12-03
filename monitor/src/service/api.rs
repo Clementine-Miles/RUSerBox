@@ -7,7 +7,7 @@ use hyper::{
     body::{Bytes, Incoming},
     header::{self, HeaderMap},
 };
-use sbm_parser::protocol;
+use sbm_parser::protocol::{self, Capabilities, CapabilityAccess, TerminalDenial};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::{
@@ -31,6 +31,7 @@ type Reply = Response<Full<Bytes>>;
 pub(super) struct State {
     control: Arc<Control>,
     workers: Arc<Semaphore>,
+    password_worker: Arc<Semaphore>,
     history: Arc<History>,
     history_workers: Arc<Semaphore>,
     snapshot: watch::Receiver<Option<Arc<Snapshot>>>,
@@ -51,6 +52,7 @@ impl State {
         Self {
             control: Arc::new(control),
             workers: Arc::new(Semaphore::new(8)),
+            password_worker: Arc::new(Semaphore::new(1)),
             history,
             history_workers: Arc::new(Semaphore::new(2)),
             snapshot,
@@ -95,17 +97,23 @@ impl State {
                 Ok(not_found())
             };
         }
-        let named = req
-            .headers()
-            .get(protocol::HEADER)
-            .map(|value| value.to_str().unwrap_or(""));
-        let Some(client) = protocol::client_protocol(named) else {
-            return Ok(json_reply(
-                StatusCode::BAD_REQUEST,
-                json!({"error": "bad_protocol"}),
-            ));
+        let client = match req.headers().get(protocol::HEADER) {
+            None => None,
+            Some(value) => match value
+                .to_str()
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+            {
+                Some(client) => Some(client),
+                None => {
+                    return Ok(json_reply(
+                        StatusCode::BAD_REQUEST,
+                        json!({"error": "bad_protocol"}),
+                    ));
+                }
+            },
         };
-        if !protocol::agent_serves(client) {
+        if client.is_none_or(|client| client < protocol::MIN_CLIENT_PROTOCOL) {
             return Ok(json_reply(
                 StatusCode::UPGRADE_REQUIRED,
                 json!({
@@ -127,7 +135,7 @@ impl State {
                 let name = label(input.name.as_deref(), agent.as_deref());
                 let password = Zeroizing::new(input.password);
                 let result = self
-                    .control(move |control| {
+                    .control_job(&self.password_worker, move |control| {
                         control.login(peer, &password, input.device.as_deref(), &name)
                     })
                     .await?;
@@ -135,37 +143,30 @@ impl State {
             }
             (&Method::GET, "/api/v1/capabilities") => {
                 let access = self.access(req.headers()).await?;
-                let terminal_enabled = self.terminal.available();
-                let may_open_terminal =
-                    terminal_enabled && access == Access::Owner && self.secure(peer);
+                let owner = access == Access::Owner;
+                let why = owner.then(|| self.terminal_denial(peer)).flatten();
                 let history = self.history.clone();
-                let oldest =
-                    blocking(&self.workers, move || history.oldest().ok().flatten()).await?;
-                let mut body = json!({
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "access": {"ok": access == Access::Owner},
-                    "features": if terminal_enabled { vec!["terminal"] } else { vec![] },
-                    "platform": "linux",
-                    "retention_days": self.history.retention_days,
-                    "oldest_sample": oldest,
-                });
-                if client == protocol::UNNAMED {
-                    body["remote_access"] = json!({
-                        "terminal": may_open_terminal, "full_access": false,
-                        "files": false, "stream": false, "listen": false,
-                    });
-                    let denied = json!({"ok": false, "why": "not_granted"});
-                    let shell = if may_open_terminal {
-                        json!({"ok": true})
-                    } else {
-                        denied.clone()
-                    };
-                    body["grants"] = json!({
-                        "shell": shell, "ssh_terminal": denied, "files": denied,
-                        "connect": denied, "listen": denied, "virt": denied,
-                    });
-                }
-                Ok(json_reply(StatusCode::OK, body))
+                let oldest_sample = blocking(&self.history_workers, move || history.oldest())
+                    .await?
+                    .map_err(|_| Error::MetricsHistory)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    Capabilities {
+                        version: env!("CARGO_PKG_VERSION").into(),
+                        access: CapabilityAccess {
+                            ok: owner && why.is_none(),
+                            why,
+                        },
+                        features: if self.terminal.available() {
+                            vec!["terminal".into()]
+                        } else {
+                            Vec::new()
+                        },
+                        platform: "linux".into(),
+                        retention_days: self.history.retention_days,
+                        oldest_sample,
+                    },
+                ))
             }
             (&Method::GET, "/api/v1/metrics/history") => {
                 self.access(req.headers()).await?;
@@ -179,15 +180,10 @@ impl State {
                     }
                 };
                 let history = self.history.clone();
-                let response =
-                    match blocking(&self.history_workers, move || history.read(window)).await? {
-                        Ok(points) => json_reply(StatusCode::OK, points),
-                        Err(_) => json_reply(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            json!({"error": "metrics_history_unavailable"}),
-                        ),
-                    };
-                Ok(response)
+                let points = blocking(&self.history_workers, move || history.read(window))
+                    .await?
+                    .map_err(|_| Error::MetricsHistory)?;
+                Ok(json_reply(StatusCode::OK, points))
             }
             (&Method::GET, "/api/v1/velocity") => {
                 self.access(req.headers()).await?;
@@ -218,29 +214,19 @@ impl State {
                 Ok(json_reply(StatusCode::OK, value))
             }
             (&Method::POST, "/api/v1/ws-ticket") => {
-                let changes = self.control.password_changes();
-                let generation = *changes.borrow();
                 let token = bearer(req.headers())?;
+                let changes = self.control.authorization_changes();
+                let generation = *changes.borrow();
                 let owner = self
                     .control(move |control| control.owner_lease(&token))
                     .await?;
-                let input: TicketBody = body(req.into_body()).await?;
-                if !self.secure(peer)
-                    || !self.terminal.available()
-                    || input.purpose != TicketPurpose::Terminal
-                {
-                    let description = match input.purpose {
-                        TicketPurpose::Terminal => "terminal not available",
-                        TicketPurpose::Stream => "stream not available",
-                        TicketPurpose::Listen => "listen not available",
-                        TicketPurpose::Virt => "virt consoles are opened through /virt/console",
-                    };
-                    return Ok(json_reply(
-                        StatusCode::FORBIDDEN,
-                        json!({"error": description}),
-                    ));
+                let TicketBody {
+                    purpose: TicketPurpose::Terminal,
+                } = body(req.into_body()).await?;
+                if let Some(why) = self.terminal_denial(peer) {
+                    return Ok(terminal_forbidden(why));
                 }
-                if changes.has_changed().unwrap_or(true) {
+                if *changes.borrow() != generation {
                     return Err(Error::Unauthorized);
                 }
                 Ok(json_reply(
@@ -253,7 +239,7 @@ impl State {
                 let input: PasswordBody = body(req.into_body()).await?;
                 let current = Zeroizing::new(input.current_password);
                 let password = Zeroizing::new(input.new_password);
-                self.control(move |control| {
+                self.control_job(&self.password_worker, move |control| {
                     control.change_password(peer, &owner, &current, &password)
                 })
                 .await?;
@@ -278,8 +264,14 @@ impl State {
         }
     }
 
-    fn secure(&self, peer: IpAddr) -> bool {
-        self.tls_active || peer.is_loopback()
+    fn terminal_denial(&self, peer: IpAddr) -> Option<TerminalDenial> {
+        if !self.tls_active && !peer.is_loopback() {
+            Some(TerminalDenial::InsecureTransport)
+        } else if !self.terminal.available() {
+            Some(TerminalDenial::TerminalUnavailable)
+        } else {
+            None
+        }
     }
 
     async fn upgrade_terminal(
@@ -289,14 +281,11 @@ impl State {
     ) -> Result<Reply, Error> {
         use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body;
 
-        if !terminal::origin_allowed(req.headers()) {
+        if !terminal::origin_allowed(req.headers(), self.tls_active) {
             return Err(Error::Unauthorized);
         }
-        if !self.secure(peer) {
-            return Ok(json_reply(
-                StatusCode::FORBIDDEN,
-                json!({"error":"forbidden"}),
-            ));
+        if let Some(why) = self.terminal_denial(peer) {
+            return Ok(terminal_forbidden(why));
         }
         let offered = terminal::subprotocol(req.headers()).ok_or(Error::Unauthorized)?;
         let mut response = create_response_with_body(&req, || Full::new(Bytes::new()))
@@ -304,7 +293,7 @@ impl State {
         let selected = header::HeaderValue::from_str(offered).map_err(|_| Error::Invalid)?;
         let authorized = self
             .terminal
-            .authorize(offered, self.control.password_changes())?;
+            .authorize(offered, self.control.authorization_changes())?;
         let owner = authorized.owner;
         self.control(move |control| control.check_owner_lease(owner))
             .await?;
@@ -324,8 +313,16 @@ impl State {
         &self,
         operation: impl FnOnce(&Control) -> Result<R, Error> + Send + 'static,
     ) -> Result<R, Error> {
+        self.control_job(&self.workers, operation).await
+    }
+
+    async fn control_job<R: Send + 'static>(
+        &self,
+        workers: &Arc<Semaphore>,
+        operation: impl FnOnce(&Control) -> Result<R, Error> + Send + 'static,
+    ) -> Result<R, Error> {
         let control = self.control.clone();
-        blocking(&self.workers, move || operation(&control)).await?
+        blocking(workers, move || operation(&control)).await?
     }
 
     async fn access(&self, headers: &HeaderMap) -> Result<Access, Error> {
@@ -386,13 +383,10 @@ struct TicketBody {
     purpose: TicketPurpose,
 }
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum TicketPurpose {
     Terminal,
-    Stream,
-    Listen,
-    Virt,
 }
 
 async fn body<T: serde::de::DeserializeOwned>(input: Incoming) -> Result<T, Error> {
@@ -458,6 +452,13 @@ fn not_found() -> Reply {
     )
 }
 
+fn terminal_forbidden(why: TerminalDenial) -> Reply {
+    json_reply(
+        StatusCode::FORBIDDEN,
+        json!({"error": "forbidden", "why": why}),
+    )
+}
+
 fn problem(error: Error) -> Reply {
     let (status, code, message) = match &error {
         Error::Unauthorized => (
@@ -485,6 +486,11 @@ fn problem(error: Error) -> Reply {
             StatusCode::SERVICE_UNAVAILABLE,
             "unavailable",
             "Monitor is busy",
+        ),
+        Error::MetricsHistory => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "metrics_history_unavailable",
+            "Monitor metrics history is unavailable",
         ),
         _ => (
             StatusCode::INTERNAL_SERVER_ERROR,

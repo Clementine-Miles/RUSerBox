@@ -194,16 +194,15 @@ fn linux_service_checks_protocol_scopes_live_metrics_and_durable_revocation() {
     assert_eq!(code, 200);
     let owner = login["token"].as_str().unwrap();
     let device = login["device"].as_str().unwrap();
-    let (code, old_client, _) = service.call(
+    let (code, unnamed, _) = service.call(
         "GET",
         "/api/v1/capabilities",
         None,
         Some(owner),
         Value::Null,
     );
-    assert_eq!(code, 200);
-    let terminal = old_client["features"].as_array().unwrap().contains(&json!("terminal"));
-    assert_eq!(old_client["grants"]["shell"]["ok"], terminal);
+    assert_eq!(code, 426);
+    assert_eq!(unnamed["min_client_protocol"], 2);
     let (code, known, _) = service.login(PASSWORD, Some(device));
     assert_eq!(code, 200);
     assert!(known.get("device").is_none());

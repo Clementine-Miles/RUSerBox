@@ -89,9 +89,10 @@ impl Terminal {
         let owner = self.tickets.redeem(ticket, generation)?;
         Ok(Authorized {
             account,
-            _slot: Arc::new(slot),
+            slot: Arc::new(slot),
             owner,
             changes,
+            generation,
         })
     }
 }
@@ -105,20 +106,23 @@ pub(super) fn subprotocol(headers: &HeaderMap) -> Option<&str> {
         .find(|protocol| protocol.starts_with(PROTOCOL_PREFIX))
 }
 
-pub(super) fn origin_allowed(headers: &HeaderMap) -> bool {
+pub(super) fn origin_allowed(headers: &HeaderMap, tls: bool) -> bool {
     let Some(origin) = headers.get(header::ORIGIN) else {
         return true;
     };
-    if headers.get_all(header::ORIGIN).iter().count() != 1 {
+    if headers.get_all(header::ORIGIN).iter().count() != 1
+        || headers.get_all(header::HOST).iter().count() != 1
+    {
         return false;
     }
-    let authority = origin.to_str().ok().and_then(|value| {
-        value
-            .strip_prefix("https://")
-            .or_else(|| value.strip_prefix("http://"))
-    });
+    let scheme = if tls { "https://" } else { "http://" };
+    let authority = origin
+        .to_str()
+        .ok()
+        .and_then(|value| value.strip_prefix(scheme));
     authority.is_some_and(|authority| {
-        authority.parse::<hyper::http::uri::Authority>().is_ok()
+        !authority.contains('@')
+            && authority.parse::<hyper::http::uri::Authority>().is_ok()
             && headers
                 .get(header::HOST)
                 .and_then(|host| host.to_str().ok())
@@ -128,9 +132,10 @@ pub(super) fn origin_allowed(headers: &HeaderMap) -> bool {
 
 pub(super) struct Authorized {
     account: Arc<pty::Account>,
-    _slot: Arc<OwnedSemaphorePermit>,
+    slot: Arc<OwnedSemaphorePermit>,
     pub owner: OwnerLease,
     changes: watch::Receiver<u64>,
+    generation: u64,
 }
 
 impl Authorized {
@@ -150,8 +155,8 @@ impl Authorized {
         let mut changes = self.changes;
         let end = tokio::select! {
             biased;
-            reason = revoked(&mut changes, control.clone(), self.owner) => reason,
-            outcome = session(&mut socket, self.account, self._slot, control, self.owner) => {
+            reason = revoked(&mut changes, self.generation, control.clone(), self.owner, self.slot.clone()) => reason,
+            outcome = session(&mut socket, self.account, self.slot, control, self.owner) => {
                 match outcome {
                     Ok(end) => end,
                     Err(_) => return,
@@ -184,27 +189,46 @@ enum End {
 
 async fn revoked(
     changes: &mut watch::Receiver<u64>,
+    generation: u64,
     control: Arc<Control>,
     owner: OwnerLease,
+    slot: Arc<OwnedSemaphorePermit>,
 ) -> End {
-    let mut checks = time::interval_at(Instant::now() + HEARTBEAT, HEARTBEAT);
+    let remaining = owner
+        .expires_at
+        .saturating_mul(1000)
+        .saturating_sub(Utc::now().timestamp_millis());
+    let mut expires = std::pin::pin!(time::sleep(Duration::from_millis(remaining.max(0) as u64)));
     loop {
         tokio::select! {
             biased;
-            _ = changes.changed() => return End::Revoked("password_changed"),
-            _ = checks.tick() => {
-                if Utc::now().timestamp() >= owner.expires_at || !still_authorized(control.clone(), owner).await {
+            result = changes.changed() => {
+                if result.is_err() {
+                    return End::Revoked("unauthorized");
+                }
+                if *changes.borrow_and_update() != generation {
+                    return End::Revoked("password_changed");
+                }
+                if !still_authorized(control.clone(), owner, slot.clone()).await {
                     return End::Revoked("unauthorized");
                 }
             }
+            _ = &mut expires => return End::Revoked("unauthorized"),
         }
     }
 }
 
-async fn still_authorized(control: Arc<Control>, owner: OwnerLease) -> bool {
-    tokio::task::spawn_blocking(move || control.check_owner_lease(owner))
-        .await
-        .is_ok_and(|check| check.is_ok())
+async fn still_authorized(
+    control: Arc<Control>,
+    owner: OwnerLease,
+    slot: Arc<OwnedSemaphorePermit>,
+) -> bool {
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        control.check_owner_lease(owner)
+    })
+    .await
+    .is_ok_and(|check| check.is_ok())
 }
 
 #[derive(Deserialize)]
@@ -262,7 +286,9 @@ async fn session(
     owner: OwnerLease,
 ) -> Result<End, SocketError> {
     let deadline = Instant::now() + OPEN_TIMEOUT;
-    while let Ok(Some(message)) = time::timeout_at(deadline, socket.next()).await {
+    while Instant::now() < deadline
+        && let Ok(Some(message)) = time::timeout_at(deadline, socket.next()).await
+    {
         match message? {
             Message::Text(text) => match parse_control(text.as_str()) {
                 Some(ControlFrame::Open {
@@ -292,21 +318,24 @@ async fn session(
                             .await?;
                         continue;
                     }
-                    if !still_authorized(control.clone(), owner).await {
+                    if !still_authorized(control.clone(), owner, slot.clone()).await {
                         return Ok(End::Revoked("unauthorized"));
                     }
                     let account = account.clone();
-                    let slot = slot.clone();
+                    let spawn_slot = slot.clone();
                     let spawned = tokio::task::spawn_blocking(move || {
-                        let _slot = slot;
+                        let _slot = spawn_slot;
+                        if Instant::now() >= deadline {
+                            return Err(io::ErrorKind::TimedOut.into());
+                        }
                         pty::Master::spawn(&account, &term, cols, rows)
                     });
                     let Ok(Ok(Ok((master, child)))) = time::timeout_at(deadline, spawned).await
                     else {
                         problem(socket, "spawn_failed", "Could not start the login shell").await?;
-                        continue;
+                        return Ok(End::Close);
                     };
-                    if !still_authorized(control.clone(), owner).await {
+                    if !still_authorized(control.clone(), owner, slot.clone()).await {
                         return Ok(End::Revoked("unauthorized"));
                     }
                     let Ok(id) = random::<32>() else {
