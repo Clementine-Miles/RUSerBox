@@ -3090,6 +3090,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruserbox-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "ruserbox-ssh"
 version = "0.1.0"
 dependencies = [
@@ -3672,6 +3679,7 @@ dependencies = [
  "redb",
  "ring",
  "rkyv",
+ "ruserbox-protocol",
  "rustls",
  "sbm_native",
  "sbm_parser",

@@ -7,7 +7,7 @@ use hyper::{
     body::{Bytes, Incoming},
     header::{self, HeaderMap},
 };
-use sbm_parser::protocol::{self, Capabilities, CapabilityAccess, TerminalDenial};
+use ruserbox_protocol::{self as protocol, Capabilities, CapabilityAccess, TerminalDenial};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::{

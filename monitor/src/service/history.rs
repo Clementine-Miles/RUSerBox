@@ -1,7 +1,7 @@
 use std::{fs, io, num::NonZeroU64, os::unix::fs::PermissionsExt, path::Path};
 
 use chrono::{DateTime, TimeDelta, Utc};
-use sbm_parser::protocol::{
+use ruserbox_protocol::{
     MetricsHistoryGpu, MetricsHistoryIface, MetricsHistoryMount, MetricsHistoryPoint,
     MetricsHistoryTemp,
 };

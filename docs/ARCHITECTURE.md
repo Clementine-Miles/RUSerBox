@@ -15,7 +15,8 @@ and independent Linux Monitor. [Building](BUILDING.md) · [Current evidence](TES
 | `crates/storage` | Client redb transactions, versioned rkyv archives and record AEAD |
 | `crates/sync` and `crates/sync_engine` | Hybrid-clock merge rules, encrypted segments and passphrase-protected backup envelopes |
 | `assets/locales` | TOML translation source catalogs |
-| `crates/sbm_parser`, `crates/sbm_redfish`, `crates/sbm_virt` | Shared remote command generators, protocol, parser and API clients |
+| `crates/protocol` | Monitor wire types, capability responses and version negotiation |
+| `crates/sbm_parser`, `crates/sbm_redfish`, `crates/sbm_virt` | Shared remote command generators, parsers and API clients |
 | `crates/sbm_native` and `monitor` | Linux collection, authentication, metrics retention and HTTP service |
 
 Application services mediate SSH bytes and the terminal core. Graphics receives

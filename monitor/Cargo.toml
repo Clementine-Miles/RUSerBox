@@ -21,6 +21,7 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 libc = "0.2"
 ring = "0.17"
+ruserbox-protocol = { path = "../crates/protocol" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 sbm_native = { path = "../crates/sbm_native" }
 sbm_parser = { path = "../crates/sbm_parser" }

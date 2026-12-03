@@ -1,7 +1,7 @@
 # Native Monitor API
 
 The Linux Monitor exposes HTTP/JSON at `/api/v1`. The current protocol is 2,
-defined in `sbm_parser::protocol`. `GET /api/v1/health` is public and reports
+defined in `crates/protocol`. `GET /api/v1/health` is public and reports
 `protocol` and `min_client_protocol`. Other HTTP requests send
 `X-SBM-Protocol: 2`. A missing or older version receives HTTP 426 with
 `client_too_old`. A malformed header receives HTTP 400 with `bad_protocol`.
