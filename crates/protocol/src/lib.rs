@@ -3,9 +3,14 @@
 use serde::{Deserialize, Serialize};
 
 mod history;
+mod request;
 pub use history::{
     MetricsHistoryGpu, MetricsHistoryIface, MetricsHistoryMount, MetricsHistoryPoint,
     MetricsHistoryTemp,
+};
+pub use request::{
+    ChangePasswordRequest, LoginRequest, WatchTokenRequest, WebSocketTicketPurpose,
+    WebSocketTicketRequest,
 };
 
 pub const PROTOCOL: u32 = 3;

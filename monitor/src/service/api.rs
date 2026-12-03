@@ -7,8 +7,11 @@ use hyper::{
     body::{Bytes, Incoming},
     header::{self, HeaderMap},
 };
-use ruserbox_protocol::{self as protocol, Capabilities, CapabilityAccess, TerminalDenial};
-use serde::{Deserialize, Serialize};
+use ruserbox_protocol::{
+    self as protocol, Capabilities, CapabilityAccess, ChangePasswordRequest, LoginRequest,
+    TerminalDenial, WatchTokenRequest, WebSocketTicketPurpose, WebSocketTicketRequest,
+};
+use serde::Serialize;
 use serde_json::json;
 use tokio::{
     sync::{Semaphore, watch},
@@ -131,7 +134,7 @@ impl State {
                     .get(header::USER_AGENT)
                     .and_then(|name| name.to_str().ok())
                     .map(str::to_owned);
-                let input: LoginBody = body(req.into_body()).await?;
+                let input: LoginRequest = body(req.into_body()).await?;
                 let name = label(input.name.as_deref(), agent.as_deref());
                 let password = Zeroizing::new(input.password);
                 let result = self
@@ -220,8 +223,8 @@ impl State {
                 let owner = self
                     .control(move |control| control.owner_lease(&token))
                     .await?;
-                let TicketBody {
-                    purpose: TicketPurpose::Terminal,
+                let WebSocketTicketRequest {
+                    purpose: WebSocketTicketPurpose::Terminal,
                 } = body(req.into_body()).await?;
                 if let Some(why) = self.terminal_denial(peer) {
                     return Ok(terminal_forbidden(why));
@@ -236,7 +239,7 @@ impl State {
             }
             (&Method::PUT, "/api/v1/me/password") => {
                 let owner = self.owner(req.headers()).await?;
-                let input: PasswordBody = body(req.into_body()).await?;
+                let input: ChangePasswordRequest = body(req.into_body()).await?;
                 let current = Zeroizing::new(input.current_password);
                 let password = Zeroizing::new(input.new_password);
                 self.control_job(&self.password_worker, move |control| {
@@ -248,7 +251,7 @@ impl State {
             (&Method::POST | &Method::DELETE, "/api/v1/watch-token") => {
                 let revoke = req.method() == Method::DELETE;
                 let owner = self.owner(req.headers()).await?;
-                let input: WatchBody = body(req.into_body()).await?;
+                let input: WatchTokenRequest = body(req.into_body()).await?;
                 if revoke {
                     self.control(move |control| control.revoke_watch(&owner, &input.client_id))
                         .await?;
@@ -357,36 +360,6 @@ async fn blocking<R: Send + 'static>(
     })
     .await
     .map_err(|_| Error::Worker)
-}
-
-#[derive(Deserialize)]
-struct LoginBody {
-    password: String,
-    device: Option<String>,
-    name: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct PasswordBody {
-    #[serde(default)]
-    current_password: String,
-    new_password: String,
-}
-
-#[derive(Deserialize)]
-struct WatchBody {
-    client_id: String,
-}
-
-#[derive(Deserialize)]
-struct TicketBody {
-    purpose: TicketPurpose,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum TicketPurpose {
-    Terminal,
 }
 
 async fn body<T: serde::de::DeserializeOwned>(input: Incoming) -> Result<T, Error> {
