@@ -69,10 +69,9 @@ The Conduit design reference is `9cd2ff9174e4ee8e9f0679d1da6aa4aa0edcf742`.
   The verified ARM64 debug APK `193214` had SHA-256
   `68b7dfd7d15de724d0c46427c9bfad46fe9b08597cfc900d6f485ff854f1718a`.
 
-Native package reproducibility across clean checkouts remains open. A previous
-comparison found differences in three `android-activity` Java API initializers
-because `jni-macros` 0.22.4 iterates type-mapping checks in hash-table order.
-[JNI macro source](https://docs.rs/crate/jni-macros/0.22.4/source/src/types.rs)
+A previous clean-checkout comparison found differences in three
+`android-activity` Java API initializers. The local `jni-macros` patch orders
+the generated checks deterministically. [Patch provenance](../vendor/jni-macros/PATCH.md)
 
 ## Physical-device coverage
 

@@ -1,6 +1,7 @@
 # Native Android, portable cores, and Monitor components.
 [workspace]
 resolver = "2"
+exclude = ["vendor/jni-macros"]
 members = [
     "app",
     "crates/fonts",
@@ -20,6 +21,9 @@ members = [
 redb = "=5.0.0"
 rkyv = { version = "=0.8.18", default-features = false, features = ["std", "bytecheck", "little_endian", "aligned", "pointer_width_32"] }
 toml_edit = { version = "=0.25.21", default-features = false, features = ["parse"] }
+
+[patch.crates-io]
+jni-macros = { path = "vendor/jni-macros" }
 
 [profile.release]
 strip = true

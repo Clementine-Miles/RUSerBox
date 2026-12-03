@@ -36,3 +36,8 @@ Ubuntu, Noto Emoji and emoji icon font notices. [egui](https://github.com/emilk/
 
 The portable sync crate retains the GPL-3.0-only license of the original
 `fl_lib` Rust components. [License](crates/sync/LICENSE)
+
+## JNI macro generation
+
+The Android build uses a patched `jni-macros` 0.22.4 with deterministic check
+generation. [Provenance](vendor/jni-macros/PATCH.md) · [MIT](vendor/jni-macros/LICENSE-MIT) · [Apache 2.0](vendor/jni-macros/LICENSE-APACHE)
