@@ -11,6 +11,19 @@ pub use cursor::{CursorShape, CursorStyle};
 
 const SYNC_UPDATE_LIMIT: Duration = Duration::from_secs(1);
 
+/// Conservative terminal profile used when requesting an SSH PTY.
+pub const SSH_TERM: &str = "vt100";
+// Primary device attributes for VT100 with the advanced video option.
+const DEVICE_ATTRIBUTES: &[u8] = b"\x1b[?1;2c";
+
+#[derive(Default)]
+enum SyncUpdate {
+    #[default]
+    Idle,
+    Active(Duration),
+    Expired,
+}
+
 /// Input and cursor modes selected by the remote application.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Modes {
@@ -51,8 +64,7 @@ pub enum TerminalEvent<'a> {
 
 /// A terminal byte stream with independent normal and alternate visible grids.
 ///
-/// This initial core implements a subset of VT behavior. It does not advertise
-/// a terminal type or run host actions.
+/// External services perform network and platform operations for the terminal.
 pub struct Terminal {
     parser: Parser,
     state: State,
@@ -71,10 +83,12 @@ impl Terminal {
                 alternate: false,
                 rendition: Rendition::default(),
                 modes: Modes::default(),
+                insert_mode: false,
                 dec_cursor_blink: false,
                 charsets: Charsets::default(),
                 region: 0..dimensions.rows(),
-                sync_remaining: None,
+                tabs: default_tabs(dimensions.columns()),
+                sync: SyncUpdate::Idle,
             },
         }
     }
@@ -87,7 +101,7 @@ impl Terminal {
     pub fn finish(&mut self, mut emit: impl FnMut(TerminalEvent<'_>)) {
         self.parser
             .finish(|event| self.state.process(event, &mut emit));
-        self.state.sync_remaining = None;
+        self.state.sync = SyncUpdate::Idle;
     }
 
     pub fn screen(&self) -> &Screen {
@@ -113,6 +127,8 @@ impl Terminal {
         } else {
             region.end = region.end.min(dimensions.rows());
         }
+        self.state.tabs = default_tabs(dimensions.columns());
+        self.state.clamp_origin_cursor();
     }
 
     pub fn modes(&self) -> Modes {
@@ -128,7 +144,7 @@ impl Terminal {
 
     /// Return damaged visible rows after any synchronized batch is ready.
     pub fn take_damage(&mut self) -> Vec<usize> {
-        if self.state.sync_remaining.is_some() {
+        if self.synchronized_update_remaining().is_some() {
             Vec::new()
         } else {
             self.state.screen().take_damage()
@@ -136,16 +152,21 @@ impl Terminal {
     }
 
     pub fn synchronized_update_remaining(&self) -> Option<Duration> {
-        self.state.sync_remaining
+        match self.state.sync {
+            SyncUpdate::Active(remaining) => Some(remaining),
+            _ => None,
+        }
     }
 
     /// Advances the caller's monotonic timer. Expiration releases a stalled batch.
     pub fn advance_time(&mut self, elapsed: Duration) {
-        self.state.sync_remaining = self
-            .state
-            .sync_remaining
-            .and_then(|remaining| remaining.checked_sub(elapsed))
-            .filter(|remaining| !remaining.is_zero());
+        if let SyncUpdate::Active(remaining) = &mut self.state.sync {
+            if elapsed >= *remaining {
+                self.state.sync = SyncUpdate::Expired;
+            } else {
+                *remaining -= elapsed;
+            }
+        }
     }
 }
 
@@ -164,10 +185,12 @@ struct State {
     alternate: bool,
     rendition: Rendition,
     modes: Modes,
+    insert_mode: bool,
     dec_cursor_blink: bool,
     charsets: Charsets,
     region: Range<usize>,
-    sync_remaining: Option<Duration>,
+    tabs: Vec<bool>,
+    sync: SyncUpdate,
 }
 
 impl State {
@@ -182,10 +205,12 @@ impl State {
                 let rendition = self.rendition;
                 let region = self.region.clone();
                 let auto_wrap = self.modes.auto_wrap;
-                self.screen().write(ch, rendition, region, auto_wrap);
+                let insert = self.insert_mode;
+                self.screen()
+                    .write(ch, rendition, region, auto_wrap, insert);
             }
             Event::Execute(byte) => self.execute(byte, emit),
-            Event::Escape(sequence) => self.escape(sequence),
+            Event::Escape(sequence) => self.escape(sequence, emit),
             Event::Csi(sequence) => self.csi(sequence, emit),
             Event::Osc { payload, .. } => {
                 if let Some(separator) = payload.iter().position(|&byte| byte == b';') {
@@ -229,11 +254,11 @@ impl State {
     }
 
     fn execute(&mut self, byte: u8, emit: &mut impl FnMut(TerminalEvent<'_>)) {
-        let Cursor { row, column } = self.screen().cursor();
+        let row = self.screen().cursor().row;
         match byte {
             b'\x07' => emit(TerminalEvent::Bell),
             b'\x08' => self.screen().backspace(),
-            b'\t' => self.screen().set_cursor(row, (column / 8 + 1) * 8),
+            b'\t' => self.tab(1, true, true),
             b'\n' | b'\x0b' | b'\x0c' => self.index(),
             b'\r' => self.screen().set_cursor(row, 0),
             b'\x0e' => self.charsets.lock(Register::G1),
@@ -242,7 +267,7 @@ impl State {
         }
     }
 
-    fn escape(&mut self, sequence: Sequence<'_>) {
+    fn escape(&mut self, sequence: Sequence<'_>, emit: &mut impl FnMut(TerminalEvent<'_>)) {
         match sequence.intermediates {
             [intermediate] => {
                 self.charsets.designate(*intermediate, sequence.final_byte);
@@ -265,6 +290,11 @@ impl State {
                 let background = self.rendition.background;
                 self.screen().reverse_index(region, background);
             }
+            b'H' => {
+                let column = self.screen().cursor().column;
+                self.tabs[column] = true;
+            }
+            b'Z' => emit(TerminalEvent::Reply(DEVICE_ATTRIBUTES)),
             b'n' => self.charsets.lock(Register::G2),
             b'o' => self.charsets.lock(Register::G3),
             b'N' => self.charsets.shift_once(Register::G2),
@@ -283,6 +313,14 @@ impl State {
     }
 
     fn csi(&mut self, sequence: Sequence<'_>, emit: &mut impl FnMut(TerminalEvent<'_>)) {
+        if sequence.final_byte != b'm'
+            && sequence
+                .parameters
+                .iter()
+                .any(|p| !p.subparameters().is_empty())
+        {
+            return;
+        }
         match (
             sequence.private,
             sequence.intermediates,
@@ -293,7 +331,7 @@ impl State {
                 let enabled = match mode {
                     12 => self.dec_cursor_blink,
                     25 => self.modes.cursor_visible,
-                    2026 => self.sync_remaining.is_some(),
+                    2026 => matches!(self.sync, SyncUpdate::Active(_)),
                     _ => return,
                 };
                 let status = if enabled { 1 } else { 2 };
@@ -329,16 +367,12 @@ impl State {
         let Cursor { row, column } = self.screen().cursor();
         let size = self.screen().dimensions();
         let a = parameter(sequence, 0, 1);
-        let top = if row >= self.region.start {
-            self.region.start
+        let (top, bottom) = if self.modes.origin_relative {
+            (self.region.start, self.region.end - 1)
         } else {
-            0
+            (0, size.rows() - 1)
         };
-        let bottom = if row < self.region.end {
-            self.region.end - 1
-        } else {
-            size.rows() - 1
-        };
+        let background = self.rendition.background;
         match sequence.final_byte {
             b'A' => self
                 .screen()
@@ -358,6 +392,34 @@ impl State {
                 self.screen().set_cursor(row, parameter(sequence, 1, 1) - 1);
             }
             b'J' | b'K' | b'X' => self.erase(sequence),
+            b'@' | b'P' => self
+                .screen()
+                .edit_chars(a, background, sequence.final_byte == b'@'),
+            b'L' | b'M' if self.region.contains(&row) => {
+                let region = row..self.region.end;
+                self.screen()
+                    .scroll(region, a, background, sequence.final_byte == b'M');
+                self.screen().set_cursor(row, 0);
+            }
+            b'S' | b'T' => {
+                let region = self.region.clone();
+                self.screen()
+                    .scroll(region, a, background, sequence.final_byte == b'S');
+            }
+            b'I' => self.tab(a, true, false),
+            b'Z' => self.tab(a, false, false),
+            b'g' => match parameter(sequence, 0, 0) {
+                0 => self.tabs[column] = false,
+                3 => self.tabs.fill(false),
+                _ => {}
+            },
+            b'c' if sequence.parameters.len() <= 1 && parameter(sequence, 0, 0) == 0 => {
+                emit(TerminalEvent::Reply(DEVICE_ATTRIBUTES));
+            }
+            b'h' | b'l' if sequence.parameters.iter().any(|p| p.value == Some(4)) => {
+                self.insert_mode = sequence.final_byte == b'h';
+                self.screen().break_cluster();
+            }
             b'm' => self.rendition.apply(sequence.parameters),
             b'n' => match a {
                 5 => emit(TerminalEvent::Reply(b"\x1b[0n")),
@@ -384,6 +446,36 @@ impl State {
             b'u' => self.restore_cursor(),
             _ => {}
         }
+    }
+
+    fn tab(&mut self, count: usize, forward: bool, to_margin: bool) {
+        let Cursor { row, column } = self.screen().cursor();
+        let tab_stop = |(index, &set): (usize, &bool)| set.then_some(index);
+        let next = if forward {
+            self.tabs
+                .iter()
+                .enumerate()
+                .skip(column + 1)
+                .filter_map(tab_stop)
+                .take(count)
+                .last()
+        } else {
+            self.tabs[..column]
+                .iter()
+                .enumerate()
+                .rev()
+                .filter_map(tab_stop)
+                .take(count)
+                .last()
+        }
+        .unwrap_or(if to_margin {
+            self.tabs.len() - 1
+        } else {
+            column
+        });
+        let pending = forward && self.screen().wrap_pending();
+        self.screen().set_cursor(row, next);
+        self.screen().restore_wrap(pending);
     }
 
     fn erase(&mut self, sequence: Sequence<'_>) {
@@ -429,10 +521,22 @@ impl State {
         let saved = self.saved[usize::from(self.alternate)];
         self.screen()
             .set_cursor(saved.position.row, saved.position.column);
-        self.screen().restore_wrap(saved.wrap_pending);
+        let wrap = self.modes.auto_wrap && saved.wrap_pending;
+        self.screen().restore_wrap(wrap);
         self.rendition = saved.rendition;
         self.modes.origin_relative = saved.origin_relative;
         self.charsets = saved.charsets;
+        self.clamp_origin_cursor();
+    }
+
+    fn clamp_origin_cursor(&mut self) {
+        if self.modes.origin_relative {
+            let Cursor { row, column } = self.screen().cursor();
+            let clipped = row.clamp(self.region.start, self.region.end - 1);
+            if row != clipped {
+                self.screen().set_cursor(clipped, column);
+            }
+        }
     }
 
     fn dec_mode(&mut self, mode: u32, enabled: bool) {
@@ -480,11 +584,11 @@ impl State {
     }
 
     fn synchronized_update(&mut self, enabled: bool) {
-        if enabled {
-            // Repeated begin markers cannot delay frames indefinitely.
-            self.sync_remaining.get_or_insert(SYNC_UPDATE_LIMIT);
-        } else {
-            self.sync_remaining = None;
+        match (enabled, &self.sync) {
+            (false, _) => self.sync = SyncUpdate::Idle,
+            (true, SyncUpdate::Idle) => self.sync = SyncUpdate::Active(SYNC_UPDATE_LIMIT),
+            // A timed-out batch must end before a new one can suppress damage.
+            _ => {}
         }
     }
 
@@ -515,6 +619,7 @@ impl State {
         } else if restore_position {
             self.restore_cursor();
         }
+        self.clamp_origin_cursor();
         self.screen().invalidate();
     }
 
@@ -528,12 +633,18 @@ impl State {
         self.alternate = false;
         self.saved = [SavedCursor::default(); 2];
         self.region = 0..size.rows();
-        self.sync_remaining = None;
+        self.tabs = default_tabs(size.columns());
+        self.sync = SyncUpdate::Idle;
         self.modes = Modes::default();
+        self.insert_mode = false;
         self.dec_cursor_blink = false;
         self.charsets = Charsets::default();
         self.rendition = Rendition::default();
     }
+}
+
+fn default_tabs(columns: usize) -> Vec<bool> {
+    (0..columns).map(|column| column % 8 == 0).collect()
 }
 
 fn parameter(sequence: Sequence<'_>, index: usize, default: usize) -> usize {

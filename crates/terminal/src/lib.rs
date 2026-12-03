@@ -16,4 +16,4 @@ pub use input::{
 pub use rendition::{Color, Rendition, Underline};
 pub use screen::text::{GridPoint, MAX_SEARCH_BYTES, SearchResults, SearchTooLong, TextRange};
 pub use screen::{Cell, Cursor, Dimensions, Screen};
-pub use terminal::{CursorShape, CursorStyle, Modes, Terminal, TerminalEvent};
+pub use terminal::{CursorShape, CursorStyle, Modes, SSH_TERM, Terminal, TerminalEvent};

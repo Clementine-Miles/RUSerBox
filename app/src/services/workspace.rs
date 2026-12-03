@@ -38,7 +38,7 @@ impl OpenTab {
             login,
             route: ConnectionRoute::default(),
             policy: ConnectionPolicy::default(),
-            terminal_type: "vt100".into(),
+            terminal_type: ruserbox_terminal::SSH_TERM.into(),
             size: PtySize {
                 columns: 80,
                 rows: 24,

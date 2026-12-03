@@ -5,6 +5,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{Color, Rendition};
 
+mod edit;
 mod resize;
 pub(super) mod text;
 
@@ -208,9 +209,14 @@ impl Screen {
     }
 
     pub(crate) fn line_feed(&mut self, region: Range<usize>, background: Color) {
+        self.advance_line(region, background, None);
+    }
+
+    fn advance_line(&mut self, region: Range<usize>, background: Color, wrapped_at: Option<usize>) {
         let Cursor { row, column } = self.cursor;
+        self.wraps[row] = wrapped_at;
         if row + 1 == region.end {
-            self.scroll(region, background, true);
+            self.shift_rows(region, 1, background, true);
             self.set_cursor(row, column);
         } else {
             self.set_cursor(row + 1, column);
@@ -220,58 +226,11 @@ impl Screen {
     pub(crate) fn reverse_index(&mut self, region: Range<usize>, background: Color) {
         let Cursor { row, column } = self.cursor;
         if row == region.start {
-            self.scroll(region, background, false);
+            self.shift_rows(region, 1, background, false);
             self.set_cursor(row, column);
         } else {
             self.set_cursor(row.saturating_sub(1), column);
         }
-    }
-
-    fn scroll(&mut self, region: Range<usize>, background: Color, up: bool) {
-        let columns = self.dimensions.columns;
-        if let Some(previous) = region.start.checked_sub(1) {
-            // After a partial scroll this row has a different successor.
-            self.wraps[previous] = None;
-        }
-        let wraps = &mut self.wraps[region.clone()];
-        let cells = &mut self.cells[region.start * columns..region.end * columns];
-        let (clear, wrapped_at) = if up {
-            cells.rotate_left(columns);
-            wraps.rotate_left(1);
-            (
-                cells.len() - columns..cells.len(),
-                wraps.last_mut().and_then(Option::take),
-            )
-        } else {
-            cells.rotate_right(columns);
-            wraps.rotate_right(1);
-            wraps[0] = None;
-            // The last retained row no longer precedes the one it wrapped to.
-            *wraps.last_mut().expect("scroll region is nonempty") = None;
-            (0..columns, None)
-        };
-        if let Some(history) = self.history.as_mut().filter(|_| up) {
-            let capacity = history_capacity(columns);
-            if history.len() == capacity {
-                history.pop_front();
-            }
-            if region.start != 0
-                && let Some(previous) = history.back_mut()
-            {
-                previous.wrapped_at = None;
-            }
-            let outgoing = cells[clear]
-                .iter_mut()
-                .map(|cell| std::mem::replace(cell, Cell::blank(background)))
-                .collect();
-            history.push_back(HistoryRow {
-                cells: outgoing,
-                wrapped_at: wrapped_at.filter(|_| region.start == 0),
-            });
-        } else {
-            cells[clear].fill_with(|| Cell::blank(background));
-        }
-        self.damage[region].fill(true);
     }
 
     pub(crate) fn cursor_index(&self) -> usize {
@@ -316,20 +275,28 @@ impl Screen {
         rendition: Rendition,
         region: Range<usize>,
         autowrap: bool,
+        insert: bool,
     ) {
         if let Some(previous) = self.previous_cell
-            && self.extend(previous, ch, region.clone(), autowrap)
+            && self.extend(previous, ch, region.clone(), autowrap, insert)
         {
             return;
         }
         let mut bytes = [0; 4];
         let text = ch.encode_utf8(&mut bytes);
         if text.width() > 0 {
-            self.place(text.to_owned(), rendition, region, autowrap);
+            self.place(text.to_owned(), rendition, region, autowrap, insert);
         }
     }
 
-    fn extend(&mut self, at: Cursor, ch: char, region: Range<usize>, autowrap: bool) -> bool {
+    fn extend(
+        &mut self,
+        at: Cursor,
+        ch: char,
+        region: Range<usize>,
+        autowrap: bool,
+        insert: bool,
+    ) -> bool {
         let index = self.index(at);
         let cell = &self.cells[index];
         if ch.is_ascii() && cell.text.is_ascii() {
@@ -349,20 +316,48 @@ impl Screen {
             return false;
         }
 
-        let width = text.width().clamp(1, 2).min(self.dimensions.columns);
-        if width == usize::from(cell.width) {
+        let columns = self.dimensions.columns;
+        let width = text.width().clamp(1, 2).min(if autowrap {
+            columns
+        } else {
+            columns - at.column
+        });
+        let previous_width = usize::from(cell.width);
+        if width == previous_width {
             self.cells[index].text.push(ch);
             self.damage[at.row] = true;
         } else {
             let rendition = cell.rendition;
             self.clear_cells(index..index + 1, rendition.background);
             self.set_cursor(at.row, at.column);
-            self.place(text.to_owned(), rendition, region, autowrap);
+            let will_wrap = at.column + width > columns;
+            if insert && !will_wrap {
+                self.shift_columns(
+                    at.column + width.min(previous_width),
+                    width.abs_diff(previous_width),
+                    rendition.background,
+                    width > previous_width,
+                );
+            }
+            self.place(
+                text.to_owned(),
+                rendition,
+                region,
+                autowrap,
+                insert && will_wrap,
+            );
         }
         true
     }
 
-    fn place(&mut self, text: String, rendition: Rendition, region: Range<usize>, autowrap: bool) {
+    fn place(
+        &mut self,
+        text: String,
+        rendition: Rendition,
+        region: Range<usize>,
+        autowrap: bool,
+        insert: bool,
+    ) {
         let columns = self.dimensions.columns;
         let width = text.width().clamp(1, 2).min(columns);
         if autowrap && (self.wrap_pending || self.cursor.column + width > columns) {
@@ -374,12 +369,14 @@ impl Screen {
                 self.clear_cells(index..end, rendition.background);
                 self.cursor.column
             };
-            self.wraps[self.cursor.row] = Some(boundary);
-            self.line_feed(region, rendition.background);
+            self.advance_line(region, rendition.background, Some(boundary));
             self.set_cursor(self.cursor.row, 0);
         }
         let width = width.min(columns - self.cursor.column);
         let index = self.cursor_index();
+        if insert {
+            self.shift_columns(self.cursor.column, width, rendition.background, true);
+        }
         self.clear_cells(index..index + width, rendition.background);
         self.wraps[self.cursor.row] = None;
         self.cells[index] = Cell {
@@ -393,7 +390,7 @@ impl Screen {
         self.previous_cell = Some(self.cursor);
         let next = self.cursor.column + width;
         self.cursor.column = next.min(columns - 1);
-        self.wrap_pending = next == columns;
+        self.wrap_pending = autowrap && next == columns;
     }
 }
 
