@@ -104,22 +104,8 @@ impl Theme {
     pub fn resolve(self, system: Brightness) -> Palette {
         let brightness = self.mode.resolve(system);
         let surfaces = palettes::surfaces(self.family, self.contrast, self.accent, brightness);
-        // Canonical anchors in upstream order.
-        let [red, orange, yellow, green, aqua, blue, purple] = match (self.family, brightness) {
-            (Family::Gruvbox, Brightness::Dark) => [
-                0xfb_49_34, 0xfe_80_19, 0xfa_bd_2f, 0xb8_bb_26, 0x8e_c0_7c, 0x83_a5_98, 0xd3_86_9b,
-            ],
-            (Family::Gruvbox, Brightness::Light) => [
-                0x9d_00_06, 0xaf_3a_03, 0xb5_76_14, 0x79_74_0e, 0x42_7b_58, 0x07_66_78, 0x8f_3f_71,
-            ],
-            (Family::Material, Brightness::Dark) => [
-                0xea_69_62, 0xe7_8a_4e, 0xd8_a6_57, 0xa9_b6_65, 0x89_b4_82, 0x7d_ae_a3, 0xd3_86_9b,
-            ],
-            (Family::Material, Brightness::Light) => [
-                0xc1_4a_4a, 0xc3_5e_0a, 0xb4_71_09, 0x6c_78_2e, 0x4c_7a_5d, 0x45_70_7a, 0x94_5e_80,
-            ],
-        }
-        .map(rgb);
+        let [red, orange, yellow, green, aqua, blue, purple] =
+            palettes::anchors(self.family, brightness);
         let (cpu, download) = match self.accent {
             Accent::Green => (green, blue),
             Accent::Blue => (blue, green),

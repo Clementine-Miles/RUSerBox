@@ -3,7 +3,7 @@ Built-in Gruvbox themes
 Palettes and role derivation integrated from Clementine-Miles/ServerBox_Gruvbox_Theme
 at revision d5089d64e7341d76fc538e57590d1b1adcea8ab4 (tools/gen_gruvbox.py).
 
-The repository MIT license applies to the original adaptation and tools; upstream palettes retain their licenses.
+The theme adaptation and its tools carry their own MIT license. Upstream palettes retain their licenses.
 
 ## Gruvbox Original
 
