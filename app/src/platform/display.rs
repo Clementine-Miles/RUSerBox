@@ -1,7 +1,7 @@
 use std::{
     sync::{
         Arc,
-        mpsc::{self, Receiver, SyncSender, TryRecvError},
+        mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
     },
     thread,
     time::Duration,
@@ -113,15 +113,32 @@ impl Presentation {
         }
     }
 
-    fn schedule(&mut self, generation: u64, job: Job) {
-        // Only one job may be in flight. No worker wait on the looper.
-        assert!(self.pending.is_none());
-        self.work
-            .as_ref()
-            .unwrap()
-            .try_send(job)
-            .expect("graphics maintenance worker stopped");
-        self.pending = Some(generation);
+    fn schedule(
+        &mut self,
+        app: &AndroidApp,
+        state: &mut WindowState,
+        generation: u64,
+        job: Job,
+    ) -> bool {
+        let job = match self.work.as_ref().unwrap().try_send(job) {
+            Ok(()) => {
+                self.pending = Some(generation);
+                return true;
+            }
+            Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) => job,
+        };
+        // The failed send returns the renderer. Retire it off the looper.
+        thread::spawn(move || drop(job));
+        self.stop_worker(app, state);
+        false
+    }
+
+    fn stop_worker(&mut self, app: &AndroidApp, state: &mut WindowState) {
+        self.work.take();
+        self.pending = None;
+        self.prepared = None;
+        state.rendered();
+        status(app, "Vulkan maintenance worker stopped");
     }
 
     pub fn new_window(&mut self) {
@@ -136,12 +153,12 @@ impl Presentation {
         state: &mut WindowState,
         ui: &mut crate::ui::AppUi,
     ) -> Option<Duration> {
+        self.work.as_ref()?;
         if let Some(generation) = self.pending {
             match self.results.as_ref().unwrap().try_recv() {
                 Err(TryRecvError::Empty) => return None,
                 Err(TryRecvError::Disconnected) => {
-                    status(app, "Vulkan maintenance worker stopped");
-                    state.rendered();
+                    self.stop_worker(app, state);
                     return None;
                 }
                 Ok(result) => {
@@ -165,7 +182,7 @@ impl Presentation {
         {
             self.prepared = None;
             let old = self.live.take().unwrap();
-            self.schedule(old.generation, Job::Detach(old));
+            self.schedule(app, state, old.generation, Job::Detach(old));
             return None;
         }
         if state.can_render() && ui.next_repaint().is_some_and(|time| time.is_zero()) {
@@ -186,6 +203,8 @@ impl Presentation {
         let Some(display) = self.live.as_mut() else {
             let reusable = self.reusable.take();
             self.schedule(
+                app,
+                state,
                 state.generation,
                 Job::Create(state.generation, window, size, reusable),
             );
@@ -196,28 +215,39 @@ impl Presentation {
             ui.invalidate();
             self.reconfigure = false;
             let old = self.live.take().unwrap();
-            self.schedule(state.generation, Job::Resize(old, size));
+            self.schedule(app, state, state.generation, Job::Resize(old, size));
             return None;
         }
+        // Finish a frame already handed to the maintenance worker. The next
+        // redraw catches up if the UI advanced while that work was in flight.
         let paint = match self.prepared.take().map_or_else(|| ui.paint(app, size), Ok) {
             Ok(paint) => paint,
             Err(error) => return self.failed(app, state, &*error),
         };
         if !display.renderer.gui_ready(&paint.gui.textures) {
             let old = self.live.take().unwrap();
-            self.schedule(
+            if self.schedule(
+                app,
+                state,
                 state.generation,
                 Job::GuiTextures(old, paint.gui.textures.clone()),
-            );
-            self.prepared = Some(paint);
+            ) {
+                self.prepared = Some(paint);
+            }
             return None;
         }
         if let Some(view) = &paint.terminal
             && !display.renderer.terminal_ready(view)
         {
             let old = self.live.take().unwrap();
-            self.schedule(state.generation, Job::Terminal(old, view.clone()));
-            self.prepared = Some(paint);
+            if self.schedule(
+                app,
+                state,
+                state.generation,
+                Job::Terminal(old, view.clone()),
+            ) {
+                self.prepared = Some(paint);
+            }
             return None;
         }
         let terminal = paint.terminal.is_some();
@@ -259,8 +289,11 @@ impl Presentation {
             }
             Err(err) => {
                 let old = self.live.take().unwrap();
-                self.schedule(state.generation, Job::Discard(old));
-                self.failed(app, state, &*err)
+                if self.schedule(app, state, state.generation, Job::Discard(old)) {
+                    self.failed(app, state, &*err)
+                } else {
+                    None
+                }
             }
         }
     }

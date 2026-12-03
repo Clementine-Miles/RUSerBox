@@ -28,12 +28,20 @@ struct Layers<'a> {
     gui: Option<(&'a mut GuiRenderer, &'a GuiFrame, vk::Fence)>,
 }
 
+#[derive(Clone, Copy)]
+struct Acquired {
+    index: u32,
+    suboptimal: bool,
+}
+
 struct Frame {
     ctx: Arc<Context>,
     pool: vk::CommandPool,
     cmd: vk::CommandBuffer,
-    acquired: vk::Semaphore,
+    acquire_fence: vk::Fence,
+    acquired: Option<Acquired>,
     fence: vk::Fence,
+    submit_pending: bool,
     present_fence: vk::Fence,
     present_pending: bool,
 }
@@ -50,8 +58,10 @@ impl Frame {
             ctx,
             pool,
             cmd: vk::CommandBuffer::null(),
-            acquired: vk::Semaphore::null(),
+            acquire_fence: vk::Fence::null(),
+            acquired: None,
             fence: vk::Fence::null(),
+            submit_pending: false,
             present_fence: vk::Fence::null(),
             present_pending: false,
         };
@@ -61,8 +71,7 @@ impl Frame {
             .level(vk::CommandBufferLevel::PRIMARY)
             .command_buffer_count(1);
         frame.cmd = unsafe { dev.allocate_command_buffers(&info)? }[0];
-        frame.acquired =
-            unsafe { dev.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)? };
+        frame.acquire_fence = unsafe { dev.create_fence(&vk::FenceCreateInfo::default(), None)? };
         frame.fence = unsafe {
             dev.create_fence(
                 &vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED),
@@ -79,7 +88,7 @@ impl Drop for Frame {
         unsafe {
             self.ctx.device.destroy_fence(self.present_fence, None);
             self.ctx.device.destroy_fence(self.fence, None);
-            self.ctx.device.destroy_semaphore(self.acquired, None);
+            self.ctx.device.destroy_fence(self.acquire_fence, None);
             self.ctx.device.destroy_command_pool(self.pool, None);
         }
     }
@@ -111,6 +120,7 @@ pub struct Renderer {
     pub ctx: Arc<Context>,
     surface: Surface,
     frame: usize,
+    poisoned: bool,
 }
 
 impl Renderer {
@@ -149,6 +159,7 @@ impl Renderer {
             ctx,
             surface,
             frame: 0,
+            poisoned: false,
         };
         Ok(renderer)
     }
@@ -167,6 +178,9 @@ impl Renderer {
 
     /// Run off the native event loop with exclusive ownership of both queues.
     pub fn resize(&mut self, window: vk::Extent2D) -> Result<()> {
+        if self.poisoned {
+            return Err("a failed frame requires renderer replacement".into());
+        }
         self.release_swapchain()?;
         let chain = Swapchain::new(self.ctx.clone(), &self.surface, window)?;
         #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
@@ -200,12 +214,19 @@ impl Renderer {
 
     fn drain(&mut self) -> std::result::Result<(), vk::Result> {
         let dev = &self.ctx.device;
-        unsafe { dev.device_wait_idle()? };
         for frame in &mut self.frames {
-            if frame.present_pending {
-                unsafe { dev.wait_for_fences(&[frame.present_fence], true, u64::MAX)? };
-                frame.present_pending = false;
+            for (pending, fence) in [
+                (frame.acquired.is_some(), frame.acquire_fence),
+                (frame.submit_pending, frame.fence),
+                (frame.present_pending, frame.present_fence),
+            ] {
+                if pending {
+                    unsafe { dev.wait_for_fences(&[fence], true, u64::MAX)? };
+                }
             }
+            frame.acquired = None;
+            frame.submit_pending = false;
+            frame.present_pending = false;
         }
         Ok(())
     }
@@ -232,9 +253,16 @@ impl Renderer {
         let Some(chain) = &self.chain else {
             return Ok(());
         };
-        let fences = self.frames.each_ref().map(|frame| frame.fence);
         // The texture and pipeline are used by graphics, independent of presentation.
-        unsafe { self.ctx.device.wait_for_fences(&fences, true, u64::MAX)? };
+        for frame in &self.frames {
+            if frame.submit_pending {
+                unsafe {
+                    self.ctx
+                        .device
+                        .wait_for_fences(&[frame.fence], true, u64::MAX)?
+                };
+            }
+        }
         if self
             .gui
             .as_ref()
@@ -321,6 +349,9 @@ impl Renderer {
         ))]
         (gui_frame, draw_terminal): (Option<&GuiFrame>, bool),
     ) -> Result<Outcome> {
+        if self.poisoned {
+            return Err("a failed frame requires renderer replacement".into());
+        }
         let Some(chain) = &self.chain else {
             return Ok(Outcome::ZeroExtent);
         };
@@ -328,11 +359,13 @@ impl Renderer {
         let next_slot = (slot + 1) % self.frames.len();
         let frame = &mut self.frames[slot];
         let dev = &self.ctx.device;
-        if !unsafe { dev.get_fence_status(frame.fence)? }
+        if (frame.submit_pending && !unsafe { dev.get_fence_status(frame.fence)? })
             || (frame.present_pending && !unsafe { dev.get_fence_status(frame.present_fence)? })
         {
             return Ok(Outcome::Busy);
         }
+        frame.submit_pending = false;
+        frame.present_pending = false;
         #[cfg(any(
             target_os = "android",
             all(test, target_os = "linux", feature = "sdf-validation")
@@ -346,16 +379,33 @@ impl Renderer {
         } else {
             None
         };
-        let (index, suboptimal) = match unsafe {
-            chain
-                .api
-                .acquire_next_image(chain.handle, 0, frame.acquired, vk::Fence::null())
-        } {
-            Ok(result) => result,
-            Err(vk::Result::NOT_READY | vk::Result::TIMEOUT) => return Ok(Outcome::Busy),
-            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => return Ok(Outcome::Reconfigure),
-            Err(err) => return Err(err.into()),
+        let Acquired { index, suboptimal } = if let Some(acquired) = frame.acquired {
+            acquired
+        } else {
+            // An acquisition fence owns the WSI operation even if recording
+            // fails before anything reaches the graphics queue.
+            unsafe { dev.reset_fences(&[frame.acquire_fence])? };
+            let (index, suboptimal) = match unsafe {
+                chain.api.acquire_next_image(
+                    chain.handle,
+                    0,
+                    vk::Semaphore::null(),
+                    frame.acquire_fence,
+                )
+            } {
+                Ok(result) => result,
+                Err(vk::Result::NOT_READY | vk::Result::TIMEOUT) => return Ok(Outcome::Busy),
+                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => return Ok(Outcome::Reconfigure),
+                Err(err) => return Err(err.into()),
+            };
+            let acquired = Acquired { index, suboptimal };
+            frame.acquired = Some(acquired);
+            acquired
         };
+        if !unsafe { dev.get_fence_status(frame.acquire_fence)? } {
+            return Ok(Outcome::Busy);
+        }
+        self.poisoned = true;
         let i = index as usize;
         unsafe {
             dev.reset_command_pool(frame.pool, vk::CommandPoolResetFlags::empty())?;
@@ -364,7 +414,7 @@ impl Renderer {
                 &vk::CommandBufferBeginInfo::default()
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
-            let recorded = record(
+            record(
                 dev,
                 frame.cmd,
                 chain,
@@ -384,32 +434,18 @@ impl Renderer {
                         .map(|terminal| (terminal, slot)),
                     gui: overlay,
                 },
-            );
-            if let Err(error) = recorded {
-                // A failed encoder still owns an acquired image. Consume the
-                // acquire signal before the maintenance worker destroys the swapchain.
-                let acquire = [frame.acquired];
-                let stages = [vk::PipelineStageFlags::TOP_OF_PIPE];
-                let cancel = vk::SubmitInfo::default()
-                    .wait_semaphores(&acquire)
-                    .wait_dst_stage_mask(&stages);
-                dev.queue_submit(self.ctx.graphics, &[cancel], vk::Fence::null())?;
-                return Err(error);
-            }
+            )?;
             dev.end_command_buffer(frame.cmd)?;
             // Delay reset until acquire and recording have succeeded. A failed
             // submit poisons this renderer and its caller retires it.
             dev.reset_fences(&[frame.fence])?;
-            let acquire = [frame.acquired];
-            let stages = [vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
             let cmds = [frame.cmd];
             let signal = [chain.present_ready[i]];
             let submit = vk::SubmitInfo::default()
-                .wait_semaphores(&acquire)
-                .wait_dst_stage_mask(&stages)
                 .command_buffers(&cmds)
                 .signal_semaphores(&signal);
             dev.queue_submit(self.ctx.graphics, &[submit], frame.fence)?;
+            frame.submit_pending = true;
             #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
             if let Some(glyph) = &mut self.glyph
                 && !draw_terminal
@@ -426,7 +462,6 @@ impl Renderer {
             self.frame = next_slot;
             let fences = [frame.present_fence];
             dev.reset_fences(&fences)?;
-            frame.present_pending = false;
             let mut release = vk::SwapchainPresentFenceInfoEXT::default().fences(&fences);
             let chains = [chain.handle];
             let indices = [index];
@@ -441,6 +476,10 @@ impl Renderer {
                 result,
                 Ok(_) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::ERROR_SURFACE_LOST_KHR)
             );
+            if frame.present_pending {
+                frame.acquired = None;
+                self.poisoned = false;
+            }
             match result {
                 Ok(false) if !suboptimal => Ok(Outcome::Presented),
                 Ok(_) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => Ok(Outcome::Reconfigure),

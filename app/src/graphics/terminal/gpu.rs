@@ -407,10 +407,10 @@ impl Atlas {
         let general = vk::ImageLayout::GENERAL;
         unsafe {
             if generate {
-                // The combined queue orders old glyph draws before a reused tile
-                // can be overwritten. No current instance references an evicted tile.
+                // The combined queue orders old atlas writes and glyph reads
+                // before a tile can be overwritten.
                 let (stage, access, from) = if self.initialized {
-                    (fragment, read, sampled)
+                    (fragment | compute, read | write, sampled)
                 } else {
                     (top, vk::AccessFlags::empty(), undefined)
                 };

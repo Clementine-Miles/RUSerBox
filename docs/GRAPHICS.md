@@ -4,9 +4,22 @@ The development APK draws the selected terminal grid and egui chrome in the same
 
 The instance enables the platform surface extensions. Adapter selection checks the physical device version, dynamic rendering, swapchain support, surface usage, formats, FIFO and queue support after surface creation. It prefers a combined graphics/compute/present family. A split graphics and presentation pair uses concurrent image sharing. The format chooser supports RGBA8 and BGRA8 with the nonlinear sRGB color space. It converts display colors to linear values when clearing an sRGB attachment.
 
-Each of two frame slots owns a command pool, primary command buffer, acquire semaphore, submission fence and presentation fence. Each swapchain image owns its view and binary present-wait semaphore. Frame recording uses legacy pipeline barriers and queue submission. The acquire wait and first layout transition meet at color attachment output. The final barrier orders color writes before the transition to the present layout. Frame-fence polling and image acquisition use zero-length waits on the looper. A busy frame schedules a retry. A completed static frame returns to an indefinite event wait.
+Each of two frame slots owns a command pool, command buffer, acquisition
+fence, submission fence and presentation fence. The looper polls acquisition
+before recording so every acquired image has independent retirement, including
+when command recording or submission fails. Each swapchain image owns its view
+and binary present-wait semaphore. Frame recording uses legacy barriers and
+queue submission. The final barrier orders color writes before the present
+layout transition. A busy frame schedules a retry.
 
-Creation, swapchain rebuilds and destruction run on a maintenance thread with exclusive ownership of the renderer. A one-slot work channel and a window generation prevent late initialization from submitting to a replaced window. Teardown waits for submitted graphics work and every enqueued presentation fence before releasing swapchain resources. After a window replacement, the new surface reuses the retired graphics context when the device's present queue and surface capabilities qualify. Draw failures discard the context. Out-of-date and surface-lost presentation results can still enqueue waits. An out-of-date acquire leaves the frame fence available.
+Creation, swapchain rebuilds and destruction run on a maintenance worker with
+exclusive renderer ownership. A single outstanding job and the window
+generation prevent late initialization from submitting to a replaced window.
+Teardown waits for acquisitions still owned by the renderer, successful
+graphics submissions and enqueued presentations before releasing their
+resources. An out-of-date or surface-lost present may still enqueue a wait.
+An out-of-date acquire leaves its fence unowned. Encoding or submission
+failures retire the renderer on the maintenance worker.
 
 egui-ash-renderer 0.13.0 uses the same `gpu-allocator` instance and records once per nonempty overlay. Mesh buffer reuse follows the submission fences for the renderer's draw order. The CPU mirror applies patches to complete images under a 16 MiB texture budget. The maintenance worker waits for the texture users and uploads complete changed images. Upstream's upload waits for its graphics queue and its partial path discards old image contents. The worker is used only when textures change. egui's text engine currently adds older versions of HarfRust and Fontations alongside the terminal font crate's versions.
 
