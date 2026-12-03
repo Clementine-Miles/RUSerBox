@@ -111,14 +111,19 @@ impl AppUi {
     }
 
     fn drain_editor(&mut self) -> bool {
-        let events = self.editor.drain();
-        let edited = !events.is_empty();
-        if let Some(target) = self.edit_target {
-            for event in events {
-                self.composing = self.workspace.apply_editor(&self.context, target, event);
-            }
+        if let Some(target) = self.edit_target
+            && let Some(event) = self.editor.take_visual()
+        {
+            self.composing = self.workspace.apply_editor(&self.context, target, event);
+            true
+        } else {
+            false
         }
-        edited
+    }
+
+    pub fn suspend(&mut self, app: &AndroidApp) {
+        self.hide_editor(app);
+        self.workspace.clear_password(&self.context);
     }
 
     pub fn hide_editor(&mut self, app: &AndroidApp) {
@@ -143,14 +148,21 @@ impl AppUi {
         if self.edit_target != target {
             self.workspace.preedit.clear();
             self.composing = false;
+            self.edit_target = None;
             let result = match target {
                 Some(Target::Field(field)) => {
                     let (text, selection) = self.workspace.editor_content(&self.context, field);
                     self.selection = selection;
                     self.editor
-                        .open(app, field.mode(), field.limit(), text, selection)
+                        .open(app, field.mode(), field.limit(), text, selection, None)
                 }
-                Some(Target::Terminal(_)) => self.editor.open(app, 3, 4096, "", [0; 2]),
+                Some(Target::Terminal(_)) => {
+                    let Some(terminal) = self.workspace.client.terminal_editor() else {
+                        self.editor.close(app);
+                        return;
+                    };
+                    self.editor.open(app, 3, 4096, "", [0; 2], Some(terminal))
+                }
                 None => {
                     self.editor.close(app);
                     Ok(())

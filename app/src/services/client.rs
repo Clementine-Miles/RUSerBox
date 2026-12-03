@@ -34,6 +34,18 @@ const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(16);
 const INPUT_QUEUE: usize = 32;
 type Input = (Arc<TerminalControl>, TerminalInput);
 
+pub(crate) struct TerminalEditor {
+    sender: mpsc::Sender<Input>,
+    control: Arc<TerminalControl>,
+}
+
+impl TerminalEditor {
+    pub fn send(&self, input: TerminalInput) -> bool {
+        self.control.subscribe().borrow().phase == Phase::Connected
+            && self.sender.try_send((self.control.clone(), input)).is_ok()
+    }
+}
+
 pub(crate) enum TerminalInput {
     Key(Key, Modifiers),
     Commit(String),
@@ -410,6 +422,13 @@ impl Client {
                 .observer
                 .as_ref()
                 .is_some_and(|view| view.control.subscribe().borrow().phase == Phase::Connected)
+    }
+
+    pub fn terminal_editor(&self) -> Option<TerminalEditor> {
+        self.accepts_input().then(|| TerminalEditor {
+            sender: self.input.clone(),
+            control: self.observer.as_ref().unwrap().control.clone(),
+        })
     }
 
     pub fn send(&mut self, input: TerminalInput) -> bool {

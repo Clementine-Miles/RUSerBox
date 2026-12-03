@@ -67,7 +67,9 @@ mod android {
     use std::os::fd::FromRawFd;
 
     use android_activity::AndroidApp;
-    use jni::{JavaVM, jni_sig, jni_str, objects::JObject, refs::Global, sys};
+    use jni::{jni_sig, jni_str, sys};
+
+    use crate::platform::jni_activity;
 
     use super::*;
 
@@ -97,48 +99,30 @@ mod android {
             validate(mime_type, filename)?;
             let (id, result) = REQUESTS.start()?;
             let _request = Request { picker: self, id };
-            JavaVM::singleton()
-                .and_then(|vm| {
-                    vm.attach_current_thread(|env| {
-                        let raw = self.app.activity_as_ptr() as sys::jobject;
-                        // AndroidApp owns this global reference.
-                        let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
-                        let mime = env.new_string(mime_type)?;
-                        let filename = env.new_string(filename.unwrap_or_default())?;
-                        let pending = env.call_method(
-                            activity,
-                            jni_str!("requestDocument"),
-                            jni_sig!((long, java.lang.String, java.lang.String) -> void),
-                            &[id.into(), (&mime).into(), (&filename).into()],
-                        );
-                        if env.exception_check() {
-                            env.exception_clear();
-                        }
-                        pending?;
-                        Ok(())
-                    })
-                })
-                .map_err(|_| SafError::Unavailable)?;
+            jni_activity::call(&self.app, |env, activity| {
+                let mime = env.new_string(mime_type)?;
+                let filename = env.new_string(filename.unwrap_or_default())?;
+                env.call_method(
+                    activity,
+                    jni_str!("requestDocument"),
+                    jni_sig!((long, java.lang.String, java.lang.String) -> void),
+                    &[id.into(), (&mime).into(), (&filename).into()],
+                )?;
+                Ok(())
+            })
+            .map_err(|_| SafError::Unavailable)?;
             result.await.unwrap_or(Err(SafError::ActivityClosed))
         }
 
         fn cancel(&self, id: i64) {
-            let _ = JavaVM::singleton().and_then(|vm| {
-                vm.attach_current_thread(|env| {
-                    let raw = self.app.activity_as_ptr() as sys::jobject;
-                    let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
-                    let result = env.call_method(
-                        activity,
-                        jni_str!("cancelDocument"),
-                        jni_sig!((long) -> void),
-                        &[id.into()],
-                    );
-                    if env.exception_check() {
-                        env.exception_clear();
-                    }
-                    result?;
-                    Ok(())
-                })
+            let _ = jni_activity::call(&self.app, |env, activity| {
+                env.call_method(
+                    activity,
+                    jni_str!("cancelDocument"),
+                    jni_sig!((long) -> void),
+                    &[id.into()],
+                )?;
+                Ok(())
             });
         }
     }

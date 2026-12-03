@@ -49,7 +49,7 @@ final class NativeInput extends View {
     void open(long generation, int mode, int limit, char[] text, int anchor, int cursor) {
         try {
             if (!isAttachedToWindow() || generation <= latestGeneration || limit < 1
-                    || limit > MAX_TEXT || text.length > limit || !validUtf16(CharBuffer.wrap(text))) {
+                    || limit > MAX_TEXT || !validSize(CharBuffer.wrap(text), limit)) {
                 return;
             }
             latestGeneration = generation;
@@ -169,6 +169,11 @@ final class NativeInput extends View {
 
     private InputMethodManager manager() {
         return getContext().getSystemService(InputMethodManager.class);
+    }
+
+    private static boolean validSize(CharSequence text, int points) {
+        return text != null && text.length() <= MAX_TEXT && validUtf16(text)
+            && Character.codePointCount(text, 0, text.length()) <= points;
     }
 
     private static boolean validUtf16(CharSequence text) {
@@ -301,7 +306,7 @@ final class NativeInput extends View {
         }
 
         private boolean publish(int kind, CharSequence text, int anchor, int cursor, int start, int end) {
-            if (!valid || text == null || text.length() > limit || !validUtf16(text)) {
+            if (!valid || !validSize(text, limit)) {
                 return false;
             }
             char[] units = new char[text.length()];
@@ -322,19 +327,29 @@ final class NativeInput extends View {
                 Selection.getSelectionEnd(buffer), getComposingSpanStart(buffer), getComposingSpanEnd(buffer));
         }
 
-        private boolean fits(CharSequence text, int replacing) {
-            return valid && text != null && text.length() <= limit - buffer.length() + replacing && validUtf16(text);
+        private boolean fits(CharSequence text, int first, int last) {
+            if (!valid || text == null || !boundary(first) || !boundary(last) || first > last
+                    || text.length() > MAX_TEXT - (buffer.length() - last + first)
+                    || !validUtf16(text)) {
+                return false;
+            }
+            int outside = Character.codePointCount(buffer, 0, first)
+                + Character.codePointCount(buffer, last, buffer.length());
+            return Character.codePointCount(text, 0, text.length()) <= limit - outside;
         }
 
-        private int composingOrSelectedLength() {
+        private boolean fitsComposition(CharSequence text) {
             int a = getComposingSpanStart(buffer);
             int b = getComposingSpanEnd(buffer);
-            return a >= 0 && b >= 0 ? Math.abs(b - a)
-                : Math.abs(Selection.getSelectionEnd(buffer) - Selection.getSelectionStart(buffer));
+            if (a < 0 || b < 0) {
+                a = Selection.getSelectionStart(buffer);
+                b = Selection.getSelectionEnd(buffer);
+            }
+            return fits(text, Math.min(a, b), Math.max(a, b));
         }
 
         private int cursorDelta(int position) {
-            return Math.max(-limit - 1, Math.min(limit + 1, position));
+            return Math.max(-MAX_TEXT - 1, Math.min(MAX_TEXT + 1, position));
         }
 
         @Override
@@ -350,7 +365,7 @@ final class NativeInput extends View {
 
         @Override
         public boolean setComposingText(CharSequence text, int position) {
-            return fits(text, composingOrSelectedLength())
+            return fitsComposition(text)
                 && super.setComposingText(text, cursorDelta(position)) && changed();
         }
 
@@ -364,7 +379,7 @@ final class NativeInput extends View {
                 notifySelection();
                 return true;
             }
-            return fits(text, composingOrSelectedLength())
+            return fitsComposition(text)
                 && super.commitText(text, cursorDelta(position)) && changed();
         }
 
@@ -382,7 +397,7 @@ final class NativeInput extends View {
             }
             int first = Math.min(start, end);
             int last = Math.max(start, end);
-            if (!fits(text, last - first)) return false;
+            if (!fits(text, first, last)) return false;
             removeComposingSpans(buffer);
             buffer.replace(first, last, text);
             int cursor = first + cursorDelta(position) + (position > 0 ? text.length() - 1 : 0);
@@ -409,7 +424,7 @@ final class NativeInput extends View {
 
         @Override
         public boolean deleteSurroundingText(int before, int after) {
-            if (!valid || before < 0 || after < 0 || before > limit || after > limit) {
+            if (!valid || before < 0 || after < 0 || before > MAX_TEXT || after > MAX_TEXT) {
                 return false;
             }
             if (terminal() && buffer.length() == 0) {
@@ -484,7 +499,7 @@ final class NativeInput extends View {
                     ClipData clip = clipboard.getPrimaryClip();
                     if (clip == null || clip.getItemCount() == 0) return false;
                     CharSequence text = clip.getItemAt(0).getText();
-                    if (!fits(text, last - first)) return false;
+                    if (!fits(text, first, last)) return false;
                     // Copy plain UTF-16 units. Clipboard spans do not become composing spans.
                     char[] units = new char[text.length()];
                     TextUtils.getChars(text, 0, units.length, units, 0);
@@ -499,7 +514,7 @@ final class NativeInput extends View {
         }
 
         private boolean replaceSelection(CharSequence text, int start, int end) {
-            if (!fits(text, end - start)) return false;
+            if (!fits(text, start, end)) return false;
             removeComposingSpans(buffer);
             buffer.replace(start, end, text);
             Selection.setSelection(buffer, start + text.length());

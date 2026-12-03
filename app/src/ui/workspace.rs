@@ -83,6 +83,10 @@ impl WorkspaceUi {
         self.client.refresh()
     }
 
+    pub fn clear_password(&mut self, ctx: &Context) {
+        drop(self.form.take_password(ctx));
+    }
+
     pub fn clear_modifiers(&mut self) {
         self.modifiers = Modifiers::default();
     }
@@ -111,6 +115,7 @@ impl WorkspaceUi {
             ui.selectable_value(&mut self.page, Page::Settings, "Settings");
         });
         if self.page != prior {
+            self.clear_password(ui.ctx());
             self.clear_modifiers();
             self.client.observe(self.page == Page::Workspace);
             self.keyboard_open = false;
@@ -349,23 +354,10 @@ impl WorkspaceUi {
                 self.form.set(field, std::mem::take(&mut *text));
                 composition.is_some()
             }
-            (Target::Terminal(id), input) if self.client.focused() == Some(id) => {
-                match input {
-                    EditEvent::Preedit(text) => self.preedit = text,
-                    EditEvent::Commit(text) => {
-                        self.preedit.clear();
-                        if matches!(text.as_str(), "\r" | "\n") {
-                            self.key(Key::Enter, Modifiers::default());
-                        } else {
-                            self.client.send(TerminalInput::Commit(text));
-                        }
-                    }
-                    EditEvent::Delete { before, after } => {
-                        self.client.send(TerminalInput::Delete { before, after });
-                    }
-                    EditEvent::Enter => self.key(Key::Enter, Modifiers::default()),
-                    _ => {}
-                }
+            (Target::Terminal(id), EditEvent::Preedit(text))
+                if self.client.focused() == Some(id) =>
+            {
+                self.preedit = text;
                 false
             }
             _ => false,
@@ -454,7 +446,7 @@ impl Field {
             Self::Host => 253,
             Self::Port => 5,
             Self::Name | Self::User | Self::Session => 128,
-            Self::Password => 4096,
+            Self::Password => 2048,
             Self::Executable => 1024,
         }
     }

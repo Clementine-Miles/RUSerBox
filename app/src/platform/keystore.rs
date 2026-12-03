@@ -3,12 +3,14 @@
 use android_activity::AndroidApp;
 use jni::{
     JavaVM, jni_sig, jni_str,
-    objects::{JByteArray, JClass, JObject},
+    objects::{JByteArray, JClass},
     refs::Global,
     strings::JNIStr,
 };
 use ruserbox_storage::{KeyError, KeyProvider};
 use zeroize::Zeroizing;
+
+use super::jni_activity;
 
 const MASTER_BYTES: usize = 32;
 const WRAPPED_BYTES: usize = 1 + 12 + MASTER_BYTES + 16;
@@ -21,17 +23,12 @@ pub struct AndroidKeystore {
 
 impl AndroidKeystore {
     pub fn new(app: &AndroidApp) -> Result<Self, KeyError> {
-        let result: jni::errors::Result<_> = (|| {
-            JavaVM::singleton()?.attach_current_thread(|env| {
-                let raw = app.activity_as_ptr() as jni::sys::jobject;
-                // AndroidApp owns the reference while we resolve its class.
-                let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
-                let class = env.get_object_class(activity)?;
-                Ok(Self {
-                    class: env.new_global_ref(class)?,
-                })
+        let result = jni_activity::call(app, |env, activity| {
+            let class = env.get_object_class(activity)?;
+            Ok(Self {
+                class: env.new_global_ref(class)?,
             })
-        })();
+        });
         result.map_err(|_| KeyError::Unavailable)
     }
 

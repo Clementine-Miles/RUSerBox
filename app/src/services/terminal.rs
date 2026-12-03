@@ -178,7 +178,10 @@ impl TerminalControl {
 
     async fn input(&self, input: Input) -> Result<(), InteractionError> {
         let (acknowledge, receipt) = oneshot::channel();
-        self.enqueue(Action::Input(input, acknowledge))?;
+        self.requests
+            .send(Action::Input(input, acknowledge))
+            .await
+            .map_err(|_| InteractionError::Closed)?;
         receipt.await.map_err(|_| InteractionError::Closed)?
     }
 
@@ -343,10 +346,12 @@ async fn write_terminal(
     }
 }
 
-enum Wake {
+enum Wake<'a> {
     Remote(Option<ChannelMsg>),
     Request(Option<Action>),
     Resize(PtySize),
+    InputReady(Option<mpsc::PermitIterator<'a, Vec<u8>>>),
+    OutputSpace,
     Timer,
 }
 
@@ -361,12 +366,15 @@ async fn update_terminal(
 ) -> Result<Exit, Failure> {
     let mut clock = Instant::now();
     let mut exit_status = None;
+    let mut input = None;
     publish_damage(terminal, status);
     loop {
         let remaining = terminal.synchronized_update_remaining();
         let wake = tokio::select! {
-            frame = read.wait() => Wake::Remote(frame),
-            action = requests.recv() => Wake::Request(action),
+            frame = read.wait(), if outgoing.capacity() > 0 => Wake::Remote(frame),
+            action = requests.recv(), if input.is_none() => Wake::Request(action),
+            permits = outgoing.reserve_many(2), if input.is_some() => Wake::InputReady(permits.ok()),
+            _ = outgoing.reserve(), if outgoing.capacity() == 0 => Wake::OutputSpace,
             size = next_resize(sizes) => Wake::Resize(size),
             () = sync_timer(remaining) => Wake::Timer,
         };
@@ -388,10 +396,24 @@ async fn update_terminal(
             Wake::Remote(Some(ChannelMsg::Close)) => return Ok(Exit::Remote(exit_status)),
             Wake::Remote(None) => return Ok(Exit::TransportClosed(exit_status)),
             Wake::Request(None) => return Ok(Exit::Detached),
-            Wake::Request(Some(Action::Input(input, acknowledge))) => {
+            Wake::Request(Some(Action::Input(event, acknowledge))) => {
                 if !acknowledge.is_closed() {
-                    let _ = acknowledge.send(queue_input(terminal, input, outgoing));
+                    input = Some((event, acknowledge));
                 }
+            }
+            Wake::InputReady(Some(mut permits)) => {
+                let (event, acknowledge) = input.take().expect("input is pending");
+                if !acknowledge.is_closed() {
+                    // Reserve one slot for input and leave the other for replies.
+                    let result = encode_input(terminal, event).map(|bytes| {
+                        permits.next().expect("two reserved slots").send(bytes);
+                    });
+                    let _ = acknowledge.send(result);
+                }
+            }
+            Wake::InputReady(None) => return Err(Failure::Ssh(ruserbox_ssh::Error::ChannelClosed)),
+            Wake::OutputSpace if outgoing.is_closed() => {
+                return Err(Failure::Ssh(ruserbox_ssh::Error::ChannelClosed));
             }
             Wake::Request(Some(Action::Snapshot(reply))) => {
                 if !reply.is_closed() {
@@ -429,7 +451,7 @@ async fn update_terminal(
                 // Apply local dimensions before the server can react to the window change.
                 window_change.send_replace(size);
             }
-            Wake::Remote(Some(_)) | Wake::Timer => {}
+            Wake::Remote(Some(_)) | Wake::OutputSpace | Wake::Timer => {}
         }
         publish_damage(terminal, status);
     }
@@ -519,19 +541,8 @@ fn receive(
     Ok(())
 }
 
-fn queue_input(
-    terminal: &Terminal,
-    input: Input,
-    outgoing: &mpsc::Sender<Vec<u8>>,
-) -> Result<(), InteractionError> {
-    if outgoing.is_closed() {
-        return Err(InteractionError::Closed);
-    }
-    // Keep space for a protocol reply while a user's input is flow-controlled.
-    if outgoing.capacity() <= 1 {
-        return Err(InteractionError::Busy);
-    }
-    let bytes = match input {
+fn encode_input(terminal: &Terminal, input: Input) -> Result<Vec<u8>, InteractionError> {
+    Ok(match input {
         Input::Key(key, modifiers) => terminal
             .encode_key(key, modifiers)
             .ok_or(InteractionError::UnsupportedInput)?,
@@ -542,10 +553,6 @@ fn queue_input(
         Input::Paste(text) => terminal
             .encode_paste(&text)
             .map_err(|_| InteractionError::TextTooLarge)?,
-    };
-    outgoing.try_send(bytes).map_err(|error| match error {
-        mpsc::error::TrySendError::Full(_) => InteractionError::Busy,
-        mpsc::error::TrySendError::Closed(_) => InteractionError::Closed,
     })
 }
 
@@ -581,14 +588,14 @@ mod tests {
             title: None,
         });
         let mut terminal = Terminal::new(Dimensions::new(2, 8).unwrap());
-        assert_eq!(
-            queue_input(&terminal, Input::Commit("first".into()), &writes),
-            Ok(())
-        );
-        assert_eq!(
-            queue_input(&terminal, Input::Commit("rejected".into()), &writes),
-            Err(InteractionError::Busy)
-        );
+        let bytes = encode_input(&terminal, Input::Commit("first".into())).unwrap();
+        writes
+            .try_reserve_many(2)
+            .unwrap()
+            .next()
+            .unwrap()
+            .send(bytes);
+        assert!(writes.try_reserve_many(2).is_err());
         assert_eq!(receive(&mut terminal, b"\x1b[6n", &writes, &status), Ok(()));
         assert_eq!(output.try_recv().unwrap(), b"first");
         assert_eq!(output.try_recv().unwrap(), b"\x1b[1;1R");

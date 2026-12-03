@@ -17,14 +17,14 @@ pub(super) fn char_index(text: &str, units: usize) -> Option<usize> {
 pub(crate) mod android {
     use android_activity::{AndroidApp, AndroidAppWaker};
     use jni::{
-        Env, EnvUnowned, JavaVM,
+        EnvUnowned,
         errors::{Result, ThrowRuntimeExAndDefault},
         jni_sig, jni_str,
-        objects::{JCharArray, JObject, JString},
+        objects::{JCharArray, JString},
         sys,
     };
+    use ruserbox_terminal::{Key, Modifiers};
     use std::{
-        collections::VecDeque,
         ops::Range,
         sync::{
             Mutex,
@@ -33,10 +33,12 @@ pub(crate) mod android {
     };
     use zeroize::Zeroizing;
 
+    use super::super::jni_activity;
+    use crate::services::client::{TerminalEditor, TerminalInput};
+
     use super::char_index;
 
     const MAX_UNITS: usize = 4_096;
-    const MAX_EVENTS: usize = 32;
 
     pub enum Event {
         Edit {
@@ -45,12 +47,6 @@ pub(crate) mod android {
             composition: Option<Range<usize>>,
         },
         Preedit(String),
-        Commit(String),
-        Delete {
-            before: usize,
-            after: usize,
-        },
-        Enter,
     }
 
     static GENERATION: AtomicI64 = AtomicI64::new(1);
@@ -59,7 +55,8 @@ pub(crate) mod android {
     struct Inbox {
         token: i64,
         waker: AndroidAppWaker,
-        events: VecDeque<Event>,
+        visual: Option<Event>,
+        terminal: Option<TerminalEditor>,
     }
 
     #[derive(Default)]
@@ -73,6 +70,7 @@ pub(crate) mod android {
             limit: usize,
             text: &str,
             utf16: [usize; 2],
+            terminal: Option<TerminalEditor>,
         ) -> Result<()> {
             self.close(app);
             let token = GENERATION
@@ -81,11 +79,12 @@ pub(crate) mod android {
             *INPUT.lock().unwrap() = Some(Inbox {
                 token,
                 waker: app.create_waker(),
-                events: VecDeque::new(),
+                visual: None,
+                terminal,
             });
             self.0 = Some(token);
             let units = Zeroizing::new(text.encode_utf16().collect::<Vec<_>>());
-            let result = activity(app, |env, activity| {
+            let result = jni_activity::call(app, |env, activity| {
                 let input = env.new_char_array(units.len())?;
                 input.set_region(env, 0, &units)?;
                 env.call_method(
@@ -111,7 +110,7 @@ pub(crate) mod android {
 
         pub fn select(&self, app: &AndroidApp, utf16: [usize; 2]) -> Result<()> {
             if let Some(token) = self.0 {
-                activity(app, |env, activity| {
+                jni_activity::call(app, |env, activity| {
                     env.call_method(
                         activity,
                         jni_str!("selectNativeEditor"),
@@ -128,17 +127,18 @@ pub(crate) mod android {
             Ok(())
         }
 
-        pub fn drain(&self) -> VecDeque<Event> {
+        pub fn take_visual(&self) -> Option<Event> {
             let mut inbox = INPUT.lock().unwrap();
             inbox
                 .as_mut()
-                .filter(|queue| self.0 == Some(queue.token))
-                .map_or_else(VecDeque::new, |queue| std::mem::take(&mut queue.events))
+                .filter(|queue| self.0 == Some(queue.token))?
+                .visual
+                .take()
         }
 
         pub fn close(&mut self, app: &AndroidApp) {
             if let Some(token) = self.retire() {
-                let _ = activity(app, |env, activity| {
+                let _ = jni_activity::call(app, |env, activity| {
                     env.call_method(
                         activity,
                         jni_str!("closeNativeEditor"),
@@ -167,7 +167,7 @@ pub(crate) mod android {
     }
 
     pub fn read_clipboard(app: &AndroidApp) -> Result<Option<String>> {
-        activity(app, |env, activity| {
+        jni_activity::call(app, |env, activity| {
             let value = env
                 .call_method(
                     activity,
@@ -187,7 +187,7 @@ pub(crate) mod android {
     }
 
     pub fn copy_clipboard(app: &AndroidApp, text: &str) -> Result<()> {
-        activity(app, |env, activity| {
+        jni_activity::call(app, |env, activity| {
             let text = env.new_string(text)?;
             env.call_method(
                 activity,
@@ -196,18 +196,6 @@ pub(crate) mod android {
                 &[(&text).into()],
             )?;
             Ok(())
-        })
-    }
-
-    fn activity<T>(
-        app: &AndroidApp,
-        call: impl FnOnce(&mut Env<'_>, &JObject) -> Result<T>,
-    ) -> Result<T> {
-        JavaVM::singleton()?.attach_current_thread(|env| {
-            let raw = app.activity_as_ptr() as sys::jobject;
-            // The AndroidApp retains the Activity's global JNI reference.
-            let activity = unsafe { env.as_cast_raw::<JObject>(&raw)? };
-            call(env, &activity)
         })
     }
 
@@ -233,12 +221,16 @@ pub(crate) mod android {
             }
             let mut units = Zeroizing::new(vec![0; len]);
             array.get_region(env, 0, &mut units)?;
+            let mut inbox = INPUT.lock().unwrap();
+            let Some(queue) = inbox.as_mut().filter(|queue| queue.token == token) else {
+                return Ok(false);
+            };
             let Ok(text) = String::from_utf16(&units) else {
                 return Ok(false);
             };
-            let event = match kind {
-                1 => {
-                    let text = Zeroizing::new(text);
+            let mut text = Zeroizing::new(text);
+            let visual = match (kind, &queue.terminal) {
+                (1, None) => {
                     let from_unit = |offset: i32| char_index(&text, usize::try_from(offset).ok()?);
                     let (Some(anchor), Some(cursor)) = (from_unit(anchor), from_unit(cursor))
                     else {
@@ -253,32 +245,33 @@ pub(crate) mod android {
                         composition,
                     }
                 }
-                2 => Event::Preedit(text),
-                3 => Event::Commit(text),
-                4 if (0..=64).contains(&anchor) && (0..=64).contains(&cursor) => Event::Delete {
-                    before: anchor as usize,
-                    after: cursor as usize,
-                },
-                5 => Event::Enter,
+                (2, Some(_)) => Event::Preedit(std::mem::take(&mut *text)),
+                (3, Some(terminal)) => {
+                    let input = match text.as_str() {
+                        "\r" | "\n" => TerminalInput::Key(Key::Enter, Modifiers::default()),
+                        "\t" => TerminalInput::Key(Key::Tab, Modifiers::default()),
+                        _ if text.chars().any(char::is_control) => return Ok(false),
+                        _ => TerminalInput::Commit(std::mem::take(&mut *text)),
+                    };
+                    if !terminal.send(input) {
+                        return Ok(false);
+                    }
+                    Event::Preedit(String::new())
+                }
+                (4, Some(terminal)) if (0..=64).contains(&anchor) && (0..=64).contains(&cursor) => {
+                    return Ok(terminal.send(TerminalInput::Delete {
+                        before: anchor as usize,
+                        after: cursor as usize,
+                    }));
+                }
+                (5, Some(terminal)) => {
+                    return Ok(terminal.send(TerminalInput::Key(Key::Enter, Modifiers::default())));
+                }
                 _ => return Ok(false),
             };
-            let mut inbox = INPUT.lock().unwrap();
-            let Some(queue) = inbox.as_mut().filter(|queue| queue.token == token) else {
-                return Ok(false);
-            };
-            // An entire editor snapshot supersedes the previous snapshot. In
-            // the terminal, committed text and keys always stay in order.
-            if matches!(
-                (&event, queue.events.back()),
-                (Event::Edit { .. }, Some(Event::Edit { .. }))
-                    | (Event::Preedit(_), Some(Event::Preedit(_)))
-            ) {
-                queue.events.pop_back();
-            }
-            if queue.events.len() >= MAX_EVENTS {
-                return Ok(false);
-            }
-            queue.events.push_back(event);
+            // Only visuals coalesce. Accepted terminal input already belongs
+            // to the command queue of this editor's original session.
+            queue.visual = Some(visual);
             queue.waker.wake();
             Ok(true)
         })

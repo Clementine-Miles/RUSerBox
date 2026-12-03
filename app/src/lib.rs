@@ -13,6 +13,8 @@ mod platform {
     pub mod fonts;
     pub mod ime;
     #[cfg(target_os = "android")]
+    pub mod jni_activity;
+    #[cfg(target_os = "android")]
     pub mod keystore;
     #[cfg(any(target_os = "android", all(test, unix)))]
     pub mod saf;
@@ -55,7 +57,7 @@ fn android_main(app: android_activity::AndroidApp) {
             PollEvent::Main(MainEvent::TerminateWindow { .. }) => state.set_window(false),
             PollEvent::Main(MainEvent::Resume { .. }) => state.set_resumed(true),
             PollEvent::Main(MainEvent::Pause | MainEvent::Stop) => {
-                ui.hide_editor(&app);
+                ui.suspend(&app);
                 state.set_resumed(false);
             }
             PollEvent::Main(MainEvent::GainedFocus) => {
@@ -109,13 +111,9 @@ fn android_main(app: android_activity::AndroidApp) {
 
 #[cfg(target_os = "android")]
 fn report_status(app: &android_activity::AndroidApp, status: &str) -> jni::errors::Result<()> {
-    use jni::{JavaVM, jni_sig, jni_str, objects::JObject, refs::Global};
+    use jni::{jni_sig, jni_str};
 
-    // attach_current_thread scopes the local frame and translates pending Java exceptions.
-    JavaVM::singleton()?.attach_current_thread(|env| {
-        let raw = app.activity_as_ptr() as jni::sys::jobject;
-        // AndroidApp owns this global reference for the lifetime of this callback.
-        let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
+    platform::jni_activity::call(app, |env, activity| {
         let text = env.new_string(status)?;
         env.call_method(
             activity,

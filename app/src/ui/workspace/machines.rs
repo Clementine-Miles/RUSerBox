@@ -97,7 +97,7 @@ impl WorkspaceUi {
                     .checkbox(&mut self.use_remembered_password, "Use stored SSH password")
                     .changed()
                 {
-                    drop(self.form.take_password(ui));
+                    drop(self.form.take_password(ui.ctx()));
                 }
                 if ui
                     .add_enabled(!self.client.storage_busy(), Button::new("Forget password"))
@@ -118,7 +118,7 @@ impl WorkspaceUi {
         {
             match self.form.program() {
                 Ok(program) => {
-                    let password = enter_password.then(|| self.form.take_password(ui));
+                    let password = enter_password.then(|| self.form.take_password(ui.ctx()));
                     if self.client.connect_saved(host, password, program) {
                         self.enter_workspace();
                     }
@@ -143,7 +143,7 @@ impl WorkspaceUi {
             {
                 Ok((endpoint, program)) => {
                     let name = endpoint.host.address().to_owned();
-                    let login = endpoint.login(self.form.take_password(ui));
+                    let login = endpoint.login(self.form.take_password(ui.ctx()));
                     if self
                         .client
                         .open_tab(name, OpenTab::interactive(login, program))
@@ -172,7 +172,10 @@ impl WorkspaceUi {
                             self.client.error = Some("Enter the password to store".into());
                             return;
                         }
-                        let password = self.form.remember.then(|| self.form.take_password(ui));
+                        let password = self
+                            .form
+                            .remember
+                            .then(|| self.form.take_password(ui.ctx()));
                         if self.client.save_host(NewHost {
                             endpoint,
                             name: self.form.name.clone(),
@@ -190,7 +193,7 @@ impl WorkspaceUi {
     fn show_host(&mut self, ui: &Ui, host: Option<SavedHost>) {
         self.selected_host = host;
         self.use_remembered_password = true;
-        drop(self.form.take_password(ui));
+        drop(self.form.take_password(ui.ctx()));
         ui.memory_mut(|memory| {
             if let Some(id) = memory.focused() {
                 memory.surrender_focus(id);
@@ -272,22 +275,25 @@ impl HostForm {
     }
 
     fn password_field(&mut self, ui: &mut Ui) {
+        // The real buffer belongs to the framework editor. egui can copy
+        // its edit buffer into an undo snapshot even in password mode.
+        let mut masked = "•".repeat(self.password.chars().count());
         ui.add(
-            TextEdit::singleline(&mut *self.password)
+            TextEdit::singleline(&mut masked)
                 .id(Field::Password.id())
                 .hint_text("Password")
                 .password(true)
-                .char_limit(2048),
+                .char_limit(Field::Password.limit()),
         );
     }
 
-    fn take_password(&mut self, ui: &Ui) -> Zeroizing<String> {
+    pub(super) fn take_password(&mut self, ctx: &egui::Context) -> Zeroizing<String> {
         let id = Field::Password.id();
-        if let Some(mut state) = TextEdit::load_state(ui.ctx(), id) {
+        if let Some(mut state) = TextEdit::load_state(ctx, id) {
             state.clear_undoer();
-            TextEdit::store_state(ui.ctx(), id, state);
+            TextEdit::store_state(ctx, id, state);
         }
-        ui.memory_mut(|memory| memory.surrender_focus(id));
+        ctx.memory_mut(|memory| memory.surrender_focus(id));
         std::mem::take(&mut self.password)
     }
 }
