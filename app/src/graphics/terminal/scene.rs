@@ -170,14 +170,30 @@ impl Cache {
         let base_scale = viewport.ppem as f32 / OUTLINE_PPEM;
         let canvas = view.palette.surfaces.canvas;
         let grid = &view.grid;
-        let columns = visible.columns().min(grid.dimensions.columns());
+        let stride = grid.dimensions.columns();
+        let columns = visible.columns().min(stride);
         let rows = visible.rows().min(grid.dimensions.rows());
+        // Pin all visible resident glyphs before allocating any missing glyphs.
+        let mut runs = HashMap::new();
+        for row in grid.cells.chunks(stride).take(rows) {
+            for cell in row.iter().take(columns) {
+                if cell.width() != 0 && !cell.rendition().hidden && !cell.text().trim().is_empty() {
+                    runs.entry(cell.text()).or_insert_with(|| {
+                        let run = self.fonts.shape(cell.text());
+                        for glyph in &*run {
+                            self.slots.get(glyph.glyph);
+                        }
+                        run
+                    });
+                }
+            }
+        }
         let cursor = grid.cursor;
         for row in 0..rows {
             let y = top + row as f32 * ch;
             let baseline = y + (ch * 0.80).round();
             for col in 0..columns {
-                let position = row * grid.dimensions.columns() + col;
+                let position = row * stride + col;
                 let Some(cell) = grid.cells.get(position) else {
                     continue;
                 };
@@ -234,19 +250,20 @@ impl Cache {
                 if bg != canvas {
                     scene.quad(cell_bounds, [0.0; 4], bg);
                 }
-                if !attr.hidden && !cell.text().trim().is_empty() {
-                    let run = self.fonts.shape(cell.text());
+                if !attr.hidden
+                    && let Some(run) = runs.get(cell.text())
+                {
                     let run_width: f32 = run.iter().map(|glyph| glyph.advance).sum();
                     let scale = base_scale.min(cell_bounds[2] / run_width.abs().max(1.0));
                     let mut pen = x + (cell_bounds[2] - run_width * scale) * 0.5;
-                    for glyph in &*run {
+                    for glyph in &**run {
                         if let Some((index, entry)) = self.slot_for(glyph.glyph, &mut scene) {
                             let [w, h] = entry.extent.map(|p| p as f32);
                             let shape = [
-                                pen + (entry.offset[0] + glyph.offset[0]) * scale,
-                                baseline + (entry.offset[1] + glyph.offset[1]) * scale,
-                                w * scale,
-                                h * scale,
+                                pen + (entry.offset[0] + glyph.offset[0] + 0.5) * scale,
+                                baseline + (entry.offset[1] + glyph.offset[1] + 0.5) * scale,
+                                (w - 1.0) * scale,
+                                (h - 1.0) * scale,
                             ];
                             let [u, v] = tile_origin(index).map(|n| n as f32 + 0.5);
                             scene.glyph(shape, [u, v, w - 1.0, h - 1.0], cell_bounds, fg);

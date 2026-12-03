@@ -15,7 +15,11 @@ use crate::graphics::{
 };
 
 const ATLAS_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
-const EDGE_BYTES: usize = 8 * 4;
+const JOB_BYTES: usize = 8 * 4;
+const EDGE_BYTES: usize = 12 * 4;
+const RENDER_CONSTANT_STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::from_raw(
+    vk::ShaderStageFlags::VERTEX.as_raw() | vk::ShaderStageFlags::FRAGMENT.as_raw(),
+);
 const QUAD_BYTES: usize = 12 * 4;
 
 struct Upload {
@@ -279,7 +283,7 @@ impl Atlas {
             for set in sets {
                 let edges = Upload::new(
                     self.ctx.clone(),
-                    (MAX_UPDATES + MAX_EDGES) * EDGE_BYTES,
+                    MAX_UPDATES * JOB_BYTES + MAX_EDGES * EDGE_BYTES,
                     "terminal outline upload",
                 )?;
                 let quads = Upload::new(
@@ -330,7 +334,7 @@ impl Atlas {
                 )
             };
             self.compute_layout = layout(compute, 4)?;
-            self.render_layout = layout(vertex, 2 * 4)?;
+            self.render_layout = layout(RENDER_CONSTANT_STAGES, 3 * 4)?;
         }
         Ok(())
     }
@@ -385,11 +389,12 @@ impl Atlas {
             });
             let edges = scene.edges.iter().flat_map(|edge| {
                 let [x, y, z, w] = edge.points.map(f32::to_bits);
-                [x, y, z, w, edge.channels, 0, 0, 0]
+                let [ax, ay, bx, by] = edge.tangents.map(f32::to_bits);
+                [x, y, z, w, ax, ay, bx, by, edge.channels, 0, 0, 0]
             });
             frame.edges.write(
                 jobs.chain(edges),
-                (MAX_UPDATES + scene.edges.len()) * EDGE_BYTES,
+                MAX_UPDATES * JOB_BYTES + scene.edges.len() * EDGE_BYTES,
             )?;
         }
         let barrier = vk::ImageMemoryBarrier::default()
@@ -519,7 +524,8 @@ impl Atlas {
             .width(target.width as f32)
             .height(target.height as f32)
             .max_depth(1.0);
-        let params = bytes([target.width as f32, target.height as f32].map(f32::to_bits));
+        let params =
+            bytes([target.width as f32, target.height as f32, FIELD_RANGE].map(f32::to_bits));
         unsafe {
             dev.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.paint);
             dev.cmd_bind_descriptor_sets(
@@ -535,7 +541,7 @@ impl Atlas {
             dev.cmd_push_constants(
                 cmd,
                 self.render_layout,
-                vk::ShaderStageFlags::VERTEX,
+                RENDER_CONSTANT_STAGES,
                 0,
                 params.as_flattened(),
             );

@@ -233,6 +233,10 @@ pub struct LineMetrics {
 pub struct GlyphScaler(ScalerFont);
 
 impl GlyphScaler {
+    pub fn has_outline(&self, glyph: GlyphId) -> bool {
+        self.0.outline(glyph).is_some()
+    }
+
     /// Horizontal line metrics in the scaler's units. The descent is
     /// typically negative in the font's y-up coordinate system.
     pub fn line_metrics(&self) -> Option<LineMetrics> {

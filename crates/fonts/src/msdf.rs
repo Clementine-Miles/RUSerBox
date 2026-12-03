@@ -210,36 +210,11 @@ fn color_short_contour(
 }
 
 fn is_corner(previous: &Edge, next: &Edge, turn_sine: f64) -> bool {
-    let [ax, ay] = endpoint_direction(previous, false);
-    let [bx, by] = endpoint_direction(next, true);
+    let [ax, ay] = previous.endpoint_direction(false);
+    let [bx, by] = next.endpoint_direction(true);
     let dot = ax * bx + ay * by;
     let cross = ax * by - ay * bx;
     dot <= 0.0 || cross.abs() > turn_sine
-}
-
-fn endpoint_direction(edge: &Edge, start: bool) -> [f64; 2] {
-    let points = edge.points();
-    let origin = if start {
-        points[0]
-    } else {
-        points[points.len() - 1]
-    };
-    for offset in 1..points.len() {
-        // Coincident endpoint controls use the first nonzero derivative.
-        let (from, to) = if start {
-            (origin, points[offset])
-        } else {
-            (points[points.len() - 1 - offset], origin)
-        };
-        if from != to {
-            let dx = f64::from(to.x) - f64::from(from.x);
-            let dy = f64::from(to.y) - f64::from(from.y);
-            let length = dx.hypot(dy);
-            return [dx / length, dy / length];
-        }
-    }
-    // The outline builder omits zero-length edges whose controls all coincide.
-    unreachable!("glyph outline contains an empty edge")
 }
 
 fn thirds<const N: usize>(points: [Point; N]) -> [[Point; N]; 3] {

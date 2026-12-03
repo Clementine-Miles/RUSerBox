@@ -3,6 +3,7 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 struct Edge {
     vec4 points;
+    vec4 tangents; // outward extensions use the original curve's unit tangents
     uvec4 color;
 };
 struct Job {
@@ -16,6 +17,14 @@ layout(std430, set = 0, binding = 0) readonly buffer Contour {
 layout(rgba8, set = 0, binding = 1) writeonly uniform image2D atlas;
 layout(push_constant) uniform Parameters { float range; };
 
+float cross2(vec2 a, vec2 b) {
+    return a.x * b.y - a.y * b.x;
+}
+
+float median3(vec3 value) {
+    return max(min(value.r, value.g), min(max(value.r, value.g), value.b));
+}
+
 void main() {
     Job job = jobs[gl_GlobalInvocationID.z];
     uvec2 pixel = gl_GlobalInvocationID.xy;
@@ -23,7 +32,13 @@ void main() {
         return;
     }
     vec2 point = vec2(pixel) + vec2(0.5);
-    vec3 nearest = vec3(range * range);
+    float limit = range * range;
+    vec3 nearest = vec3(limit);
+    vec3 alignment = vec3(-1.0);
+    vec3 fields = vec3(0.0);
+    float closest = limit;
+    float closest_alignment = -1.0;
+    float closest_sign = 1.0;
     int winding = 0;
     for (uint i = 0; i < job.edges.y; ++i) {
         Edge edge = edges[job.edges.x + i];
@@ -35,19 +50,54 @@ void main() {
             continue;
         }
         vec2 from_a = point - a;
-        float t = clamp(dot(from_a, d) / length_squared, 0.0, 1.0);
-        vec2 offset = from_a - t * d;
-        float distance = dot(offset, offset);
+        float t = dot(from_a, d) / length_squared;
+        vec2 offset = from_a - clamp(t, 0.0, 1.0) * d;
+        float squared = dot(offset, offset);
+        float side = cross2(d, from_a);
+        float normal = abs(side) * inversesqrt(length_squared);
+        float edge_sign = side < 0.0 ? -1.0 : 1.0;
+        if (squared < closest || (squared == closest && normal > closest_alignment)) {
+            closest = squared;
+            closest_alignment = normal;
+            closest_sign = edge_sign;
+        }
         bvec3 channels = notEqual(uvec3(edge.color.x) & uvec3(1, 2, 4), uvec3(0));
-        nearest = min(nearest, mix(vec3(range * range), vec3(distance), channels));
+        for (uint c = 0; c < 3; ++c) {
+            if (!channels[c] || squared > nearest[c]
+                    || (squared == nearest[c] && normal <= alignment[c])) {
+                continue;
+            }
+            // Choose by true segment distance. Only then apply the signed
+            // endpoint pseudo-distance of the winning edge, as in msdfgen.
+            float distance = edge_sign * sqrt(squared);
+            vec2 endpoint = t < 0.0 ? from_a : point - b;
+            vec2 tangent = t < 0.0 ? edge.tangents.xy : edge.tangents.zw;
+            if ((t < 0.0 && dot(endpoint, tangent) < 0.0)
+                    || (t > 1.0 && dot(endpoint, tangent) > 0.0)) {
+                float perpendicular = cross2(tangent, endpoint);
+                if (abs(perpendicular) < abs(distance)) {
+                    distance = perpendicular;
+                }
+            }
+            nearest[c] = squared;
+            alignment[c] = normal;
+            fields[c] = distance;
+        }
 
-        float side = d.x * from_a.y - d.y * from_a.x;
         if (a.y <= point.y && b.y > point.y && side > 0.0) {
             ++winding;
         } else if (a.y > point.y && b.y <= point.y && side < 0.0) {
             --winding;
         }
     }
-    float sign = winding == 0 ? -1.0 : 1.0;
-    imageStore(atlas, ivec2(job.rect.xy + pixel), vec4(0.5 + sign * sqrt(nearest) / (2.0 * range), 1.0));
+    float fill = winding == 0 ? -1.0 : 1.0;
+    float orientation = winding == 0 ? -closest_sign : sign(float(winding));
+    vec3 distances = mix(fields * orientation, vec3(fill * range), greaterThanEqual(nearest, vec3(limit)));
+    // Keep the nonzero fill classification when competing contours or edge
+    // extensions disagree with it. The fallback uses true segment distance.
+    if (fill * median3(distances) <= 0.0) {
+        distances = vec3(fill * sqrt(closest));
+    }
+    vec3 encoded = clamp(0.5 + distances / (2.0 * range), 0.0, 1.0);
+    imageStore(atlas, ivec2(job.rect.xy + pixel), vec4(encoded, 1.0));
 }

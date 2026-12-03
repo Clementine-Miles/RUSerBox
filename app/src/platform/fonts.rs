@@ -12,7 +12,7 @@ use std::{
 };
 
 use ndk_sys as ndk;
-use ruserbox_fonts::{FontError, FontFace, MAX_RUN_BYTES, Tag};
+use ruserbox_fonts::{FontData, FontError, FontFace, MAX_RUN_BYTES, Tag};
 
 const MAX_FONT_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_VARIATION_AXES: u32 = 256;
@@ -31,11 +31,21 @@ pub struct AndroidFont {
 impl AndroidFont {
     /// Run on a CPU worker. The font face keeps the source bytes alive.
     pub fn load(&self) -> Result<FontFace, AndroidFontError> {
-        self.load_limited(MAX_FONT_BYTES as usize)
-            .map(|(font, _)| font)
+        let (bytes, _) = self.read_limited(MAX_FONT_BYTES as usize)?;
+        self.face(bytes)
     }
 
-    pub(crate) fn load_limited(&self, limit: usize) -> Result<(FontFace, usize), AndroidFontError> {
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    pub(crate) fn same_face(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.collection_index == other.collection_index
+            && self.variations == other.variations
+    }
+
+    pub(crate) fn read_limited(&self, limit: usize) -> Result<(FontData, usize), AndroidFontError> {
         let limit = (limit as u64).min(MAX_FONT_BYTES);
         let mut bytes = Vec::new();
         File::open(&self.path)?
@@ -45,8 +55,12 @@ impl AndroidFont {
             return Err(AndroidFontError::Size);
         }
         let size = bytes.len();
+        Ok((bytes.into(), size))
+    }
+
+    pub(crate) fn face(&self, bytes: FontData) -> Result<FontFace, AndroidFontError> {
         let face = FontFace::new(bytes, self.collection_index)?;
-        Ok((face.with_variations(&self.variations)?, size))
+        Ok(face.with_variations(&self.variations)?)
     }
 }
 

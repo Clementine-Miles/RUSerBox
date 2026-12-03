@@ -35,6 +35,27 @@ impl Edge {
             Self::Cubic(points) => points,
         }
     }
+
+    /// Unit tangent in contour order at the requested endpoint.
+    pub fn endpoint_direction(&self, start: bool) -> [f64; 2] {
+        let points = self.points();
+        let last = points.len() - 1;
+        for offset in 1..=last {
+            // Repeated endpoint controls use the first nonzero derivative.
+            let (from, to) = if start {
+                (points[0], points[offset])
+            } else {
+                (points[last - offset], points[last])
+            };
+            if from != to {
+                let dx = f64::from(to.x) - f64::from(from.x);
+                let dy = f64::from(to.y) - f64::from(from.y);
+                let length = dx.hypot(dy);
+                return [dx / length, dy / length];
+            }
+        }
+        [0.0; 2]
+    }
 }
 
 /// Closed contours in the font's y-up coordinate system. The direction and

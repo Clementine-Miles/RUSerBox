@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+use std::{cell::RefCell, path::PathBuf};
 use std::{collections::HashMap, sync::Arc};
 
 use ruserbox_fonts::msdf::{DEFAULT_SMOOTH_TURN_RADIANS, color_outline};
@@ -17,6 +19,12 @@ const MAX_GLYPHS_PER_CLUSTER: usize = 12;
 const MAX_FALLBACK_BYTES: usize = 64 * 1024 * 1024;
 #[cfg(target_os = "android")]
 const MAX_FACES: usize = 6;
+
+#[cfg(target_os = "android")]
+thread_local! {
+    // The maintenance worker owns the matcher, independently of the renderer handoff.
+    static MATCHER: RefCell<Option<crate::FontMatcher>> = const { RefCell::new(None) };
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Glyph {
@@ -49,6 +57,19 @@ impl Face {
         if shaped.glyphs.is_empty() || shaped.glyphs.len() > MAX_GLYPHS_PER_CLUSTER {
             return None;
         }
+        // Only outline glyphs can be drawn in the monochrome atlas. Keep
+        // zero-advance controls, and substitute a placeholder for bitmap-only text.
+        let mut has_outline = false;
+        for glyph in &shaped.glyphs {
+            if self.scaler.has_outline(glyph.id) {
+                has_outline = true;
+            } else if glyph.advance != [0, 0] {
+                return None;
+            }
+        }
+        if !has_outline {
+            return None;
+        }
         let scale = OUTLINE_PPEM / f32::from(self.font.units_per_em());
         Some(
             shaped
@@ -76,6 +97,8 @@ pub(super) struct Fonts {
     #[cfg(target_os = "android")]
     fallback: Vec<crate::AndroidFont>,
     #[cfg(target_os = "android")]
+    fallback_files: HashMap<PathBuf, ruserbox_fonts::FontData>,
+    #[cfg(target_os = "android")]
     fallback_bytes: usize,
 }
 
@@ -86,6 +109,8 @@ impl Fonts {
             clusters: HashMap::new(),
             #[cfg(target_os = "android")]
             fallback: Vec::new(),
+            #[cfg(target_os = "android")]
+            fallback_files: HashMap::new(),
             #[cfg(target_os = "android")]
             fallback_bytes: 0,
         })
@@ -114,24 +139,36 @@ impl Fonts {
 
     #[cfg(target_os = "android")]
     fn fallback(&mut self, cluster: &str) -> Option<Arc<[Positioned]>> {
-        let font = crate::FontMatcher::new(400, false, None)
-            .ok()?
-            .match_cluster(cluster)
-            .ok()??;
-        if let Some(index) = self.fallback.iter().position(|saved| *saved == font) {
+        let font = MATCHER.with_borrow_mut(|matcher| {
+            if matcher.is_none() {
+                *matcher = crate::FontMatcher::new(400, false, None).ok();
+            }
+            matcher.as_mut()?.match_cluster(cluster).ok().flatten()
+        })?;
+        if let Some(index) = self
+            .fallback
+            .iter()
+            .position(|saved| saved.same_face(&font))
+        {
             return self.faces[index + 1].shape((index + 1) as u8, cluster);
         }
         if self.faces.len() >= MAX_FACES {
             return None;
         }
-        let (face, bytes) = font
-            .load_limited(MAX_FALLBACK_BYTES - self.fallback_bytes)
-            .ok()?;
-        let new = Face::new(face).ok()?;
+        let (data, bytes) = match self.fallback_files.get(font.path()) {
+            Some(data) => (data.clone(), 0),
+            None => font
+                .read_limited(MAX_FALLBACK_BYTES - self.fallback_bytes)
+                .ok()?,
+        };
+        let new = Face::new(font.face(data.clone()).ok()?).ok()?;
         let run = new.shape(self.faces.len() as u8, cluster);
+        if bytes != 0 {
+            self.fallback_files.insert(font.path().to_owned(), data);
+            self.fallback_bytes += bytes;
+        }
         self.faces.push(new);
         self.fallback.push(font);
-        self.fallback_bytes += bytes;
         run
     }
 
@@ -191,6 +228,8 @@ pub(super) struct Field {
 #[derive(Clone, Copy)]
 pub(super) struct Segment {
     pub points: [f32; 4],
+    // Internal subdivision vertices have no tangent extension.
+    pub tangents: [f32; 4],
     pub channels: u32,
 }
 
@@ -207,7 +246,15 @@ fn flatten(edge: Edge, channels: u32, segments: &mut Vec<Segment>) -> Option<()>
     }
     // At the fixed atlas size, subdivide until the control polygon is close
     // to its chord. A hard recursion and outline limit bound adversarial fonts.
-    flatten_bezier(*first, tail, channels, 0, segments)
+    let start = segments.len();
+    flatten_bezier(*first, tail, channels, 0, segments)?;
+    if segments.len() > start {
+        let [ax, ay] = edge.endpoint_direction(true);
+        let [bx, by] = edge.endpoint_direction(false);
+        segments[start].tangents[..2].copy_from_slice(&[ax as f32, -ay as f32]);
+        segments.last_mut()?.tangents[2..].copy_from_slice(&[bx as f32, -by as f32]);
+    }
+    Some(())
 }
 
 fn flatten_bezier(
@@ -242,6 +289,7 @@ fn flatten_bezier(
             }
             output.push(Segment {
                 points: [first.x, -first.y, last.x, -last.y],
+                tangents: [0.0; 4],
                 channels,
             });
         }
