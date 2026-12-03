@@ -555,7 +555,7 @@ impl Seal for SyncKey {
 
     fn name_of(&self, data: &[u8]) -> String {
         let first = self.lock().identities.first().cloned().unwrap_or_default();
-        fl_sync::blob_name(&first, data)
+        crate::blob_name(&first, data)
     }
 
     /// Reads the file again: whether it held keys not here.

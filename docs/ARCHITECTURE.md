@@ -13,7 +13,7 @@ and independent Linux Monitor. [Building](BUILDING.md) · [Current evidence](TES
 | `crates/fonts` | HarfRust and Fontations shaping and outlines, including MSDF edge coloring |
 | `crates/ssh` | Transport, host trust, authentication and channels |
 | `crates/storage` | Client redb transactions, versioned rkyv archives and record AEAD |
-| `crates/sync` and `crates/sync_engine` | Hybrid-clock merge rules, encrypted segments and passphrase-protected backup envelopes |
+| `crates/sync` | Hybrid-clock merge rules, encrypted segments and passphrase-protected backup envelopes |
 | `assets/locales` | TOML translation source catalogs |
 | `crates/protocol` | Monitor wire types, capability responses and version negotiation |
 | `crates/sbm_parser`, `crates/sbm_redfish`, `crates/sbm_virt` | Shared remote command generators, parsers and API clients |

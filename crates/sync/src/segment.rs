@@ -1,4 +1,4 @@
-//! The sync where nothing orders writes (WebDAV, iCloud): each device writes
+//! Synchronization in an unordered folder, such as WebDAV. Each device writes
 //! only its own files, so no write races another device's.
 //!
 //! - `seg-<device>-<n>.age`: a batch of ops, n from 1 up, never written again.
@@ -21,7 +21,7 @@ use tokio::sync::watch;
 use crate::engine::{self, Core, Naming, Run};
 use crate::{BlobStore, Error, Host, Listed, Result, Seal, now_ms};
 
-/// A folder only this app writes to, on WebDAV or iCloud. Its [put_blob]
+/// A folder only this app writes to. Its [put_blob]
 /// writes over one there.
 pub trait Files: BlobStore {
     /// [body] as [name], in place of one there.
@@ -244,8 +244,8 @@ impl<H: Host, F: Files, S: Seal> SegmentSync<H, F, S> {
         };
         let since = self.core.get_int(SINCE).await? + 1;
         let state = vec![(format!("{PREFIX}{CURSOR}{device}"), Some(n.to_string())), (format!("{PREFIX}{SINCE}"), Some(since.to_string()))];
-        // A recent segment's blob may only not have arrived (iCloud brings
-        // files apart): read again next time, as one no key opens yet is.
+        // The store can expose a recent segment before its blob. Retry on
+        // the next sync, as with a segment whose key has not arrived.
         // Unless its device's snapshot covers the segment: a blob is removed
         // only once one does, its op replaced by a later one there.
         let recent = at.is_none_or(|at| now_ms() - at < UNREADABLE_MAX_MS);

@@ -1,4 +1,4 @@
-//! The sync on a server-ordered log, LK Cloud's: sends this device's changes
+//! Synchronization over a server-ordered log sends this device's changes
 //! as batches of ops, applies the ops other devices sent that win, and writes
 //! a snapshot when the log asks for one.
 
@@ -6,14 +6,13 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use fl_sync::Hlc;
 use serde_json::Map;
 use tokio::sync::watch;
 
 use crate::engine::{self, Core, Naming, Run};
-use crate::{BlobStore, Error, Host, Result, Seal, now_ms};
+use crate::{BlobStore, Error, Hlc, Host, Result, Seal, now_ms};
 
-/// Where the log is kept (LK Cloud's `/v2/sync/{app}/log`).
+/// Transport for an ordered log and its snapshots.
 pub trait LogTransport: BlobStore {
     /// Appends [body] once per [key]. [Error::LogFull] while a snapshot is due
     /// before any more.
@@ -59,9 +58,6 @@ const CURSOR: &str = "cursor";
 const SENT: &str = "sent";
 const JOINED: &str = "joined";
 const ACCOUNT: &str = "account";
-/// Set by builds that dropped what they did not carry.
-/// TODO: remove once no install has the row.
-const PARTIAL: &str = "partial";
 
 /// An unanswered batch older than this is built again rather than sent: a
 /// blob it names may have been swept meanwhile.
@@ -307,7 +303,7 @@ impl<H: Host, T: LogTransport, S: Seal> LogSync<H, T, S> {
     /// Forgets the log: the next sync reads it from its start and joins it
     /// again. For another account, or what is carried changing.
     pub async fn forget(host: &H) -> Result<()> {
-        host.set_state([LOG, CURSOR, SENT, JOINED, PARTIAL].iter().map(|k| (format!("{PREFIX}{k}"), None)).collect()).await?;
+        host.set_state([LOG, CURSOR, SENT, JOINED].iter().map(|k| (format!("{PREFIX}{k}"), None)).collect()).await?;
         host.forget_passed(PREFIX.to_string()).await
     }
 

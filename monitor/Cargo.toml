@@ -6,8 +6,8 @@ license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]
-redb = "=5.0.0"
-rkyv = { version = "=0.8.18", default-features = false, features = ["std", "bytecheck", "little_endian", "aligned", "pointer_width_32"] }
+redb.workspace = true
+rkyv.workspace = true
 thiserror = "2"
 tempfile = "3.27.0"
 
@@ -30,5 +30,5 @@ serde_json = "1"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-toml_edit = { version = "=0.25.21", default-features = false, features = ["parse"] }
+toml_edit.workspace = true
 zeroize = "1"

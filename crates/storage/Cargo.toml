@@ -6,10 +6,10 @@ license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]
-redb = "=5.0.0"
+redb.workspace = true
 ring = "0.17"
-rkyv = { version = "=0.8.18", default-features = false, features = ["std", "bytecheck", "little_endian", "aligned", "pointer_width_32"] }
+rkyv.workspace = true
 tempfile = "3"
 thiserror = "2"
-toml_edit = { version = "=0.25.21", default-features = false, features = ["parse"] }
+toml_edit.workspace = true
 zeroize = "1"

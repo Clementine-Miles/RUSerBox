@@ -1,201 +1,211 @@
-//! Sync as an operation log.
+//! Encrypted operation-log and folder-backed synchronization.
 //!
-//! Everything synced is a record addressed by `(collection, id)`; a change is
-//! an [`Op`] carrying the whole record (or none: a delete), stamped with a
-//! [`Hlc`]. A record's state is the op with the greatest stamp seen for it, so
-//! devices that have seen the same ops hold the same state whatever order the
-//! ops came in. Pure: the host reads and writes its own stores.
+//! Everything synced is a record `(c, id)` the host keeps and stamps
+//! ([`Hlc`]). The engine sends this device's changes as batches of
+//! [`Op`]s, sealed to the account's sync key ([`key::SyncKey`]), and hands the
+//! host the ops other devices sent, which it writes where they win. Two
+//! places keep the ops:
+//!
+//! - [`log::LogSync`]: a transport-independent ordered operation log,
+//!   compacted into snapshots.
+//! - [`segment::SegmentSync`]: an unordered folder, such as WebDAV, where
+//!   each device writes only its own files.
+//!
+//! Batches, blob names and key files are independent of the client's database.
 
-use std::collections::BTreeMap;
-use std::fmt;
-use std::str::FromStr;
+use std::collections::HashSet;
+use std::future::Future;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+pub use operation::{BadHlc, Clock, Hlc, MAX_MS, Op, blob_name, compact, newest, winners};
 use serde_json::Value;
 
-/// The largest millisecond a stamp holds (48 bits: until the year 10889).
-pub const MAX_MS: u64 = (1 << 48) - 1;
-
-/// A hybrid logical clock stamp: wall-clock milliseconds, a counter for
-/// stamps within one millisecond, and the device that made it as the final
-/// tie break. Ordered field by field, as written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Hlc {
-    pub ms: u64,
-    pub counter: u16,
-    pub device: u64,
-}
-
-impl Hlc {
-    pub const ZERO: Hlc = Hlc { ms: 0, counter: 0, device: 0 };
-}
-
-/// Fixed-width lowercase hex (`ms` 12, `counter` 4, `device` 16 digits), so
-/// stamps sort as text in the order they sort as stamps.
-impl fmt::Display for Hlc {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:012x}{:04x}{:016x}", self.ms, self.counter, self.device)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BadHlc;
-
-impl fmt::Display for BadHlc {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("not a stamp: 32 lowercase hex digits")
-    }
-}
-
-impl std::error::Error for BadHlc {}
-
-impl FromStr for Hlc {
-    type Err = BadHlc;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if s.len() != 32 || !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-            return Err(BadHlc);
-        }
-        let hex = |r: std::ops::Range<usize>| u64::from_str_radix(&s[r], 16).map_err(|_| BadHlc);
-        Ok(Hlc { ms: hex(0..12)?, counter: hex(12..16)? as u16, device: hex(16..32)? })
-    }
-}
-
-impl Serialize for Hlc {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.collect_str(self)
-    }
-}
-
-impl<'de> Deserialize<'de> for Hlc {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        String::deserialize(d)?.parse().map_err(serde::de::Error::custom)
-    }
-}
-
-/// One device's clock: never goes back, and never stamps below what it has
-/// seen from others.
-#[derive(Debug, Clone)]
-pub struct Clock {
-    device: u64,
-    ms: u64,
-    counter: u16,
-}
-
-impl Clock {
-    /// [device] is made once per install and kept on the device.
-    pub fn new(device: u64) -> Self {
-        Clock { device, ms: 0, counter: 0 }
-    }
-
-    /// A clock that resumes after [last], this device's newest stamp or the
-    /// newest one it has seen.
-    pub fn resume(device: u64, last: Hlc) -> Self {
-        let mut clock = Clock::new(device);
-        clock.observe(last);
-        clock
-    }
-
-    pub fn device(&self) -> u64 {
-        self.device
-    }
-
-    /// A stamp for a local change at wall-clock [now_ms], after every stamp
-    /// this clock made or observed.
-    pub fn tick(&mut self, now_ms: u64) -> Hlc {
-        let now = now_ms.min(MAX_MS);
-        if now > self.ms {
-            self.ms = now;
-            self.counter = 0;
-        } else if self.counter == u16::MAX {
-            // A millisecond's counter is spent: borrow the next millisecond,
-            // and at the last one stay on the last stamp rather than wrap
-            // below it.
-            if self.ms < MAX_MS {
-                self.ms += 1;
-                self.counter = 0;
-            }
-        } else {
-            self.counter += 1;
-        }
-        Hlc { ms: self.ms, counter: self.counter, device: self.device }
-    }
-
-    /// [h] came from elsewhere: the next local stamp goes after it, so a
-    /// device whose clock runs behind still writes after what it has seen.
-    pub fn observe(&mut self, h: Hlc) {
-        if (h.ms, h.counter) > (self.ms, self.counter) {
-            self.ms = h.ms.min(MAX_MS);
-            self.counter = h.counter;
-        }
-    }
-}
-
-/// A change to one record: the whole record, or `None` for a delete.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Op {
-    pub c: String,
-    pub id: String,
-    pub h: Hlc,
-    pub d: Option<Value>,
-}
-
-impl Op {
-    pub fn key(&self) -> (&str, &str) {
-        (&self.c, &self.id)
-    }
-}
-
-/// Of [ops], the ones the host writes: per record, the op with the greatest
-/// stamp, and only when that is greater than [current]'s stamp for it (the
-/// last op the host applied or made for the record, `None` if it has none).
-/// In the order of [ops]' first appearance per record, so a batch applies in
-/// a stable order.
-pub fn winners(mut current: impl FnMut(&str, &str) -> Option<Hlc>, ops: &[Op]) -> Vec<&Op> {
-    let mut best: Vec<&Op> = Vec::new();
-    let mut at: BTreeMap<(&str, &str), usize> = BTreeMap::new();
-    for op in ops {
-        match at.get(&op.key()) {
-            Some(&i) if best[i].h >= op.h => {}
-            Some(&i) => best[i] = op,
-            None => {
-                at.insert(op.key(), best.len());
-                best.push(op);
-            }
-        }
-    }
-    best.retain(|op| current(&op.c, &op.id).is_none_or(|h| op.h > h));
-    best
-}
-
-/// The last op per record of [ops]: a state that answers for all of them.
-/// Deletes stay, so a device that had the record learns it is gone.
-pub fn compact(ops: impl IntoIterator<Item = Op>) -> Vec<Op> {
-    let mut last: BTreeMap<(String, String), Op> = BTreeMap::new();
-    for op in ops {
-        match last.get(&(op.c.clone(), op.id.clone())) {
-            Some(kept) if kept.h >= op.h => {}
-            _ => {
-                last.insert((op.c.clone(), op.id.clone()), op);
-            }
-        }
-    }
-    last.into_values().collect()
-}
-
-/// The greatest stamp of [ops], what a clock observes after applying them.
-pub fn newest<'a>(ops: impl IntoIterator<Item = &'a Op>) -> Option<Hlc> {
-    ops.into_iter().map(|op| op.h).max()
-}
-
-/// A name for [data] kept beside the log (a large record, a theme package)
-/// that only holders of [secret] (the account's sync key) can derive: equal
-/// data, equal name, and the store cannot tell which known file a person
-/// holds. Hex, 64 characters.
-pub fn blob_name(secret: &str, data: &[u8]) -> String {
-    let key = blake3::derive_key("ServerBox sync blob name v1", secret.as_bytes());
-    blake3::keyed_hash(&key, data).to_hex().to_string()
-}
+mod engine;
+pub mod backup;
+pub mod key;
+pub mod log;
+mod operation;
+pub mod segment;
 
 #[cfg(test)]
 mod tests;
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// The host could not do what was asked; its words.
+    Host(String),
+    /// The store did not take or answer a request: worth trying later.
+    Remote(String),
+    /// The transport refused the request. The send stops until it is taken.
+    Refused(String),
+    /// The log takes no more batches until a snapshot covers them.
+    LogFull,
+    /// A batch of a newer build, in a format this one does not read: the
+    /// log is not read past it until this build is updated.
+    TooNew(Value),
+    /// Not sealed to a key here, or not a sealed file at all.
+    Unreadable(String),
+    /// The backup password here does not open the key file of [0].
+    PasswordMismatch(String),
+    /// No key file is there yet beside what was synced with one: it may
+    /// only not have arrived.
+    KeyNotHere(String),
+    /// No backup password here: nothing is sealed or opened without one.
+    PasswordMissing,
+    /// Signed out, or in as someone the run was not for.
+    SignedOut,
+    /// What an op names is not there yet (a blob a folder has not brought):
+    /// the read stops before it, to be tried again.
+    Pending(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Host(e) => write!(f, "host: {e}"),
+            Error::Remote(e) => write!(f, "remote: {e}"),
+            Error::Refused(r) => write!(f, "refused: {r}"),
+            Error::LogFull => f.write_str("the log is full"),
+            Error::TooNew(v) => write!(f, "batch version {v}"),
+            Error::Unreadable(e) => write!(f, "unreadable: {e}"),
+            Error::PasswordMismatch(id) => write!(f, "the backup password does not open the sync key of {id}"),
+            Error::KeyNotHere(id) => write!(f, "the sync key of {id} is not here yet"),
+            Error::PasswordMissing => f.write_str("no backup password"),
+            Error::SignedOut => f.write_str("signed out"),
+            Error::Pending(what) => write!(f, "{what} is not here yet"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// A record and its newest stamp, as the host recorded it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stamped {
+    pub c: String,
+    pub id: String,
+    pub h: Hlc,
+}
+
+/// A record as it is now.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Read {
+    Value(Value),
+    /// Not here: deleted.
+    Gone,
+    /// Cannot be told now (a file that should be there is not): the send
+    /// stops just before it, so it and what follows are read again next time.
+    Unread,
+    /// Nothing to say now: not sent, and nothing after it held back. It is
+    /// stamped again once there is.
+    Silent,
+}
+
+/// What an app gives the engine: its records, and a place for the engine's
+/// own state. Calls batch the reads and writes that belong together.
+pub trait Host: Send + Sync + 'static {
+    /// This install's device id: random, made once, never 0 (the stamp of a
+    /// change no device made).
+    fn device(&self) -> impl Future<Output = Result<u64>> + Send;
+
+    /// Records changed outside any write that stamps them (files) are
+    /// stamped now, before the pending records are read.
+    fn stamp(&self) -> impl Future<Output = Result<()>> + Send;
+
+    /// Every record and its stamp, the oldest first: what a snapshot holds,
+    /// and what a device joining a log sends.
+    fn all(&self) -> impl Future<Output = Result<Vec<Stamped>>> + Send;
+
+    /// The records this device stamped after [after] (`None`: all of them),
+    /// the oldest first: what the next send carries.
+    fn pending(&self, after: Option<Hlc>) -> impl Future<Output = Result<Vec<Stamped>>> + Send;
+
+    /// [ids] as they are now, in order.
+    fn read(&self, ids: Vec<(String, String)>) -> impl Future<Output = Result<Vec<Read>>> + Send;
+
+    /// Writes, in one transaction, those of [ops] whose stamp is greater than
+    /// the record's here ([`winners`]), each stamped with its op's,
+    /// and tells the app what changed. Deciding and writing are one step, so
+    /// an edit made meanwhile is not overwritten by an older op. Answers the
+    /// ops of collections this build does not keep (a newer one's), which the
+    /// engine keeps for its snapshots, so the log loses none of them.
+    fn apply(&self, ops: Vec<Op>) -> impl Future<Output = Result<Vec<Op>>> + Send;
+
+    /// The collections not sent or taken now (a category switched off here).
+    /// Asked once per run: one switched during a run is taken by the next.
+    fn not_carried(&self) -> impl Future<Output = Result<HashSet<String>>> + Send;
+
+    /// A read of the other devices' ops went past where it stopped before:
+    /// what could not be written then is tried again.
+    fn after_read(&self, not_carried: HashSet<String>) -> impl Future<Output = Result<()>> + Send;
+
+    /// The engine's state (`sync_state`): [keys]' values, in order.
+    fn state(&self, keys: Vec<String>) -> impl Future<Output = Result<Vec<Option<String>>>> + Send;
+
+    /// The state keys starting with [prefix], and their values.
+    fn state_prefixed(&self, prefix: String) -> impl Future<Output = Result<Vec<(String, String)>>> + Send;
+
+    /// Sets each key to its value, or removes it (`None`), in one transaction.
+    fn set_state(&self, values: Vec<(String, Option<String>)>) -> impl Future<Output = Result<()>> + Send;
+
+    /// Removes every state key starting with [prefix] but [keep].
+    fn clear_state(&self, prefix: String, keep: Vec<String>) -> impl Future<Output = Result<()>> + Send;
+
+    /// Keeps [ops], of collections not carried here, for [engine]'s
+    /// snapshots (`sync_passed`): each replaces one of its record kept before
+    /// only when its stamp is greater.
+    fn pass(&self, engine: String, ops: Vec<Op>) -> impl Future<Output = Result<()>> + Send;
+
+    /// What [pass] kept for [engine].
+    fn passed(&self, engine: String) -> impl Future<Output = Result<Vec<Op>>> + Send;
+
+    fn forget_passed(&self, engine: String) -> impl Future<Output = Result<()>> + Send;
+
+    /// Something the engine went past (an unreadable batch, a record left
+    /// out) and the app should log.
+    fn warn(&self, message: String);
+}
+
+/// What batches, snapshots and blobs are sealed with: the account's sync key.
+pub trait Seal: Send + Sync + 'static {
+    fn seal(&self, plain: &[u8]) -> Result<Vec<u8>>;
+
+    /// [Error::Unreadable] when no key here opens it.
+    fn open(&self, sealed: &[u8]) -> Result<Vec<u8>>;
+
+    /// A name for [data] only holders of the key can derive
+    /// ([`blob_name`]).
+    fn name_of(&self, data: &[u8]) -> String;
+
+    /// Looks again for the account's key, after something did not [open]:
+    /// whether a newer one was found (the key was replaced elsewhere).
+    fn refresh(&self) -> impl Future<Output = Result<bool>> + Send;
+}
+
+/// Where large records are kept beside the ops (`op-<name>.age`).
+pub trait BlobStore: Send + Sync + 'static {
+    /// [body] kept as [name]; already there is done.
+    fn put_blob(&self, name: String, body: Vec<u8>) -> impl Future<Output = Result<()>> + Send;
+
+    /// The blob [name], `None` when it is gone.
+    fn get_blob(&self, name: String) -> impl Future<Output = Result<Option<Vec<u8>>>> + Send;
+
+    /// The blobs whose name starts with [prefix], and when each was written
+    /// (Unix ms).
+    fn blobs(&self, prefix: String) -> impl Future<Output = Result<Vec<Listed>>> + Send;
+
+    fn delete_blob(&self, name: String) -> impl Future<Output = Result<()>> + Send;
+}
+
+/// A file in a store's listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub name: String,
+    /// When it was written, Unix ms; `None` when the store does not say.
+    pub at: Option<i64>,
+}
+
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}

@@ -34,5 +34,5 @@ Ubuntu, Noto Emoji and emoji icon font notices. [egui](https://github.com/emilk/
 
 ## Sync and backup
 
-The portable sync crates retain the GPL-3.0-only license of the original
-`fl_lib` Rust components. [Merge rules license](crates/sync/LICENSE) · [Sync engine license](crates/sync_engine/LICENSE)
+The portable sync crate retains the GPL-3.0-only license of the original
+`fl_lib` Rust components. [License](crates/sync/LICENSE)

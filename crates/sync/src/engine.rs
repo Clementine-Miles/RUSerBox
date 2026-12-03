@@ -7,11 +7,10 @@ use std::io::{Read as _, Write as _};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use fl_sync::{Hlc, Op};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, MutexGuard, watch};
 
-use crate::{BlobStore, Error, Host, Read, Result, Seal, Stamped, now_ms};
+use crate::{BlobStore, Error, Hlc, Host, Op, Read, Result, Seal, Stamped, now_ms};
 
 /// A batch or snapshot read: its ops, and what it holds besides.
 pub type Parsed = (Vec<Op>, Map<String, Value>);
