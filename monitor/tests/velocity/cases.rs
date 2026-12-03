@@ -32,10 +32,7 @@ fn velocity_routes_use_live_samples_and_read_scope() {
                 .0,
             426
         );
-        assert_eq!(
-            service.call("GET", path, None, Some(owner), Value::Null).0,
-            200
-        );
+        assert_eq!(service.read(path, owner).0, 200);
     }
 
     let sample = (0..40)
