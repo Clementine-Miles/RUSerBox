@@ -14,7 +14,10 @@ use crate::{
     services::{
         client::{Client, TerminalInput},
         hosts::{SavedHost, address_label},
-        terminal::Phase,
+        terminal::{
+            Phase,
+            android_input::{Level, Modifier},
+        },
         workspace::{OpenError, TabState},
     },
     theme::{Palette, Rgb},
@@ -39,7 +42,6 @@ pub(super) struct WorkspaceUi {
     selected_host: Option<SavedHost>,
     use_remembered_password: bool,
     forget_host: Option<SavedHost>,
-    modifiers: Modifiers,
     viewport: Option<TerminalViewport>,
     keyboard_open: bool,
     pub preedit: String,
@@ -79,7 +81,6 @@ impl WorkspaceUi {
             selected_host: None,
             use_remembered_password: true,
             forget_host: None,
-            modifiers: Modifiers::default(),
             viewport: None,
             keyboard_open: false,
             preedit: String::new(),
@@ -91,6 +92,9 @@ impl WorkspaceUi {
         self.client.observe(visible && self.page == Page::Workspace);
         let updated = self.client.refresh();
         self.review.sync_owner(self.client.focused());
+        if !visible || !self.keys_target_terminal() {
+            self.clear_modifiers();
+        }
         self.review.poll() || updated
     }
 
@@ -98,8 +102,8 @@ impl WorkspaceUi {
         drop(self.form.take_password(ctx));
     }
 
-    pub fn clear_modifiers(&mut self) {
-        self.modifiers = Modifiers::default();
+    pub fn clear_modifiers(&self) {
+        self.client.key_modifiers.clear();
     }
 
     pub fn keys_target_terminal(&self) -> bool {
@@ -107,15 +111,7 @@ impl WorkspaceUi {
     }
 
     pub fn key(&mut self, key: Key, physical: Modifiers) {
-        let modifiers = Modifiers {
-            ctrl: physical.ctrl || self.modifiers.ctrl,
-            alt: physical.alt || self.modifiers.alt,
-            shift: physical.shift || self.modifiers.shift,
-            meta: physical.meta,
-        };
-        if self.client.send(TerminalInput::Key(key, modifiers)) {
-            self.clear_modifiers();
-        }
+        self.client.send(TerminalInput::Key(key, physical));
     }
 
     pub fn toolbar(&mut self, ui: &mut Ui) {
@@ -200,15 +196,11 @@ impl WorkspaceUi {
         }
         self.review.sync_owner(self.client.focused());
         if history {
-            self.close_keyboard();
-            self.clear_modifiers();
             if self.review.active() {
                 self.review.close();
                 ui.memory_mut(|m| m.surrender_focus(Field::Search.id()));
-            } else if let (Some(tab), Some(TabState::Terminal(control))) =
-                (self.client.focused(), self.client.focused_state())
-            {
-                self.review.open(self.client.runtime(), app, tab, control);
+            } else {
+                self.open_history(app, false);
             }
         }
         if self.review.active() {
@@ -386,6 +378,26 @@ impl WorkspaceUi {
         }
     }
 
+    pub fn open_history(&mut self, app: &AndroidApp, search: bool) {
+        if let (Some(tab), Some(TabState::Terminal(control))) =
+            (self.client.focused(), self.client.focused_state())
+        {
+            self.close_keyboard();
+            self.review
+                .open(self.client.runtime(), app, tab, control, search);
+        }
+    }
+
+    pub fn paste_clipboard(&mut self, app: &AndroidApp) {
+        match read_clipboard(app) {
+            Ok(Some(text)) => {
+                self.client.send(TerminalInput::Paste(text));
+            }
+            Ok(None) => {}
+            Err(_) => self.client.error = Some("Clipboard is unavailable".into()),
+        }
+    }
+
     fn keybar(&mut self, ui: &mut Ui, app: &AndroidApp) {
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -396,25 +408,29 @@ impl WorkspaceUi {
                 })
                 .clicked()
             {
-                self.keyboard_open = !self.keyboard_open;
-            }
-            if ui.button("Paste").clicked() {
-                match read_clipboard(app) {
-                    Ok(Some(text)) => {
-                        self.client.send(TerminalInput::Paste(text));
-                    }
-                    Ok(None) => {}
-                    Err(_) => self.client.error = Some("Clipboard is unavailable".into()),
+                if self.keyboard_open {
+                    self.close_keyboard();
+                } else {
+                    self.keyboard_open = true;
                 }
             }
-            if ui.selectable_label(self.modifiers.ctrl, "Ctrl").clicked() {
-                self.modifiers.ctrl = !self.modifiers.ctrl;
+            if ui.button("Paste").on_hover_text("Ctrl+Shift+V").clicked() {
+                self.paste_clipboard(app);
             }
-            if ui.selectable_label(self.modifiers.alt, "Alt").clicked() {
-                self.modifiers.alt = !self.modifiers.alt;
-            }
-            if ui.selectable_label(self.modifiers.shift, "Shift").clicked() {
-                self.modifiers.shift = !self.modifiers.shift;
+            for (label, modifier) in [
+                ("Ctrl", Modifier::Ctrl),
+                ("Alt", Modifier::Alt),
+                ("Shift", Modifier::Shift),
+            ] {
+                let level = self.client.key_modifiers.level(modifier);
+                let label = match level {
+                    Level::Off => label.into(),
+                    Level::Once => format!("{label} once"),
+                    Level::Locked => format!("{label} locked"),
+                };
+                if ui.selectable_label(level != Level::Off, label).clicked() {
+                    self.client.key_modifiers.cycle(modifier);
+                }
             }
             for (label, key) in [
                 ("Esc", Key::Escape),
@@ -436,6 +452,7 @@ impl WorkspaceUi {
                     ("End", Key::End),
                     ("Page Up", Key::PageUp),
                     ("Page Down", Key::PageDown),
+                    ("Insert", Key::Insert),
                     ("Delete", Key::Delete),
                 ] {
                     if ui.button(label).clicked() {
@@ -532,6 +549,7 @@ impl WorkspaceUi {
     pub fn close_keyboard(&mut self) {
         self.keyboard_open = false;
         self.preedit.clear();
+        self.clear_modifiers();
     }
 
     pub fn host_key_dialog(&mut self, ui: &mut Ui) {

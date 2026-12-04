@@ -30,18 +30,28 @@ use storage::{Repository, Update, Work};
 
 use super::{
     hosts::{HostPage, NewHost, SavedHost},
-    terminal::{InteractionError, Phase, Snapshot, TerminalControl},
+    terminal::{InteractionError, Phase, Snapshot, TerminalControl, android_input::KeyModifiers},
     workspace::{OpenTab, Program, TabId, TabState, Workspace},
 };
 
 const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(16);
 pub(crate) use super::terminal::Input as TerminalInput;
 
-pub(crate) struct TerminalEditor(Arc<TerminalControl>);
+pub(crate) struct TerminalEditor {
+    control: Arc<TerminalControl>,
+    modifiers: KeyModifiers,
+    repaint: Arc<Repaint>,
+}
 
 impl TerminalEditor {
     pub fn send(&self, input: TerminalInput) -> bool {
-        self.0.try_input(input).is_ok()
+        let accepted = self
+            .modifiers
+            .submit(input, |input| self.control.try_input(input).is_ok());
+        if accepted {
+            self.repaint.signal();
+        }
+        accepted
     }
 }
 
@@ -57,6 +67,7 @@ pub(crate) struct Client {
     tabs: BTreeMap<TabId, Tab>,
     viewport: Option<PtySize>,
     observer: Option<Focus>,
+    pub key_modifiers: KeyModifiers,
     observing: bool,
     prompts: mpsc::Receiver<HostKeyPrompt>,
     prompt_sink: mpsc::Sender<HostKeyPrompt>,
@@ -144,6 +155,7 @@ impl Client {
             workspace: None,
             tabs: BTreeMap::new(),
             observer: None,
+            key_modifiers: KeyModifiers::default(),
             observing: false,
             viewport: None,
             prompts,
@@ -432,8 +444,11 @@ impl Client {
     }
 
     pub fn terminal_editor(&self) -> Option<TerminalEditor> {
-        self.accepts_input()
-            .then(|| TerminalEditor(self.observer.as_ref().unwrap().control.clone()))
+        self.accepts_input().then(|| TerminalEditor {
+            control: self.observer.as_ref().unwrap().control.clone(),
+            modifiers: self.key_modifiers.clone(),
+            repaint: self.repaint.clone(),
+        })
     }
 
     pub fn send(&mut self, input: TerminalInput) -> bool {
@@ -441,11 +456,13 @@ impl Client {
             return false;
         }
         let view = self.observer.as_ref().unwrap();
-        if let Err(error) = view.control.try_input(input) {
-            self.error = Some(format!("Terminal input: {error:?}"));
-            return false;
-        }
-        true
+        self.key_modifiers.submit(input, |input| {
+            if let Err(error) = view.control.try_input(input) {
+                self.error = Some(format!("Terminal input: {error:?}"));
+                return false;
+            }
+            true
+        })
     }
 
     pub fn snapshot(&self) -> Option<Arc<Snapshot>> {

@@ -19,6 +19,9 @@ use tokio::{
     time::Instant,
 };
 
+#[cfg(target_os = "android")]
+pub(crate) mod android_input;
+
 const INPUT_QUEUE: usize = 16;
 const ACTION_QUEUE: usize = 4;
 const WRITE_QUEUE: usize = 8;

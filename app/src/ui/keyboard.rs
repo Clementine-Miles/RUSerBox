@@ -5,6 +5,11 @@ use android_activity::{
 use egui::Event;
 use ruserbox_terminal::{Key, Modifiers};
 
+use crate::services::{
+    terminal::android_input::{Level, Modifier},
+    workspace::TabId,
+};
+
 use super::workspace::WorkspaceUi;
 
 const MAX_EVENTS: usize = 128;
@@ -13,7 +18,7 @@ const MAX_EVENTS: usize = 128;
 pub(super) struct Keyboard {
     events: Vec<Event>,
     accent: Option<char>,
-    terminal: bool,
+    owner: Option<TabId>,
 }
 
 impl Keyboard {
@@ -39,9 +44,10 @@ impl Keyboard {
         terminal: bool,
         workspace: &mut WorkspaceUi,
     ) -> bool {
-        if terminal != self.terminal {
+        let owner = terminal.then(|| workspace.client.focused()).flatten();
+        if self.owner != owner {
             self.reset();
-            self.terminal = terminal;
+            self.owner = owner;
         }
         if !matches!(event.action(), KeyAction::Down | KeyAction::Up) {
             return false;
@@ -56,6 +62,22 @@ impl Keyboard {
             shift: meta.shift_on(),
             meta: meta.meta_on(),
         };
+        if terminal
+            && modifiers.ctrl
+            && modifiers.shift
+            && !modifiers.alt
+            && !modifiers.meta
+            && matches!(code, Keycode::F | Keycode::V)
+        {
+            if pressed && event.repeat_count() == 0 {
+                if code == Keycode::F {
+                    workspace.open_history(app, true);
+                } else {
+                    workspace.paste_clipboard(app);
+                }
+            }
+            return true;
+        }
         let mut text = [None; 2];
         let key = if let Some(key) = special(code) {
             if pressed {
@@ -65,6 +87,13 @@ impl Keyboard {
         } else {
             let Ok(map) = app.device_key_character_map(event.device_id()) else {
                 return false;
+            };
+            let meta = if terminal
+                && workspace.client.key_modifiers.level(Modifier::Shift) != Level::Off
+            {
+                MetaState(meta.0 | ndk_sys::AMETA_SHIFT_ON)
+            } else {
+                meta
             };
             let plain = MetaState(
                 meta.0

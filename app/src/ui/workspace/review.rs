@@ -27,6 +27,7 @@ pub(super) struct Inspector {
     pub selection: Option<TextRange>,
     drag_from: Option<GridPoint>,
     search: Option<Matches>,
+    focus_search: bool,
     clipboard: Option<String>,
     error: Option<&'static str>,
 }
@@ -77,11 +78,13 @@ impl Inspector {
         app: &AndroidApp,
         tab: TabId,
         control: Arc<TerminalControl>,
+        focus_search: bool,
     ) {
         if self.active() || self.busy() {
             return;
         }
         self.owner = Some(tab);
+        self.focus_search = focus_search;
         let (reply, receiver) = oneshot::channel();
         self.job = Some(receiver);
         let waker = app.create_waker();
@@ -154,6 +157,9 @@ impl Inspector {
             }
             return;
         };
+        if std::mem::take(&mut self.focus_search) {
+            ui.memory_mut(|memory| memory.request_focus(Field::Search.id()));
+        }
         ui.horizontal_wrapped(|ui| {
             let rows = self
                 .frame
