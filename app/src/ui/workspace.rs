@@ -17,6 +17,7 @@ use crate::{
         terminal::{
             Phase,
             android_input::{Level, Modifier},
+            font::FontProfile,
         },
         workspace::{OpenError, TabState},
     },
@@ -242,8 +243,16 @@ impl WorkspaceUi {
         let scale = ui.pixels_per_point();
         let a = (bounds.min.to_vec2() * scale).ceil();
         let b = (bounds.max.to_vec2() * scale).floor();
-        self.viewport = (self.client.focused().is_some() && (b - a).min_elem() > 1.0)
-            .then(|| viewport(a, b, scale));
+        self.viewport = (self.client.focused().is_some() && (b - a).min_elem() > 1.0).then(|| {
+            let profile = self
+                .client
+                .persisted_font
+                .as_ref()
+                .and_then(|stored| stored.as_ref().ok())
+                .copied()
+                .unwrap_or_default();
+            viewport(a, b, scale, profile)
+        });
         if let Some(viewport) = self.viewport.filter(|view| view.dimensions().is_some()) {
             if let Some(frame) = self.review.frame(viewport) {
                 self.review.interact(ui, viewport, &frame);
@@ -686,11 +695,12 @@ impl HostForm {
     }
 }
 
-fn viewport(min: Vec2, max: Vec2, scale: f32) -> TerminalViewport {
+fn viewport(min: Vec2, max: Vec2, scale: f32, profile: FontProfile) -> TerminalViewport {
     TerminalViewport::new(
         [min.x as u32, min.y as u32],
         [(max.x - min.x) as u32, (max.y - min.y) as u32],
         scale,
+        profile,
     )
 }
 

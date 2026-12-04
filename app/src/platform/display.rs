@@ -30,7 +30,7 @@ enum Job {
     Create(u64, NativeWindow, vk::Extent2D, Option<Arc<Context>>),
     Resize(Box<Display>, vk::Extent2D),
     GuiTextures(Box<Display>, TextureSet),
-    Terminal(Box<Display>, TerminalView),
+    Terminal(Box<Display>, Box<TerminalView>),
     Detach(Box<Display>),
     Discard(Box<Display>),
 }
@@ -68,7 +68,7 @@ impl Job {
                 Ok(Completed::Attached(display))
             }
             Self::Terminal(mut display, view) => {
-                display.renderer.prepare_terminal(view)?;
+                display.renderer.prepare_terminal(*view)?;
                 Ok(Completed::Attached(display))
             }
             Self::Detach(display) => Ok(Completed::Detached(display.renderer.detach()?)),
@@ -244,7 +244,7 @@ impl Presentation {
                 app,
                 state,
                 state.generation,
-                Job::Terminal(old, view.clone()),
+                Job::Terminal(old, Box::new(view.clone())),
             ) {
                 self.prepared = Some(paint);
             }

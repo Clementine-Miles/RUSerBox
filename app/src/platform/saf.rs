@@ -15,6 +15,7 @@ pub enum SafError {
     Denied,
     Unavailable,
     InvalidRequest,
+    #[cfg(target_os = "android")]
     MissingName,
 }
 
@@ -255,7 +256,7 @@ mod tests {
     fn document_request_is_bounded_and_stale_descriptors_are_closed() {
         let queue = Queue::new();
         let (cancelled, _) = queue.start().unwrap();
-        assert_eq!(queue.start().unwrap_err(), SafError::Busy);
+        assert!(matches!(queue.start(), Err(SafError::Busy)));
         assert!(queue.take(cancelled).is_some());
         let (current, result) = queue.start().unwrap();
         assert_ne!(cancelled, current);
@@ -266,6 +267,8 @@ mod tests {
             cancelled,
             Ok(Document {
                 descriptor: fd.into(),
+                #[cfg(target_os = "android")]
+                name: None,
             }),
         );
         assert_eq!(peer.read(&mut [0]).unwrap(), 0);
@@ -276,6 +279,24 @@ mod tests {
         ));
 
         let (current, result) = queue.start().unwrap();
+        let (fd, mut peer) = UnixStream::pair().unwrap();
+        peer.set_nonblocking(true).unwrap();
+        queue.deliver(
+            current,
+            Ok(Document {
+                descriptor: fd.into(),
+                #[cfg(target_os = "android")]
+                name: None,
+            }),
+        );
+        assert_eq!(
+            peer.read(&mut [0]).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        drop(result.blocking_recv().unwrap().unwrap().descriptor);
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+
+        let (current, result) = queue.start().unwrap();
         drop(result);
         let (fd, mut peer) = UnixStream::pair().unwrap();
         peer.set_nonblocking(true).unwrap();
@@ -283,6 +304,8 @@ mod tests {
             current,
             Ok(Document {
                 descriptor: fd.into(),
+                #[cfg(target_os = "android")]
+                name: None,
             }),
         );
         assert_eq!(peer.read(&mut [0]).unwrap(), 0);

@@ -18,6 +18,7 @@ use crate::{
     services::{
         hosts::{self, HostPage, NewHost, ResolvedLogin, SavedHost},
         preferences,
+        terminal::font::FontProfile,
         workspace::Program,
     },
     theme::Theme,
@@ -29,15 +30,21 @@ pub(super) enum Work {
     ForgetPassword(SavedHost),
     Connect(SavedHost, Option<Zeroizing<String>>, Program),
     SaveAppearance(Theme),
+    SaveTerminalFont(FontProfile),
     ReloadAfterRestore,
 }
 
 pub(super) enum Update {
-    Opened(Arc<ClientStore>, Result<Theme, String>),
+    Opened(
+        Arc<ClientStore>,
+        Result<Theme, String>,
+        Result<FontProfile, String>,
+    ),
     List(HostPage),
     HostUpdated(SavedHost),
     Connect(String, Box<ResolvedLogin>, Program),
     AppearanceSaved(Theme),
+    TerminalFontSaved(FontProfile),
     Reloaded(HostPage, Result<Theme, String>),
 }
 
@@ -90,7 +97,8 @@ impl Repository {
             opened
                 .map(|store| {
                     let appearance = preferences::load(&store);
-                    Update::Opened(Arc::new(store), appearance)
+                    let font = preferences::terminal_font::load(&store);
+                    Update::Opened(Arc::new(store), appearance, font)
                 })
                 .map_err(|error| format!("Client storage unavailable: {error}"))
         });
@@ -114,6 +122,8 @@ impl Repository {
             Work::SaveAppearance(theme) => {
                 preferences::save(&store, theme).map(|()| Update::AppearanceSaved(theme))
             }
+            Work::SaveTerminalFont(font) => preferences::terminal_font::save(&store, font)
+                .map(|()| Update::TerminalFontSaved(font)),
             Work::ReloadAfterRestore => hosts::page(&store, None)
                 .map(|page| Update::Reloaded(page, preferences::load(&store))),
         });

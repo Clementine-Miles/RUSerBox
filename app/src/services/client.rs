@@ -30,7 +30,10 @@ use storage::{Repository, Update, Work};
 
 use super::{
     hosts::{HostPage, NewHost, SavedHost},
-    terminal::{InteractionError, Phase, Snapshot, TerminalControl, android_input::KeyModifiers},
+    terminal::{
+        InteractionError, Phase, Snapshot, TerminalControl, android_input::KeyModifiers,
+        font::FontProfile,
+    },
     workspace::{OpenTab, Program, TabId, TabState, Workspace},
 };
 
@@ -62,6 +65,7 @@ pub(crate) struct Client {
     pub hosts: HostPage,
     pub updated_host: Option<SavedHost>,
     pub persisted_theme: Option<Result<Theme, String>>,
+    pub persisted_font: Option<Result<FontProfile, String>>,
     restored_theme: Option<Theme>,
     workspace: Option<Workspace>,
     tabs: BTreeMap<TabId, Tab>,
@@ -151,6 +155,7 @@ impl Client {
             hosts: HostPage::default(),
             updated_host: None,
             persisted_theme: None,
+            persisted_font: None,
             restored_theme: None,
             workspace: None,
             tabs: BTreeMap::new(),
@@ -205,6 +210,10 @@ impl Client {
         self.submit(Work::SaveAppearance(theme));
     }
 
+    pub fn save_terminal_font(&mut self, font: FontProfile) {
+        self.submit(Work::SaveTerminalFont(font));
+    }
+
     pub fn connect_saved(
         &mut self,
         host: SavedHost,
@@ -227,10 +236,11 @@ impl Client {
 
         if let Some(result) = self.repository.take() {
             match result {
-                Ok(Update::Opened(store, appearance)) => {
+                Ok(Update::Opened(store, appearance, font)) => {
                     let (factory, prompts) = super::connection_factory(store.clone());
                     self.repository.store = Some(store);
                     self.persisted_theme = Some(appearance);
+                    self.persisted_font = Some(font);
                     self.start_workspace(factory, prompts);
                     self.load_hosts(None);
                 }
@@ -245,6 +255,7 @@ impl Client {
                     self.open_tab(name, tab);
                 }
                 Ok(Update::AppearanceSaved(theme)) => self.persisted_theme = Some(Ok(theme)),
+                Ok(Update::TerminalFontSaved(font)) => self.persisted_font = Some(Ok(font)),
                 Ok(Update::Reloaded(page, appearance)) => {
                     self.hosts = page;
                     if self.persisted_theme.as_ref() != Some(&appearance) {

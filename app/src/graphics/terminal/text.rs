@@ -7,16 +7,19 @@ use ruserbox_fonts::{FontFace, GlyphId, GlyphScaler, OutlineScale, RunDirection,
 
 use super::{FIELD_RANGE, MAX_OUTLINE_EDGES, OUTLINE_PPEM, TILE};
 use crate::graphics::context::Result;
+use crate::services::terminal::font::TerminalFont;
 
-const BUNDLED: &[u8] =
-    include_bytes!("../../../../assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf");
-const MAX_CLUSTERS: usize = 2048;
+const BUNDLED: [&[u8]; 2] = [
+    include_bytes!("../../../../assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf"),
+    include_bytes!("../../../../assets/fonts/HackNerdFontMono-Regular.ttf"),
+];
+const MAX_CLUSTERS_PER_FONT: usize = 1024;
 const MAX_GLYPHS_PER_CLUSTER: usize = 12;
 
 #[cfg(target_os = "android")]
 const MAX_FALLBACK_BYTES: usize = 64 * 1024 * 1024;
 #[cfg(target_os = "android")]
-const MAX_FACES: usize = 6;
+const MAX_FALLBACK_FACES: usize = 5;
 
 #[cfg(target_os = "android")]
 thread_local! {
@@ -26,6 +29,9 @@ thread_local! {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Glyph {
+    // A position in `Fonts::faces` identifies the file, collection index,
+    // and variation coordinates for this renderer's lifetime. The atlas
+    // uses one fixed unhinted size and field configuration for every face.
     pub face: u8,
     pub id: u32,
 }
@@ -91,7 +97,7 @@ impl Face {
 
 pub(super) struct Fonts {
     faces: Vec<Face>,
-    clusters: HashMap<Box<str>, Arc<[Positioned]>>,
+    clusters: [ShapedClusters; BUNDLED.len()],
     #[cfg(target_os = "android")]
     fallback: Vec<crate::AndroidFont>,
     #[cfg(target_os = "android")]
@@ -100,11 +106,17 @@ pub(super) struct Fonts {
     fallback_bytes: usize,
 }
 
+type ShapedClusters = HashMap<Box<str>, Arc<[Positioned]>>;
+
 impl Fonts {
     pub fn new() -> Result<Self> {
+        let faces = BUNDLED
+            .into_iter()
+            .map(|data| Face::new(FontFace::new(data, 0)?))
+            .collect::<Result<_>>()?;
         Ok(Self {
-            faces: vec![Face::new(FontFace::new(BUNDLED, 0)?)?],
-            clusters: HashMap::new(),
+            faces,
+            clusters: Default::default(),
             #[cfg(target_os = "android")]
             fallback: Vec::new(),
             #[cfg(target_os = "android")]
@@ -114,24 +126,28 @@ impl Fonts {
         })
     }
 
-    pub fn shape(&mut self, cluster: &str) -> Arc<[Positioned]> {
-        if let Some(run) = self.clusters.get(cluster) {
+    pub fn shape(&mut self, font: TerminalFont, cluster: &str) -> Arc<[Positioned]> {
+        let index = match font {
+            TerminalFont::JetBrainsMono => 0,
+            TerminalFont::Hack => 1,
+        };
+        if let Some(run) = self.clusters[index].get(cluster) {
             return run.clone();
         }
-        let primary = &self.faces[0];
-        let mut run = primary.shape(0, cluster);
+        let mut run = self.faces[index].shape(index as u8, cluster);
         #[cfg(target_os = "android")]
         if run.is_none() {
             run = self.fallback(cluster);
         }
         if run.is_none() {
-            run = self.faces[0].shape(0, "□");
+            run = self.faces[index].shape(index as u8, "□");
         }
         let run = run.unwrap_or_default();
-        if self.clusters.len() == MAX_CLUSTERS {
-            self.clusters.clear();
+        let clusters = &mut self.clusters[index];
+        if clusters.len() == MAX_CLUSTERS_PER_FONT {
+            clusters.clear();
         }
-        self.clusters.insert(cluster.into(), run.clone());
+        clusters.insert(cluster.into(), run.clone());
         run
     }
 
@@ -148,9 +164,10 @@ impl Fonts {
             .iter()
             .position(|saved| saved.same_face(&font))
         {
-            return self.faces[index + 1].shape((index + 1) as u8, cluster);
+            let index = index + BUNDLED.len();
+            return self.faces[index].shape(index as u8, cluster);
         }
-        if self.faces.len() >= MAX_FACES {
+        if self.fallback.len() >= MAX_FALLBACK_FACES {
             return None;
         }
         let (data, bytes) = match self.fallback_files.get(font.path()) {
@@ -235,4 +252,23 @@ pub(super) struct Segment {
     // Internal subdivision vertices have no tangent extension.
     pub tangents: [f32; 4],
     pub channels: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracks_bundled_faces_separately_in_the_same_cache() {
+        let mut fonts = Fonts::new().unwrap();
+        let jetbrains = fonts.shape(TerminalFont::JetBrainsMono, "A");
+        let hack = fonts.shape(TerminalFont::Hack, "A");
+        assert_ne!(jetbrains[0].glyph.face, hack[0].glyph.face);
+        assert!(fonts.outline(jetbrains[0].glyph).is_some());
+        assert!(fonts.outline(hack[0].glyph).is_some());
+        assert!(Arc::ptr_eq(
+            &jetbrains,
+            &fonts.shape(TerminalFont::JetBrainsMono, "A")
+        ));
+    }
 }

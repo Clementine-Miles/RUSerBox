@@ -103,7 +103,7 @@ impl Cache {
             for cell in row.iter().take(columns) {
                 if cell.width() != 0 && !cell.rendition().hidden && !cell.text().trim().is_empty() {
                     runs.entry(cell.text()).or_insert_with(|| {
-                        let run = self.fonts.shape(cell.text());
+                        let run = self.fonts.shape(viewport.font, cell.text());
                         for glyph in &*run {
                             self.slots.get(glyph.glyph);
                         }
@@ -295,7 +295,7 @@ mod tests {
         let mut cache = Cache::new().unwrap();
         let mut terminal = Terminal::new(Dimensions::new(1, 2).unwrap());
         terminal.feed(b"\x1b[38;2;1;2;3;48;2;4;5;6mX\x1b[1;1H", |_| {});
-        let viewport = TerminalViewport::new([4, 5], [20, 20], 1.0);
+        let viewport = TerminalViewport::new([4, 5], [20, 20], 1.0, Default::default());
         let [cw, ch] = viewport.cell.map(|pixels| pixels as f32);
         let palette = Theme::default().resolve(Brightness::Dark);
         let foreground = [1, 2, 3];

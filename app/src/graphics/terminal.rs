@@ -5,7 +5,13 @@ use ash::vk;
 use ruserbox_terminal::{Dimensions, TextRange};
 
 use super::context::{Context, Result};
-use crate::{services::terminal::Snapshot, theme::Palette};
+use crate::{
+    services::terminal::{
+        Snapshot,
+        font::{FontProfile, TerminalFont},
+    },
+    theme::Palette,
+};
 
 mod atlas;
 mod gpu;
@@ -28,16 +34,28 @@ pub(crate) struct TerminalViewport {
     pub extent: [u32; 2],
     pub ppem: u32,
     pub cell: [u32; 2],
+    pub font: TerminalFont,
 }
 
 impl TerminalViewport {
-    pub fn new(origin: [u32; 2], extent: [u32; 2], pixels_per_point: f32) -> Self {
-        let ppem = (16.0 * pixels_per_point.clamp(0.75, 5.0)).round() as u32;
+    pub fn new(
+        origin: [u32; 2],
+        extent: [u32; 2],
+        pixels_per_point: f32,
+        profile: FontProfile,
+    ) -> Self {
+        let points = profile.size.clamp(
+            *FontProfile::SIZE_RANGE.start(),
+            *FontProfile::SIZE_RANGE.end(),
+        );
+        let ppem = (f32::from(points) * pixels_per_point.clamp(0.75, 5.0)).round() as u32;
+        let ppem = ppem.max(1);
         Self {
             origin,
             extent,
             ppem,
             cell: [(ppem * 3 + 2) / 5, (ppem * 5).div_ceil(4)],
+            font: profile.family,
         }
     }
 

@@ -15,7 +15,10 @@ use crate::{
         terminal::TerminalView,
     },
     platform::ime::android::{Editor, copy_clipboard, read_clipboard},
-    services::client::{Client, FileSource},
+    services::{
+        client::{Client, FileSource},
+        terminal::font::{FontProfile, TerminalFont},
+    },
     theme::{Accent, Brightness, Contrast, Family, Mode, Rgb, Surfaces, Theme},
 };
 
@@ -61,6 +64,7 @@ pub(crate) struct AppUi {
     selection: [usize; 2],
     composing: bool,
     theme: Theme,
+    font_draft: Option<FontProfile>,
     appearance_loaded: bool,
     started: Instant,
     next_repaint: Option<Instant>,
@@ -102,6 +106,7 @@ impl AppUi {
             selection: [0; 2],
             composing: false,
             theme: Theme::default(),
+            font_draft: None,
             appearance_loaded: false,
             started: Instant::now(),
             next_repaint: None,
@@ -450,7 +455,11 @@ impl AppUi {
                         Page::Machines => self.workspace.machines(ui, app),
                         Page::Workspace => self.workspace.terminal(ui, app, palette),
                         Page::Settings => {
-                            appearance(ui, app, &mut self.theme, &mut self.workspace.client)
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                appearance(ui, app, &mut self.theme, &mut self.workspace.client);
+                                ui.separator();
+                                terminal_font(ui, &mut self.font_draft, &mut self.workspace.client);
+                            });
                         }
                     },
                 }
@@ -620,6 +629,39 @@ fn choice<T: Copy + PartialEq, const N: usize>(
 ) {
     for (option, label) in options {
         ui.selectable_value(value, option, label);
+    }
+}
+
+fn terminal_font(ui: &mut Ui, draft: &mut Option<FontProfile>, client: &mut Client) {
+    ui.heading("Terminal font");
+    let persisted = match &client.persisted_font {
+        Some(Ok(profile)) => *profile,
+        Some(Err(error)) => {
+            ui.label(error);
+            return;
+        }
+        None => return,
+    };
+    let draft = draft.get_or_insert(persisted);
+    ui.horizontal_wrapped(|ui| {
+        choice(
+            ui,
+            &mut draft.family,
+            [
+                (TerminalFont::JetBrainsMono, "JetBrains Mono"),
+                (TerminalFont::Hack, "Hack"),
+            ],
+        );
+    });
+    ui.add(egui::Slider::new(&mut draft.size, FontProfile::SIZE_RANGE).text("Size"));
+    if ui
+        .add_enabled(
+            *draft != persisted && !client.storage_busy(),
+            Button::new("Save terminal font"),
+        )
+        .clicked()
+    {
+        client.save_terminal_font(*draft);
     }
 }
 

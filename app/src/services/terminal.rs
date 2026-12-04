@@ -21,6 +21,8 @@ use tokio::{
 
 #[cfg(target_os = "android")]
 pub(crate) mod android_input;
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub(crate) mod font;
 
 const INPUT_QUEUE: usize = 16;
 const ACTION_QUEUE: usize = 4;

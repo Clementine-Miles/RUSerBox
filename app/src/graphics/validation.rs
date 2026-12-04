@@ -310,7 +310,7 @@ fn terminal_overlay(window: &TestWindow, renderer: &mut Renderer, extent: vk::Ex
 
     let ctx = egui::Context::default();
     let mut textures = GuiTextures::default();
-    let viewport = TerminalViewport::new([4, 4], [52, 40], 1.0);
+    let viewport = TerminalViewport::new([4, 4], [52, 40], 1.0, Default::default());
     let palette = Theme::default().resolve(Brightness::Dark);
     let mut terminal = Terminal::new(Dimensions::new(2, 5).unwrap());
     terminal.feed(
