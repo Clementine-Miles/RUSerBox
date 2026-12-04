@@ -8,7 +8,7 @@ use crate::services::{
     zellij::Binary,
 };
 
-use super::{Field, HostForm, Page, WorkspaceUi};
+use super::{Field, HostForm, Page, TerminalLaunch, WorkspaceUi};
 
 impl WorkspaceUi {
     pub fn machines(&mut self, ui: &mut Ui, app: &AndroidApp) {
@@ -340,32 +340,56 @@ impl HostForm {
     }
 
     fn program_fields(&mut self, ui: &mut Ui) {
-        ui.checkbox(&mut self.zellij, "Remote Zellij");
-        if self.zellij {
-            input(ui, Field::Session, &mut self.session, "Session name");
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.launch, TerminalLaunch::Shell, "Shell");
+            ui.selectable_value(
+                &mut self.launch,
+                TerminalLaunch::AttachZellij,
+                "Attach to Zellij",
+            );
+            ui.selectable_value(
+                &mut self.launch,
+                TerminalLaunch::CreateZellij,
+                "Attach or create Zellij",
+            );
+        });
+        if self.launch == TerminalLaunch::Shell {
+            return;
+        }
+        input(ui, Field::Session, &mut self.session, "Session name");
+        input(
+            ui,
+            Field::Executable,
+            &mut self.executable,
+            "Zellij absolute path",
+        );
+        if self.launch == TerminalLaunch::CreateZellij {
             input(
                 ui,
-                Field::Executable,
-                &mut self.executable,
-                "Zellij absolute path",
+                Field::WorkingDirectory,
+                &mut self.working_directory,
+                "Working directory (optional absolute path)",
             );
         }
     }
 
     fn program(&self) -> Result<Program, &'static str> {
-        if !self.zellij {
-            return Ok(Program::Shell);
-        }
+        let mode = match self.launch {
+            TerminalLaunch::Shell => return Ok(Program::Shell),
+            TerminalLaunch::AttachZellij => ZellijMode::Existing,
+            TerminalLaunch::CreateZellij => ZellijMode::CreateIfAbsent {
+                working_directory: (!self.working_directory.is_empty())
+                    .then(|| self.working_directory.clone()),
+            },
+        };
         if self.session.trim().is_empty() {
             return Err("Enter a Zellij session name");
         }
         Ok(Program::Zellij {
             binary: Binary::at(self.executable.trim().to_owned())
                 .map_err(|_| "Enter an absolute path ending in /zellij")?,
-            name: self.session.trim().to_owned(),
-            mode: ZellijMode::CreateIfAbsent {
-                working_directory: None,
-            },
+            name: self.session.clone(),
+            mode,
         })
     }
 

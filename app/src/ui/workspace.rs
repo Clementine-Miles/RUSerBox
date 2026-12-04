@@ -56,9 +56,17 @@ struct HostForm {
     user: String,
     password: Zeroizing<String>,
     jumps: Vec<(String, String)>,
-    zellij: bool,
+    launch: TerminalLaunch,
     session: String,
     executable: String,
+    working_directory: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TerminalLaunch {
+    Shell,
+    AttachZellij,
+    CreateZellij,
 }
 
 impl WorkspaceUi {
@@ -74,9 +82,10 @@ impl WorkspaceUi {
                 user: String::new(),
                 password: Zeroizing::new(String::new()),
                 jumps: Vec::new(),
-                zellij: false,
+                launch: TerminalLaunch::Shell,
                 session: String::new(),
                 executable: "/usr/bin/zellij".into(),
+                working_directory: String::new(),
             },
             selected_host: None,
             use_remembered_password: true,
@@ -477,7 +486,7 @@ impl WorkspaceUi {
                 let id = ctx.memory(|memory| memory.focused())?;
                 Field::ALL
                     .into_iter()
-                    .find(|field| field.id() == id)
+                    .find(|field| field.id() == id && self.form.has_field(*field))
                     .map(Target::Field)
             }
             Page::Workspace if self.review.active() && self.review.ready() => ctx
@@ -599,11 +608,12 @@ pub(super) enum Field {
     Password,
     Session,
     Executable,
+    WorkingDirectory,
     Search,
 }
 
 impl Field {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Name,
         Self::Host,
         Self::Port,
@@ -611,6 +621,7 @@ impl Field {
         Self::Password,
         Self::Session,
         Self::Executable,
+        Self::WorkingDirectory,
     ];
 
     fn id(self) -> Id {
@@ -631,13 +642,21 @@ impl Field {
             Self::Port => 5,
             Self::Name | Self::User | Self::Session => 128,
             Self::Password => 2048,
-            Self::Executable => 1024,
+            Self::Executable | Self::WorkingDirectory => 1024,
             Self::Search => ruserbox_terminal::MAX_SEARCH_BYTES / 4,
         }
     }
 }
 
 impl HostForm {
+    fn has_field(&self, field: Field) -> bool {
+        match field {
+            Field::Session | Field::Executable => self.launch != TerminalLaunch::Shell,
+            Field::WorkingDirectory => self.launch == TerminalLaunch::CreateZellij,
+            _ => true,
+        }
+    }
+
     fn text(&self, field: Field) -> &str {
         match field {
             Field::Name => &self.name,
@@ -647,6 +666,7 @@ impl HostForm {
             Field::Password => &self.password,
             Field::Session => &self.session,
             Field::Executable => &self.executable,
+            Field::WorkingDirectory => &self.working_directory,
             Field::Search => unreachable!("search belongs to the terminal review"),
         }
     }
@@ -660,6 +680,7 @@ impl HostForm {
             Field::Password => self.password = Zeroizing::new(text),
             Field::Session => self.session = text,
             Field::Executable => self.executable = text,
+            Field::WorkingDirectory => self.working_directory = text,
             Field::Search => unreachable!("search belongs to the terminal review"),
         }
     }
