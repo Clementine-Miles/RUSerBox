@@ -38,7 +38,7 @@ def verify(apk):
     require("native-code: 'arm64-v8a'" in badging, "Expected arm64-v8a")
     require("launchable-activity: name='tech.lolli.toolbox.NativeClientActivity'" in badging, "Unexpected launcher")
     manifest = output(aapt, "dump", "xmltree", "--file", "AndroidManifest.xml", apk)
-    for field, value in [("minSdkVersion", "33"), ("targetSdkVersion", "36"), ("allowBackup", "false")]:
+    for field, value in [("minSdkVersion", pins["min_sdk"]), ("targetSdkVersion", pins["target_sdk"]), ("allowBackup", "false")]:
         require(re.search(rf"android:{field}\(0x[\da-f]+\)={value}$", manifest, re.M), f"Incorrect {field}")
     has_saf = int(package[1]) >= 193205
     has_editor = int(package[1]) >= 193211

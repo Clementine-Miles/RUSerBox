@@ -62,17 +62,17 @@ jobs:
           java-version: ${{ steps.jdk.outputs.version }}
       - name: Install the native build tools
         run: |
-          pins="$(python3 scripts/native_toolchain.py compile_sdk ndk_compat_sdk build_tools ndk cargo_apk2 cargo_ndk)"
-          read -r compile_sdk ndk_compat_sdk build_tools ndk cargo_apk2 cargo_ndk <<< "$pins"
+          pins="$(python3 scripts/native_toolchain.py compile_sdk ndk_compat_sdk build_tools ndk cargo_apk2 cargo_ndk rust_android_target)"
+          read -r compile_sdk ndk_compat_sdk build_tools ndk cargo_apk2 cargo_ndk android_target <<< "$pins"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-$compile_sdk" "platforms;android-$ndk_compat_sdk" \
             "build-tools;$build_tools" "ndk;$ndk"
           printf 'ANDROID_NDK_HOME=%s\n' "$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
-          rustup target add aarch64-linux-android
+          rustup target add "$android_target"
           cargo install --locked --version "=$cargo_apk2" cargo-apk2
           cargo install --locked --version "=$cargo_ndk" cargo-ndk
           # The offline build also compiles build scripts and proc macros on the runner.
-          cargo fetch --locked --target host-tuple --target aarch64-linux-android
+          cargo fetch --locked --target host-tuple --target "$android_target"
       - name: Check and package the native app
         run: |
           scripts/build-native-apk.sh check

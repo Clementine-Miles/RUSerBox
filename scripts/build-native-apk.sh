@@ -6,8 +6,8 @@ cd -- "$repo_dir"
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK directory}"
 : "${JAVA_HOME:?Set JAVA_HOME to the JDK directory}"
 
-toolchain="$(python3 scripts/native_toolchain.py build_tools ndk)"
-read -r build_tools ndk_version <<< "$toolchain"
+toolchain="$(python3 scripts/native_toolchain.py build_tools ndk android_abi min_sdk)"
+read -r build_tools ndk_version android_abi min_sdk <<< "$toolchain"
 export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/$ndk_version}"
 # cargo-ndk prefers HOME and cargo-apk2's ndk-build2 prefers ROOT.
 export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
@@ -19,7 +19,7 @@ export CARGO_NET_OFFLINE=true
 
 case "${1:-debug}" in
     check)
-        cargo ndk -t arm64-v8a --platform 33 clippy --locked --manifest-path app/Cargo.toml -- -D warnings
+        cargo ndk -t "$android_abi" --platform "$min_sdk" clippy --locked --manifest-path app/Cargo.toml -- -D warnings
         exit
         ;;
     debug)
