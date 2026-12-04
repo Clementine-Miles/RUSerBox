@@ -2,7 +2,7 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -19,6 +19,7 @@ use zeroize::Zeroizing;
 
 use crate::theme::Theme;
 
+mod lifecycle;
 mod storage;
 
 use storage::{Repository, Update, Work};
@@ -88,19 +89,24 @@ impl Drop for Tab {
 
 struct Repaint {
     dirty: AtomicBool,
-    waker: AndroidAppWaker,
+    waker: Mutex<Option<AndroidAppWaker>>,
 }
 
 impl Repaint {
     fn signal(&self) {
-        if !self.dirty.swap(true, Ordering::Release) {
-            self.waker.wake();
+        if !self.dirty.swap(true, Ordering::Release)
+            && let Some(waker) = &*self.waker.lock().expect("repaint waker lock")
+        {
+            waker.wake();
         }
     }
 }
 
 impl Client {
     pub fn new(app: &AndroidApp) -> std::io::Result<Self> {
+        if let Some(client) = Self::resume_recreated(app) {
+            return Ok(client);
+        }
         static RUNTIME: OnceLock<Runtime> = OnceLock::new();
         // One runtime for the process, including across window and Activity lifetimes.
         // NativeActivity creates the client on one application thread at a time.
@@ -116,7 +122,7 @@ impl Client {
         };
         let repaint = Arc::new(Repaint {
             dirty: AtomicBool::new(false),
-            waker: app.create_waker(),
+            waker: Mutex::new(Some(app.create_waker())),
         });
         let (prompt_sink, prompts) = mpsc::channel(1);
         let mut client = Self {
@@ -139,6 +145,10 @@ impl Client {
         };
         client.unlock_storage(app);
         Ok(client)
+    }
+
+    pub(crate) fn runtime(&self) -> &tokio::runtime::Handle {
+        self.executor.handle()
     }
 
     pub fn unlock_storage(&mut self, app: &AndroidApp) {

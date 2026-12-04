@@ -47,6 +47,7 @@ fn android_main(app: android_activity::AndroidApp) {
     };
     let mut timeout = None;
     let mut running = true;
+    let mut recreating = false;
     while running {
         app.poll_events(timeout, |event| match event {
             PollEvent::Main(MainEvent::InitWindow { .. }) => {
@@ -97,7 +98,10 @@ fn android_main(app: android_activity::AndroidApp) {
                     }) {}
                 }
             }
-            PollEvent::Main(MainEvent::Destroy) => running = false,
+            PollEvent::Main(MainEvent::Destroy) => {
+                recreating = changing_configurations(&app);
+                running = false;
+            }
             _ => {}
         });
         if running {
@@ -107,6 +111,25 @@ fn android_main(app: android_activity::AndroidApp) {
             timeout = presentation.step(&app, &mut state, &mut ui);
         }
     }
+    if recreating {
+        ui.retain_for_recreation(&app);
+    }
+}
+
+#[cfg(target_os = "android")]
+fn changing_configurations(app: &android_activity::AndroidApp) -> bool {
+    use jni::{jni_sig, jni_str};
+
+    platform::jni_activity::call(app, |env, activity| {
+        env.call_method(
+            activity,
+            jni_str!("isChangingConfigurations"),
+            jni_sig!(() -> boolean),
+            &[],
+        )?
+        .z()
+    })
+    .unwrap_or(false)
 }
 
 #[cfg(target_os = "android")]

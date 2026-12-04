@@ -57,12 +57,16 @@ impl AppUi {
                 style.spacing.interact_size.y = 42.0;
             });
         }
+        let mut workspace = WorkspaceUi::new(app)?;
+        if workspace.client.focused().is_some() {
+            workspace.page = Page::Workspace;
+        }
         Ok(Self {
             context,
             textures: GuiTextures::default(),
             frame: None,
             pointer: pointer::Pointer::default(),
-            workspace: WorkspaceUi::new(app)?,
+            workspace,
             keyboard: keyboard::Keyboard::default(),
             editor: Editor::default(),
             edit_target: None,
@@ -74,6 +78,11 @@ impl AppUi {
             next_repaint: None,
             focused: true,
         })
+    }
+
+    pub(crate) fn retain_for_recreation(mut self, app: &AndroidApp) {
+        self.suspend(app);
+        self.workspace.client.retain_for_recreation();
     }
 
     pub fn invalidate(&mut self) {
