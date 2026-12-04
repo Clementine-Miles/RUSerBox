@@ -26,9 +26,9 @@ SFTP v3 runs on its own verified connection. The raw `russh-sftp` API bounds inc
 
 Uploads use an exclusive sibling file with mode 0600. Create-only publication requires `hardlink@openssh.com`, and confirmed replacement requires `posix-rename@openssh.com`. When the server supports `fsync@openssh.com`, the client requests it before closing the file. Replacement publishes the staged inode and its mode. Preserving the destination's owner, links and other metadata remains part of the remote editor compatibility work.
 
-The Android file workspace lists directories, creates new files through upload, downloads regular files, and deletes individual files or empty directories with confirmation. It keeps up to 2,048 entries within a 512 KiB directory-name budget and limits transfers to 1 GiB. Uploads stream from a user-selected SAF descriptor. Downloads stage in private storage before Android opens a destination. A provider write failure can leave a partial destination.
+The Android file workspace lists directories, creates empty files and directories, downloads regular files, and deletes individual files or empty directories with confirmation. It keeps up to 2,048 entries within a 512 KiB directory-name budget and limits transfers to 1 GiB. Uploads stream from a user-selected SAF descriptor. Downloads stage in private storage before Android opens a destination. A provider write failure can leave a partial destination.
 
-The caller cancels an upload through its transfer token and awaits the outcome so the verified connection can close and remove staging. Lost connections can leave a reported staging path or an uncertain publish result. Reconcile the remote file before retrying. The Android workspace exposes create-only uploads. Replacement, remote editing, privileged operations and SCP remain outside its current operation set.
+The caller cancels an upload through its transfer token and awaits the outcome so the verified connection can close and remove staging. Lost connections can leave a reported staging path or an uncertain publish result. Reconcile the remote file before retrying. The editor reads UTF-8 text up to 4,096 UTF-16 units and saves changes under a new filename through create-only publication. The source file stays intact. In-place replacement, privileged operations and SCP remain outside the Android workspace’s current operation set.
 
 ## Trust and authentication
 
@@ -58,4 +58,4 @@ SOCKS5 supports IPv4, IPv6 and proxy-resolved hostnames. A username/password con
 
 The factory can also open an explicitly addressed `direct-tcpip` channel on a new verified route. The owner relays a caller-provided stream with bounded buffers and independent half-closes. Cancellation ends the SSH attempt. After both EOFs, the relay waits for the peer's channel close within the connection policy deadline so that queued data can drain.
 
-Connection reuse, multiple authentication methods per login, local listeners, remote forwarding, trust replacement UI and Monitor fallback have separate gates. Migration of alternate jump candidates and local-process ProxyCommand profiles also remains open.
+Connection reuse, multiple authentication methods per login, listener controls, remote forwarding, trust replacement UI and Monitor fallback remain open.

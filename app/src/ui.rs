@@ -30,7 +30,7 @@ pub(crate) mod pointer;
 mod workspace;
 
 use backup::{BackupField, BackupUi};
-use files::FilesPane;
+use files::{FilesField, FilesPane};
 use monitor::{MonitorField, MonitorUi};
 use workspace::{Field, Page, Target, WorkspaceUi};
 
@@ -44,6 +44,7 @@ enum Pane {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EditorTarget {
     Backup(BackupField),
+    Files(FilesField),
     Workspace(Target),
     Monitor(MonitorField),
 }
@@ -168,6 +169,10 @@ impl AppUi {
                 EditorTarget::Backup(field) => {
                     self.backup.apply_editor(&self.context, field, event)
                 }
+                EditorTarget::Files(field) => self
+                    .files
+                    .as_mut()
+                    .is_some_and(|files| files.apply_editor(&self.context, field, event)),
                 EditorTarget::Workspace(target) => {
                     self.workspace.apply_editor(&self.context, target, event)
                 }
@@ -211,7 +216,11 @@ impl AppUi {
                     .backup
                     .editor_field(&self.context)
                     .map(EditorTarget::Backup),
-                Some(Pane::Files) => None,
+                Some(Pane::Files) => self
+                    .files
+                    .as_ref()
+                    .and_then(|files| files.editor_field(&self.context))
+                    .map(EditorTarget::Files),
                 Some(Pane::Monitor) => self
                     .monitor
                     .editor_field(&self.context)
@@ -235,14 +244,17 @@ impl AppUi {
                     self.editor.open(app, 3, 4096, "", [0; 2], Some(terminal))
                 }
                 Some(target) => {
-                    let (mode, limit, text, selection) = text_editor(
+                    let Some((mode, limit, text, selection)) = text_editor(
                         &self.context,
                         &self.workspace,
                         &self.monitor,
                         &self.backup,
+                        self.files.as_ref(),
                         target,
-                    )
-                    .expect("text field");
+                    ) else {
+                        self.editor.close(app);
+                        return;
+                    };
                     self.selection = selection;
                     self.editor.open(app, mode, limit, text, selection, None)
                 }
@@ -263,6 +275,7 @@ impl AppUi {
                     &self.workspace,
                     &self.monitor,
                     &self.backup,
+                    self.files.as_ref(),
                     target,
                 )
             })
@@ -288,6 +301,7 @@ impl AppUi {
                 EditorTarget::Workspace(Target::Field(_))
                     | EditorTarget::Monitor(_)
                     | EditorTarget::Backup(_)
+                    | EditorTarget::Files(_)
             )
         ) && !matches!(
             event.key_code(),
@@ -530,11 +544,16 @@ fn text_editor<'a>(
     workspace: &'a WorkspaceUi,
     monitor: &'a MonitorUi,
     backup: &'a BackupUi,
+    files: Option<&'a FilesPane>,
     target: EditorTarget,
 ) -> Option<(i32, usize, &'a str, [usize; 2])> {
     match target {
         EditorTarget::Backup(field) => {
             let (text, selection) = backup.editor_content(ctx, field);
+            Some((field.mode(), field.limit(), text, selection))
+        }
+        EditorTarget::Files(field) => {
+            let (text, selection) = files?.editor_content(ctx, field)?;
             Some((field.mode(), field.limit(), text, selection))
         }
         EditorTarget::Workspace(Target::Field(field)) => {

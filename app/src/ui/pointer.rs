@@ -54,7 +54,9 @@ impl Pointer {
                     self.pressed = Some((input.pointer_id(), button));
                     button
                 } else {
-                    let Some((id, button)) = self.pressed else { return false };
+                    let Some((id, button)) = self.pressed else {
+                        return false;
+                    };
                     if id != input.pointer_id() {
                         return false;
                     }
@@ -121,5 +123,11 @@ impl Pointer {
 }
 
 fn modifiers(meta: MetaState) -> Modifiers {
-    Modifiers { alt: meta.alt_on(), ctrl: meta.ctrl_on(), shift: meta.shift_on(), mac_cmd: false, command: meta.ctrl_on() }
+    Modifiers {
+        alt: meta.alt_on(),
+        ctrl: meta.ctrl_on(),
+        shift: meta.shift_on(),
+        mac_cmd: false,
+        command: meta.ctrl_on(),
+    }
 }

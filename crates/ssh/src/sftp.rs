@@ -5,7 +5,7 @@ use std::{io, ops::ControlFlow, time::Duration};
 use russh::{Channel, ChannelMsg, client};
 use russh_sftp::{
     client::{Config, RawSftpSession, error::Error as ClientError},
-    protocol::{FileAttributes, OpenFlags, SftpHandle, StatusCode},
+    protocol::{FileAttributes, OpenFlags, SftpHandle, Status, StatusCode},
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
@@ -144,12 +144,31 @@ impl SftpSession {
             cause,
             outcome_uncertain: false,
         })?;
-        let result = if directory {
-            self.request(self.raw.rmdir(path)).await
+        if directory {
+            self.mutation(self.raw.rmdir(path)).await
         } else {
-            self.request(self.raw.remove(path)).await
+            self.mutation(self.raw.remove(path)).await
+        }
+    }
+
+    /// Create a private remote directory. Existing entries are left to the server's MKDIR check.
+    pub async fn make_directory(&mut self, path: &[u8]) -> Result<(), SftpMutationError> {
+        validate_path(path).map_err(|cause| SftpMutationError {
+            cause,
+            outcome_uncertain: false,
+        })?;
+        let attrs = FileAttributes {
+            permissions: Some(0o700),
+            ..FileAttributes::default()
         };
-        match result {
+        self.mutation(self.raw.mkdir(path, attrs)).await
+    }
+
+    async fn mutation(
+        &self,
+        request: impl Future<Output = Result<Status, ClientError>>,
+    ) -> Result<(), SftpMutationError> {
+        match self.request(request).await {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(error @ ClientError::Status(_))) => Err(SftpMutationError {
                 cause: error.into(),

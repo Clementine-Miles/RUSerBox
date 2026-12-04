@@ -29,6 +29,7 @@ final class NativeInput extends View {
     private static final int ENTER = 5;
     private static final int PASSWORD = 2;
     private static final int TERMINAL = 3;
+    private static final int MULTILINE = 4;
     private static final int MAX_TEXT = 4096;
     private static final int MAX_REMOTE_DELETE = 64;
 
@@ -146,11 +147,14 @@ final class NativeInput extends View {
             case 1 -> InputType.TYPE_CLASS_NUMBER;
             case PASSWORD -> InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
             case TERMINAL -> InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+            case MULTILINE -> InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
             default -> InputType.TYPE_CLASS_TEXT;
         };
         info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN
             | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-            | (mode == TERMINAL ? EditorInfo.IME_ACTION_NONE : EditorInfo.IME_ACTION_DONE);
+            | (mode == TERMINAL || mode == MULTILINE
+                ? EditorInfo.IME_ACTION_NONE : EditorInfo.IME_ACTION_DONE);
         info.initialSelStart = Selection.getSelectionStart(connection.buffer);
         info.initialSelEnd = Selection.getSelectionEnd(connection.buffer);
         return connection;
@@ -466,6 +470,9 @@ final class NativeInput extends View {
                 return (action == EditorInfo.IME_ACTION_NONE || action == EditorInfo.IME_ACTION_DONE)
                     && buffer.length() == 0 && publish(ENTER, "", 0, 0, -1, -1);
             }
+            if (mode == MULTILINE && action == EditorInfo.IME_ACTION_NONE) {
+                return commitText("\n", 1);
+            }
             finishComposingText();
             InputMethodManager manager = manager();
             if (manager != null) {
@@ -607,7 +614,8 @@ final class NativeInput extends View {
                     return setSelection(extend ? anchor : next, next);
                 case KeyEvent.KEYCODE_ENTER:
                 case KeyEvent.KEYCODE_NUMPAD_ENTER:
-                    return performEditorAction(EditorInfo.IME_ACTION_DONE);
+                    return mode == MULTILINE
+                        ? commitText("\n", 1) : performEditorAction(EditorInfo.IME_ACTION_DONE);
                 default:
                     return insertKey(event.getUnicodeChar(), first, last);
             }

@@ -9,9 +9,9 @@ use ruserbox_ssh::{
 };
 use tokio::{
     fs::File,
-    io::{AsyncSeekExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncSeekExt, AsyncWriteExt},
     runtime::Handle,
-    sync::{Semaphore, mpsc, watch},
+    sync::{Semaphore, mpsc, oneshot, watch},
     task::JoinHandle,
     time::{Instant, timeout},
 };
@@ -25,6 +25,8 @@ const MAX_PATH_BYTES: usize = 4096;
 const MAX_DIRECTORY_ENTRIES: usize = 2048;
 const MAX_DIRECTORY_NAME_BYTES: usize = 512 * 1024;
 const MAX_TRANSFER_BYTES: u64 = 1024 * 1024 * 1024;
+pub(crate) const MAX_TEXT_UNITS: usize = 4096;
+const MAX_TEXT_BYTES: u64 = (3 * MAX_TEXT_UNITS) as u64;
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(30);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
@@ -57,6 +59,8 @@ pub(crate) enum Phase {
     Downloading,
     SelectDestination,
     SaveDocument,
+    ReadingText,
+    MakingDirectory,
     Removing,
     Ready,
     Closed,
@@ -75,6 +79,19 @@ enum Operation {
         path: Vec<u8>,
         name: Vec<u8>,
         size: Option<u64>,
+    },
+    ReadText {
+        path: Vec<u8>,
+        publish: oneshot::Sender<String>,
+    },
+    WriteNew {
+        directory: Vec<u8>,
+        name: String,
+        text: String,
+    },
+    MakeDirectory {
+        directory: Vec<u8>,
+        path: Vec<u8>,
     },
     Remove {
         path: Vec<u8>,
@@ -190,7 +207,7 @@ impl FileWorkspace {
 
     pub(crate) fn cancellable(&self) -> bool {
         let phase = self.state.borrow().phase;
-        phase != Phase::Removing
+        !matches!(phase, Phase::Removing | Phase::MakingDirectory)
             && (self.pending.is_some() || matches!(phase, Phase::Connecting | Phase::Listing))
     }
 
@@ -240,6 +257,57 @@ impl FileWorkspace {
         }
     }
 
+    pub(crate) fn read_text(
+        &mut self,
+        directory: &Directory,
+        entry: &RemoteEntry,
+    ) -> Result<oneshot::Receiver<String>, String> {
+        if !entry.is_regular() || entry.size.is_some_and(|size| size > MAX_TEXT_BYTES) {
+            return Err("Only small regular UTF-8 files can be edited".into());
+        }
+        let path = child_path(&directory.path, &entry.name)?;
+        let (publish, result) = oneshot::channel();
+        self.enqueue(Operation::ReadText { path, publish })
+            .then_some(result)
+            .ok_or_else(|| "The file connection is busy or closed".into())
+    }
+
+    pub(crate) fn write_new(
+        &mut self,
+        directory: &Directory,
+        name: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        if !self.state.borrow().can_upload {
+            return Err("The server does not offer create-only file publication".into());
+        }
+        validate_new_name(name)?;
+        validate_text(text)?;
+        child_path(&directory.path, name.as_bytes())?;
+        self.enqueue(Operation::WriteNew {
+            directory: directory.path.clone(),
+            name: name.to_owned(),
+            text: text.to_owned(),
+        })
+        .then_some(())
+        .ok_or_else(|| "The file connection is busy or closed".into())
+    }
+
+    pub(crate) fn make_directory(
+        &mut self,
+        directory: &Directory,
+        name: &str,
+    ) -> Result<(), String> {
+        validate_new_name(name)?;
+        let path = child_path(&directory.path, name.as_bytes())?;
+        self.enqueue(Operation::MakeDirectory {
+            directory: directory.path.clone(),
+            path,
+        })
+        .then_some(())
+        .ok_or_else(|| "The file connection is busy or closed".into())
+    }
+
     pub(crate) fn remove(&mut self, directory: &Directory, entry: &RemoteEntry) {
         if let Ok(path) = child_path(&directory.path, &entry.name) {
             self.enqueue(Operation::Remove {
@@ -249,7 +317,7 @@ impl FileWorkspace {
         }
     }
 
-    fn enqueue(&mut self, operation: Operation) {
+    fn enqueue(&mut self, operation: Operation) -> bool {
         if self.ready() {
             let cancel = self.shutdown.child_token();
             if self
@@ -261,8 +329,10 @@ impl FileWorkspace {
                 .is_ok()
             {
                 self.pending = Some(cancel);
+                return true;
             }
         }
+        false
     }
 }
 
@@ -307,6 +377,25 @@ impl Browser {
                 Operation::Upload(parent) => self.upload(&mut session, &parent, &cancel).await,
                 Operation::Download { path, name, size } => {
                     self.download(&mut session, &path, &name, size, &cancel)
+                        .await
+                }
+                Operation::ReadText { path, publish } => self
+                    .read_text(&mut session, &path, &cancel)
+                    .await
+                    .map(|text| {
+                        let _ = publish.send(text);
+                        None
+                    }),
+                Operation::WriteNew {
+                    directory,
+                    name,
+                    text,
+                } => {
+                    self.send_new(&mut session, &directory, &name, text.as_bytes(), &cancel)
+                        .await
+                }
+                Operation::MakeDirectory { directory, path } => {
+                    self.make_directory(&mut session, &directory, &path, &cancel)
                         .await
                 }
                 Operation::Remove { path, directory } => {
@@ -386,8 +475,20 @@ impl Browser {
         let (fd, name) = cancellable(cancel, self.picker.open_named("*/*"))
             .await?
             .map_err(saf_message)?;
+        let source = DocumentIo::new(fd).map_err(document_error)?;
+        self.send_new(session, directory, &name, source, cancel)
+            .await
+    }
+
+    async fn send_new(
+        &self,
+        session: &mut SftpSession,
+        directory: &[u8],
+        name: &str,
+        mut source: impl AsyncRead + Unpin,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, String> {
         let path = child_path(directory, name.as_bytes())?;
-        let mut source = DocumentIo::new(fd).map_err(document_error)?;
         self.phase(Phase::Uploading);
         let result = session
             .upload(
@@ -412,9 +513,50 @@ impl Browser {
             staging_notice(&mut message, error.remaining_staging);
             message
         })?;
-        let mut message = format!("Uploaded {} bytes", receipt.bytes);
+        let mut message = format!("Created remote file ({} bytes)", receipt.bytes);
         staging_notice(&mut message, receipt.remaining_staging);
         self.reload_after_change(session, directory, cancel, &mut message)
+            .await;
+        Ok(Some(message))
+    }
+
+    async fn read_text(
+        &self,
+        session: &mut SftpSession,
+        path: &[u8],
+        cancel: &CancellationToken,
+    ) -> Result<String, String> {
+        self.phase(Phase::ReadingText);
+        let mut data = Vec::new();
+        session
+            .download_cancellable(path, &mut data, MAX_TEXT_BYTES, cancel, |_| ())
+            .await
+            .map_err(|error| error.to_string())?;
+        let text = String::from_utf8(data).map_err(|_| "The remote file is not UTF-8")?;
+        validate_text(&text)?;
+        Ok(text)
+    }
+
+    async fn make_directory(
+        &self,
+        session: &mut SftpSession,
+        parent: &[u8],
+        path: &[u8],
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, String> {
+        if cancel.is_cancelled() {
+            return Err("Directory creation cancelled".into());
+        }
+        self.phase(Phase::MakingDirectory);
+        session.make_directory(path).await.map_err(|error| {
+            let mut message = error.to_string();
+            if error.outcome_uncertain {
+                message.push_str(". Creation outcome is unknown. Refresh before retrying");
+            }
+            message
+        })?;
+        let mut message = "Remote directory created".to_owned();
+        self.reload_after_change(session, parent, cancel, &mut message)
             .await;
         Ok(Some(message))
     }
@@ -611,6 +753,25 @@ fn valid_absolute_path(path: &[u8]) -> bool {
 
 fn valid_component(name: &[u8]) -> bool {
     !matches!(name, b"" | b"." | b"..") && !name.iter().any(|byte| matches!(byte, 0 | b'/'))
+}
+
+fn validate_new_name(name: &str) -> Result<(), String> {
+    valid_filename(name)
+        .then_some(())
+        .ok_or_else(|| "Enter a valid new remote name (up to 255 UTF-8 bytes)".into())
+}
+
+fn validate_text(text: &str) -> Result<(), String> {
+    if text.encode_utf16().count() > MAX_TEXT_UNITS {
+        return Err("The editor accepts up to 4,096 UTF-16 units".into());
+    }
+    if text
+        .chars()
+        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+    {
+        return Err("The file contains unsupported binary or control data".into());
+    }
+    Ok(())
 }
 
 fn child_path(parent: &[u8], name: &[u8]) -> Result<Vec<u8>, String> {

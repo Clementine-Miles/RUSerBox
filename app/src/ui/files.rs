@@ -12,52 +12,71 @@ use crate::services::{
     files::{Directory, FileWorkspace, Phase, display_path},
 };
 
-pub(super) enum FilesPane {
+mod editor;
+pub(super) use editor::FilesField;
+use editor::{Draft, Editor, NewEntry};
+
+enum Connection {
     Preparing(PendingFiles),
     Open(Box<FileWorkspace>),
     Failed(String),
 }
 
+pub(super) struct FilesPane {
+    connection: Connection,
+    editor: Option<Editor>,
+    error: Option<String>,
+}
+
 impl FilesPane {
     pub(super) fn new(pending: Result<PendingFiles, String>, ctx: &Context) -> Self {
         ctx.data_mut(|data| data.remove::<ConfirmDelete>(confirmation_id()));
-        match pending {
-            Ok(pending) => Self::Preparing(pending),
-            Err(error) => Self::Failed(error),
+        let connection = match pending {
+            Ok(pending) => Connection::Preparing(pending),
+            Err(error) => Connection::Failed(error),
+        };
+        Self {
+            connection,
+            editor: None,
+            error: None,
         }
     }
 
     pub(super) fn refresh(&mut self) -> bool {
-        match self {
-            Self::Open(workspace) => workspace.refresh(),
+        let updated = match &mut self.connection {
+            Connection::Open(workspace) => workspace.refresh(),
             _ => false,
-        }
+        };
+        editor::poll(&mut self.editor) || updated
     }
 
     pub(super) fn can_close(&self) -> bool {
-        match self {
-            Self::Open(workspace) => can_close(workspace),
+        if self.editor.is_some() {
+            return false;
+        }
+        match &self.connection {
+            Connection::Open(workspace) => can_close(workspace),
             _ => true,
         }
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, app: &AndroidApp, runtime: &Handle) -> bool {
-        if let Self::Preparing(pending) = self
+        if let Connection::Preparing(pending) = &mut self.connection
             && let Some(prepared) = pending.take_result()
         {
-            *self = match prepared {
-                Ok(prepared) => Self::Open(Box::new(prepared.open(app, runtime))),
-                Err(error) => Self::Failed(error),
+            self.connection = match prepared {
+                Ok(prepared) => Connection::Open(Box::new(prepared.open(app, runtime))),
+                Err(error) => Connection::Failed(error),
             };
         }
-        match self {
-            Self::Preparing(_) => {
+        match &mut self.connection {
+            Connection::Preparing(_) => {
                 ui.spinner();
                 ui.label("Preparing verified file connection…");
                 !ui.button("Cancel").clicked()
             }
-            Self::Open(workspace) => show(ui, workspace),
-            Self::Failed(error) => {
+            Connection::Open(workspace) => show(ui, workspace, &mut self.editor, &mut self.error),
+            Connection::Failed(error) => {
                 ui.colored_label(ui.visuals().error_fg_color, error.as_str());
                 !ui.button("Close files").clicked()
             }
@@ -80,12 +99,39 @@ struct ConfirmDelete {
 }
 
 /// Return false when the user closes the file workspace.
-fn show(ui: &mut Ui, workspace: &mut FileWorkspace) -> bool {
+fn show(
+    ui: &mut Ui,
+    workspace: &mut FileWorkspace,
+    editor: &mut Option<Editor>,
+    error: &mut Option<String>,
+) -> bool {
     let view = workspace.snapshot();
     let ready = workspace.ready();
     let mut keep_open = true;
     let confirmation = confirmation_id();
     ui.heading("Remote files");
+    if let Some(status) = phase_label(view.phase) {
+        ui.label(status);
+    }
+    if let Some((failed, message)) = &view.notice {
+        if *failed {
+            ui.colored_label(ui.visuals().error_fg_color, message);
+        } else {
+            ui.label(message);
+        }
+    }
+    if let Some(error) = error.as_deref() {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
+    if let Some(active) = editor {
+        if workspace.cancellable() && ui.button("Cancel operation").clicked() {
+            workspace.cancel();
+        }
+        if active.show(ui, workspace, &view) {
+            *editor = None;
+        }
+        return true;
+    }
     ui.horizontal_wrapped(|ui| {
         if let Some(directory) = &view.directory {
             if ui
@@ -102,6 +148,25 @@ fn show(ui: &mut Ui, workspace: &mut FileWorkspace) -> bool {
                 .clicked()
             {
                 workspace.upload(directory);
+            }
+            let create_directory = ui
+                .add_enabled(workspace.ready(), Button::new("New directory…"))
+                .clicked();
+            let create_file = ui
+                .add_enabled(
+                    workspace.ready() && view.can_upload,
+                    Button::new("New empty file…"),
+                )
+                .clicked();
+            if create_directory || create_file {
+                ui.data_mut(|data| data.remove::<ConfirmDelete>(confirmation));
+                *error = None;
+                let operation = if create_directory {
+                    NewEntry::Directory
+                } else {
+                    NewEntry::Empty
+                };
+                *editor = Some(Editor::Draft(Draft::new(directory.clone(), operation)));
             }
         } else if ui
             .add_enabled(ready, Button::new("Open home directory"))
@@ -120,9 +185,6 @@ fn show(ui: &mut Ui, workspace: &mut FileWorkspace) -> bool {
             ui.data_mut(|data| data.remove::<ConfirmDelete>(confirmation));
         }
     });
-    if let Some(status) = phase_label(view.phase) {
-        ui.label(status);
-    }
     if let Some(progress) = view.progress {
         if let Some(total) = progress.total.filter(|total| *total > 0) {
             ui.add(
@@ -131,13 +193,6 @@ fn show(ui: &mut Ui, workspace: &mut FileWorkspace) -> bool {
             );
         } else {
             ui.label(format!("{} bytes transferred", progress.bytes));
-        }
-    }
-    if let Some((failed, message)) = &view.notice {
-        if *failed {
-            ui.colored_label(ui.visuals().error_fg_color, message);
-        } else {
-            ui.label(message);
         }
     }
     let Some(directory) = &view.directory else {
@@ -198,6 +253,26 @@ fn show(ui: &mut Ui, workspace: &mut FileWorkspace) -> bool {
                         {
                             workspace.download(directory, entry);
                         }
+                        if ui
+                            .add_enabled(
+                                workspace.ready() && editor.is_none(),
+                                Button::new("Edit…"),
+                            )
+                            .clicked()
+                        {
+                            match workspace.read_text(directory, entry) {
+                                Ok(result) => {
+                                    ui.data_mut(|data| data.remove::<ConfirmDelete>(confirmation));
+                                    *error = None;
+                                    *editor = Some(Editor::Loading {
+                                        directory: directory.clone(),
+                                        source: entry.name.clone(),
+                                        result,
+                                    });
+                                }
+                                Err(reason) => *error = Some(reason),
+                            }
+                        }
                     } else {
                         ui.label("Entry");
                     }
@@ -237,6 +312,8 @@ fn phase_label(phase: Phase) -> Option<&'static str> {
         Phase::Downloading => "Receiving the remote file…",
         Phase::SelectDestination => "Choose where to save the download",
         Phase::SaveDocument => "Writing to the Android document…",
+        Phase::ReadingText => "Reading a remote text file…",
+        Phase::MakingDirectory => "Waiting for the server to confirm directory creation…",
         Phase::Removing => "Waiting for the server to confirm deletion…",
         Phase::Closed => "File connection closed",
         Phase::Ready => return None,
