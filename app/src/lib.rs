@@ -84,7 +84,8 @@ fn android_main(app: android_activity::AndroidApp) {
                     while events.next(|event| {
                         let handled = match event {
                             InputEvent::MotionEvent(event) => {
-                                ui.pointer.motion(event, ui::density(&app))
+                                let scale = ui.pixels_per_point(&app);
+                                ui.pointer.motion(event, scale)
                             }
                             InputEvent::KeyEvent(event) => ui.key(&app, event),
                             _ => false,

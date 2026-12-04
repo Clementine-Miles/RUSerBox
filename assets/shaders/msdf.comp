@@ -8,13 +8,13 @@ struct Edge {
 };
 struct Job {
     uvec4 rect; // x, y, width, height
-    uvec4 edges; // first, count
+    uvec4 edges; // first, count, atlas layer
 };
 layout(std430, set = 0, binding = 0) readonly buffer Contour {
     Job jobs[12];
     Edge edges[];
 };
-layout(rgba8, set = 0, binding = 1) writeonly uniform image2D atlas;
+layout(rgba8, set = 0, binding = 1) writeonly uniform image2DArray atlas;
 layout(push_constant) uniform Parameters { float range; };
 
 float cross2(vec2 a, vec2 b) {
@@ -99,5 +99,5 @@ void main() {
         distances = vec3(fill * sqrt(closest));
     }
     vec3 encoded = clamp(0.5 + distances / (2.0 * range), 0.0, 1.0);
-    imageStore(atlas, ivec2(job.rect.xy + pixel), vec4(encoded, 1.0));
+    imageStore(atlas, ivec3(job.rect.xy + pixel, job.edges.z), vec4(encoded, 1.0));
 }

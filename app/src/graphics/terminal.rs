@@ -7,14 +7,14 @@ use ruserbox_terminal::{Dimensions, TextRange};
 use super::context::{Context, Result};
 use crate::{services::terminal::Snapshot, theme::Palette};
 
+mod atlas;
 mod gpu;
 mod scene;
 mod text;
 
 const PAGE: u32 = 1024;
+const PAGES: u32 = 4;
 const TILE: u32 = 64;
-const TILES_PER_SIDE: u32 = PAGE / TILE;
-const SLOTS: usize = (TILES_PER_SIDE * TILES_PER_SIDE) as usize;
 const OUTLINE_PPEM: f32 = 32.0;
 const FIELD_RANGE: f32 = 4.0;
 const MAX_UPDATES: usize = 12;
@@ -56,6 +56,7 @@ pub(crate) struct TerminalView {
     pub viewport: TerminalViewport,
     pub palette: Palette,
     pub selection: Option<TextRange>,
+    pub search: Option<TextRange>,
 }
 
 impl TerminalView {
@@ -64,6 +65,7 @@ impl TerminalView {
             && self.viewport == other.viewport
             && self.palette == other.palette
             && self.selection == other.selection
+            && self.search == other.search
     }
 }
 

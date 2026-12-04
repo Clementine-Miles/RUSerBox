@@ -9,6 +9,11 @@ use std::fmt;
 
 use crate::{Edge, GlyphOutline, Point};
 
+mod boundary;
+mod raster;
+
+pub use raster::{RasterEdge, raster_edges};
+
 /// The maximum smooth deflection in msdfgen's default corner setting.
 pub const DEFAULT_SMOOTH_TURN_RADIANS: f64 = std::f64::consts::PI - 3.0;
 

@@ -11,8 +11,8 @@ use ruserbox_ssh::{
     PtyRequest, PtySession, PtySize, SessionSlot,
 };
 use ruserbox_terminal::{
-    Cell, Cursor, Dimensions, Key, MAX_SEARCH_BYTES, Modes, Modifiers, MouseEvent, SearchResults,
-    Terminal, TerminalEvent, TextRange,
+    Cell, Cursor, Dimensions, Key, MAX_SEARCH_BYTES, Modes, Modifiers, MouseEvent, Screen,
+    SearchResults, SelectionError, Terminal, TerminalEvent, TextRange,
 };
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -24,6 +24,7 @@ const ACTION_QUEUE: usize = 4;
 const WRITE_QUEUE: usize = 8;
 const MAX_INPUT_BYTES: usize = 64 * 1024;
 const MAX_REPLY_BYTES: usize = 64 * 1024;
+const MAX_COPY_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {
@@ -72,13 +73,81 @@ pub struct Snapshot {
     pub modes: Modes,
     pub alternate_screen: bool,
     pub scrollback_rows: usize,
+    /// Index of the first displayed row, in scrollback followed by the live grid.
+    pub first_row: usize,
     /// Visible cells in row-major order. Wide cell continuations have width zero.
     pub cells: Vec<Cell>,
+}
+
+/// A single immutable revision captured on the PTY owner. The live terminal may
+/// advance independently while searching, copying or scrolling through this revision.
+pub struct Review {
+    screen: Screen,
+    revision: u64,
+    modes: Modes,
+    alternate_screen: bool,
+}
+
+impl Review {
+    fn new(terminal: &Terminal, revision: u64) -> Self {
+        Self {
+            screen: terminal.screen().clone(),
+            revision,
+            modes: terminal.modes(),
+            alternate_screen: terminal.alternate_screen(),
+        }
+    }
+
+    pub fn last_page(&self, rows: usize) -> usize {
+        let height = self.screen.dimensions().rows();
+        self.screen.scrollback_rows() + height - rows.clamp(1, height)
+    }
+
+    pub fn rows(&self) -> usize {
+        self.screen.dimensions().rows()
+    }
+
+    pub fn page(&self, first_row: usize, rows: usize) -> Snapshot {
+        render_slice(
+            &self.screen,
+            self.revision,
+            Modes {
+                cursor_visible: false,
+                ..self.modes
+            },
+            self.alternate_screen,
+            first_row.min(self.last_page(rows)),
+            rows,
+        )
+    }
+
+    pub fn selected_text(&self, selection: TextRange) -> Result<String, InteractionError> {
+        copy_selection(&self.screen, selection)
+    }
+
+    pub fn find_text(&self, query: &str) -> Result<SearchResults, InteractionError> {
+        self.screen
+            .find_text(query)
+            .map_err(|_| InteractionError::TextTooLarge)
+    }
+
+    fn live_page(&self) -> Snapshot {
+        render_slice(
+            &self.screen,
+            self.revision,
+            self.modes,
+            self.alternate_screen,
+            self.screen.scrollback_rows(),
+            self.screen.dimensions().rows(),
+        )
+    }
 }
 
 pub(crate) enum Input {
     Key(Key, Modifiers),
     Mouse(MouseEvent),
+    #[cfg(target_os = "android")]
+    MouseClick(MouseEvent),
     Commit(String),
     Paste(String),
     #[cfg(target_os = "android")]
@@ -95,6 +164,7 @@ struct InputRequest {
 
 enum Action {
     Snapshot(oneshot::Sender<Option<Arc<Snapshot>>>),
+    Review(oneshot::Sender<Result<Arc<Review>, InteractionError>>),
     Copy(
         u64,
         TextRange,
@@ -112,12 +182,24 @@ pub struct TerminalControl {
     inputs: mpsc::Sender<InputRequest>,
     sizes: watch::Sender<PtySize>,
     status: watch::Receiver<Status>,
-    final_view: Arc<OnceLock<Arc<Snapshot>>>,
+    final_view: Arc<OnceLock<Arc<Review>>>,
 }
 
 impl TerminalControl {
     pub fn subscribe(&self) -> watch::Receiver<Status> {
         self.status.clone()
+    }
+
+    pub async fn review(&self) -> Result<Arc<Review>, InteractionError> {
+        if let Some(view) = self.final_view.get() {
+            return Ok(view.clone());
+        }
+        let (reply, review) = oneshot::channel();
+        let result = match self.enqueue(Action::Review(reply)) {
+            Ok(()) => review.await.unwrap_or(Err(InteractionError::Closed)),
+            Err(error) => Err(error),
+        };
+        result.or_else(|error| self.final_view.get().cloned().ok_or(error))
     }
 
     /// Read a text range from the revision used to position the selection.
@@ -210,7 +292,7 @@ impl TerminalControl {
     /// The final grid remains available after the remote exits.
     pub async fn snapshot(&self) -> Result<Option<Arc<Snapshot>>, InteractionError> {
         if let Some(view) = self.final_view.get() {
-            return Ok(Some(view.clone()));
+            return Ok(Some(Arc::new(view.live_page())));
         }
         let (reply, snapshot) = oneshot::channel();
         let result = match self.enqueue(Action::Snapshot(reply)) {
@@ -220,7 +302,7 @@ impl TerminalControl {
         if result.is_err()
             && let Some(view) = self.final_view.get()
         {
-            return Ok(Some(view.clone()));
+            return Ok(Some(Arc::new(view.live_page())));
         }
         result
     }
@@ -249,7 +331,7 @@ pub struct TerminalTask {
     inbox: Inbox,
     initial_size: PtySize,
     status: watch::Sender<Status>,
-    final_view: Arc<OnceLock<Arc<Snapshot>>>,
+    final_view: Arc<OnceLock<Arc<Review>>>,
 }
 
 impl TerminalTask {
@@ -340,7 +422,7 @@ impl TerminalTask {
         let revision = self.status.borrow().revision.wrapping_add(1);
         let _ = self
             .final_view
-            .set(Arc::new(snapshot(&self.terminal, revision)));
+            .set(Arc::new(Review::new(&self.terminal, revision)));
         drop(self.inbox);
         let close = self.pty.disconnect().await.map_err(Failure::Ssh);
         let outcome = outcome.and_then(|exit| close.map(|()| exit));
@@ -465,14 +547,20 @@ async fn update_terminal(
                     let _ = reply.send(frame);
                 }
             }
+            Wake::Request(Some(Action::Review(reply))) => {
+                if !reply.is_closed() {
+                    let result = terminal
+                        .synchronized_update_remaining()
+                        .is_none()
+                        .then(|| Arc::new(Review::new(terminal, status.borrow().revision)))
+                        .ok_or(InteractionError::StaleView);
+                    let _ = reply.send(result);
+                }
+            }
             Wake::Request(Some(Action::Copy(revision, range, reply))) => {
                 if !reply.is_closed() {
-                    let value = verify_revision(terminal, status, revision).and_then(|()| {
-                        terminal
-                            .screen()
-                            .selected_text(range)
-                            .ok_or(InteractionError::InvalidSelection)
-                    });
+                    let value = verify_revision(terminal, status, revision)
+                        .and_then(|()| copy_selection(terminal.screen(), range));
                     let _ = reply.send(value);
                 }
             }
@@ -496,6 +584,15 @@ async fn update_terminal(
         }
         publish_damage(terminal, status);
     }
+}
+
+fn copy_selection(screen: &Screen, range: TextRange) -> Result<String, InteractionError> {
+    screen
+        .selected_text_bounded(range, MAX_COPY_BYTES)
+        .map_err(|error| match error {
+            SelectionError::InvalidRange => InteractionError::InvalidSelection,
+            SelectionError::TooLong => InteractionError::TextTooLarge,
+        })
 }
 
 fn publish_damage(terminal: &mut Terminal, status: &watch::Sender<Status>) {
@@ -606,6 +703,26 @@ fn encode_input(terminal: &Terminal, input: Input) -> Result<Vec<u8>, Interactio
         Input::Mouse(event) => terminal
             .encode_mouse(event)
             .ok_or(InteractionError::UnsupportedInput)?,
+        #[cfg(target_os = "android")]
+        Input::MouseClick(event) => {
+            use ruserbox_terminal::MouseAction;
+            let MouseAction::Press(button) = event.action else {
+                return Err(InteractionError::UnsupportedInput);
+            };
+            let mut bytes = terminal
+                .encode_mouse(event)
+                .ok_or(InteractionError::UnsupportedInput)?;
+            let release = MouseEvent {
+                action: MouseAction::Release(button),
+                ..event
+            };
+            bytes.extend(
+                terminal
+                    .encode_mouse(release)
+                    .ok_or(InteractionError::UnsupportedInput)?,
+            );
+            bytes
+        }
         Input::Commit(text) => text.into_bytes(),
         Input::Paste(text) => terminal
             .encode_paste(&text)
@@ -628,18 +745,45 @@ fn encode_input(terminal: &Terminal, input: Input) -> Result<Vec<u8>, Interactio
 
 pub(crate) fn snapshot(terminal: &Terminal, revision: u64) -> Snapshot {
     let screen = terminal.screen();
-    let dimensions = screen.dimensions();
+    render_slice(
+        screen,
+        revision,
+        terminal.modes(),
+        terminal.alternate_screen(),
+        screen.scrollback_rows(),
+        screen.dimensions().rows(),
+    )
+}
+
+fn render_slice(
+    screen: &Screen,
+    revision: u64,
+    modes: Modes,
+    alternate_screen: bool,
+    first_row: usize,
+    rows: usize,
+) -> Snapshot {
+    let full = screen.dimensions();
+    let dimensions = Dimensions::new(rows.clamp(1, full.rows()), full.columns())
+        .expect("slice fits the terminal grid");
+    let scrollback_rows = screen.scrollback_rows();
     let mut cells = Vec::with_capacity(dimensions.rows() * dimensions.columns());
-    for index in 0..dimensions.rows() {
-        cells.extend_from_slice(screen.row(index).expect("visible row exists"));
+    for row in first_row..first_row + dimensions.rows() {
+        let cells_in_row = if row < scrollback_rows {
+            screen.scrollback_row(row)
+        } else {
+            screen.row(row - scrollback_rows)
+        };
+        cells.extend_from_slice(cells_in_row.expect("slice row exists"));
     }
     Snapshot {
         revision,
         dimensions,
         cursor: screen.cursor(),
-        modes: terminal.modes(),
-        alternate_screen: terminal.alternate_screen(),
-        scrollback_rows: screen.scrollback_rows(),
+        modes,
+        alternate_screen,
+        scrollback_rows,
+        first_row,
         cells,
     }
 }

@@ -95,6 +95,7 @@ impl Cell {
     }
 }
 
+#[derive(Clone)]
 struct HistoryRow {
     cells: Vec<Cell>,
     // A soft wrap carries the end of the logical text, excluding wide-cell padding.
@@ -102,6 +103,7 @@ struct HistoryRow {
 }
 
 /// A bounded visible grid and its cursor.
+#[derive(Clone)]
 pub struct Screen {
     dimensions: Dimensions,
     cells: Vec<Cell>,

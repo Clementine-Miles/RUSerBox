@@ -1,12 +1,14 @@
 use android_activity::AndroidApp;
 use egui::text::{CCursor, CCursorRange};
-use egui::{Color32, Context, Frame, Id, TextEdit, Ui, Vec2};
+use egui::{Button, Color32, Context, Event, Frame, Id, Sense, TextEdit, Ui, Vec2};
 use ruserbox_ssh::PtySize;
-use ruserbox_terminal::{Key, Modifiers};
+use ruserbox_terminal::{
+    Key, Modifiers, MouseAction, MouseButton, MouseEvent, MouseTracking, WheelDirection,
+};
 use zeroize::Zeroizing;
 
 use crate::{
-    graphics::terminal::TerminalViewport,
+    graphics::terminal::{TerminalView, TerminalViewport},
     platform::ime::android::{Event as EditEvent, read_clipboard},
     services::workspace::TabId,
     services::{
@@ -19,6 +21,9 @@ use crate::{
 };
 
 mod machines;
+mod review;
+
+use review::{GridArea, Inspector};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Page {
@@ -38,6 +43,7 @@ pub(super) struct WorkspaceUi {
     viewport: Option<TerminalViewport>,
     keyboard_open: bool,
     pub preedit: String,
+    review: Inspector,
 }
 
 struct HostForm {
@@ -75,12 +81,15 @@ impl WorkspaceUi {
             viewport: None,
             keyboard_open: false,
             preedit: String::new(),
+            review: Inspector::default(),
         })
     }
 
     pub fn refresh(&mut self, visible: bool) -> bool {
         self.client.observe(visible && self.page == Page::Workspace);
-        self.client.refresh()
+        let updated = self.client.refresh();
+        self.review.sync_owner(self.client.focused());
+        self.review.poll() || updated
     }
 
     pub fn clear_password(&mut self, ctx: &Context) {
@@ -92,7 +101,7 @@ impl WorkspaceUi {
     }
 
     pub fn keys_target_terminal(&self) -> bool {
-        self.page == Page::Workspace && self.client.accepts_input()
+        self.page == Page::Workspace && !self.review.active() && self.client.accepts_input()
     }
 
     pub fn key(&mut self, key: Key, physical: Modifiers) {
@@ -115,6 +124,7 @@ impl WorkspaceUi {
             ui.selectable_value(&mut self.page, Page::Settings, "Settings");
         });
         if self.page != prior {
+            self.review.close();
             self.clear_password(ui.ctx());
             self.clear_modifiers();
             self.client.observe(self.page == Page::Workspace);
@@ -127,6 +137,7 @@ impl WorkspaceUi {
         let mut focus = None;
         let mut close = None;
         let mut disconnect = None;
+        let mut history = false;
         egui::Panel::top("sessions")
             .resizable(false)
             .frame(
@@ -155,6 +166,19 @@ impl WorkspaceUi {
                         if ui.button("Close tab").clicked() {
                             close = Some(selected);
                         }
+                        let label = if self.review.active() {
+                            "Live terminal"
+                        } else {
+                            "History"
+                        };
+                        let available =
+                            matches!(self.client.focused_state(), Some(TabState::Terminal(_)));
+                        history = ui
+                            .add_enabled(
+                                self.review.active() || available && !self.review.busy(),
+                                Button::new(label),
+                            )
+                            .clicked();
                     });
                 } else if !self.client.preparing_connection() {
                     ui.label("Open a host from Machines.");
@@ -172,7 +196,31 @@ impl WorkspaceUi {
             self.client.close(id);
             self.clear_modifiers();
         }
-        if self.keys_target_terminal() {
+        self.review.sync_owner(self.client.focused());
+        if history {
+            self.close_keyboard();
+            self.clear_modifiers();
+            if self.review.active() {
+                self.review.close();
+                ui.memory_mut(|m| m.surrender_focus(Field::Search.id()));
+            } else if let (Some(tab), Some(TabState::Terminal(control))) =
+                (self.client.focused(), self.client.focused_state())
+            {
+                self.review.open(self.client.runtime(), app, tab, control);
+            }
+        }
+        if self.review.active() {
+            egui::Panel::top("terminal_history")
+                .resizable(false)
+                .frame(
+                    Frame::new()
+                        .fill(color(palette.surfaces.panel))
+                        .inner_margin(8),
+                )
+                .show(ui, |ui| {
+                    self.review.controls(ui, app, self.client.runtime())
+                });
+        } else if self.keys_target_terminal() {
             egui::Panel::bottom("terminal_keys")
                 .resizable(false)
                 .frame(
@@ -193,20 +241,117 @@ impl WorkspaceUi {
         let b = (bounds.max.to_vec2() * scale).floor();
         self.viewport = (self.client.focused().is_some() && (b - a).min_elem() > 1.0)
             .then(|| viewport(a, b, scale));
+        if let Some(viewport) = self.viewport.filter(|view| view.dimensions().is_some()) {
+            if let Some(frame) = self.review.frame(viewport) {
+                self.review.interact(ui, viewport, &frame);
+            } else if self.keys_target_terminal()
+                && let Some(frame) = self.client.snapshot()
+            {
+                self.forward_mouse(ui, viewport, &frame);
+            }
+        }
     }
 
-    pub fn viewport(&mut self) -> Option<TerminalViewport> {
-        let viewport = self.viewport.take();
-        self.client.set_viewport(viewport.and_then(|view| {
-            let grid = view.dimensions()?;
-            Some(PtySize {
-                columns: grid.columns() as u32,
-                rows: grid.rows() as u32,
-                pixel_width: view.extent[0],
-                pixel_height: view.extent[1],
-            })
-        }));
-        viewport
+    pub(super) fn render_terminal(&mut self, palette: Palette) -> Option<TerminalView> {
+        let viewport = self
+            .viewport
+            .take()
+            .filter(|view| view.dimensions().is_some());
+        if self.page != Page::Workspace {
+            return None;
+        }
+        if !self.review.active() {
+            self.client.set_viewport(viewport.and_then(|view| {
+                let grid = view.dimensions()?;
+                Some(PtySize {
+                    columns: grid.columns() as u32,
+                    rows: grid.rows() as u32,
+                    pixel_width: view.extent[0],
+                    pixel_height: view.extent[1],
+                })
+            }));
+        }
+        let viewport = viewport?;
+        let frame = self.review.frame(viewport);
+        let reviewed = frame.is_some();
+        Some(TerminalView {
+            grid: frame.or_else(|| self.client.snapshot())?,
+            viewport,
+            palette,
+            selection: self.review.selection.filter(|_| reviewed),
+            search: self.review.highlight().filter(|_| reviewed),
+        })
+    }
+
+    fn forward_mouse(
+        &mut self,
+        ui: &Ui,
+        viewport: TerminalViewport,
+        frame: &crate::services::terminal::Snapshot,
+    ) {
+        if frame.modes.mouse_tracking == MouseTracking::Off {
+            return;
+        }
+        let grid = GridArea::new(ui, viewport, frame);
+        let target = ui.interact(grid.rect, ui.id().with("terminal-mouse"), Sense::click());
+        let modifiers = ui.input(|input| Modifiers {
+            ctrl: input.modifiers.ctrl,
+            alt: input.modifiers.alt,
+            shift: input.modifiers.shift,
+            meta: input.modifiers.mac_cmd,
+        });
+        let event = |pos, action| {
+            let point = grid.cell(pos);
+            MouseEvent {
+                row: point.row - frame.first_row,
+                column: point.column,
+                action,
+                modifiers,
+            }
+        };
+        if let Some(pos) = target.interact_pointer_pos() {
+            for (pointer, button) in [
+                (egui::PointerButton::Primary, MouseButton::Left),
+                (egui::PointerButton::Secondary, MouseButton::Right),
+                (egui::PointerButton::Middle, MouseButton::Middle),
+            ] {
+                if target.clicked_by(pointer) {
+                    self.client.send(TerminalInput::MouseClick(event(
+                        pos,
+                        MouseAction::Press(button),
+                    )));
+                }
+            }
+        }
+        if target.hovered() {
+            let (position, delta) = ui.input(|input| {
+                let delta = input
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        Event::MouseWheel { delta, .. } => Some(*delta),
+                        _ => None,
+                    })
+                    .fold(Vec2::ZERO, |sum, delta| sum + delta);
+                (input.pointer.hover_pos(), delta)
+            });
+            if let Some(pos) = position {
+                for (delta, positive, negative) in [
+                    (delta.y, WheelDirection::Up, WheelDirection::Down),
+                    (delta.x, WheelDirection::Left, WheelDirection::Right),
+                ] {
+                    let wheel = if delta > 0.0 { positive } else { negative };
+                    for _ in 0..delta.abs().ceil().clamp(0.0, 8.0) as usize {
+                        if !self
+                            .client
+                            .send(TerminalInput::Mouse(event(pos, MouseAction::Scroll(wheel))))
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn live_connection(&self) -> bool {
@@ -266,6 +411,9 @@ impl WorkspaceUi {
             if ui.selectable_label(self.modifiers.alt, "Alt").clicked() {
                 self.modifiers.alt = !self.modifiers.alt;
             }
+            if ui.selectable_label(self.modifiers.shift, "Shift").clicked() {
+                self.modifiers.shift = !self.modifiers.shift;
+            }
             for (label, key) in [
                 ("Esc", Key::Escape),
                 ("Tab", Key::Tab),
@@ -313,6 +461,9 @@ impl WorkspaceUi {
                     .find(|field| field.id() == id)
                     .map(Target::Field)
             }
+            Page::Workspace if self.review.active() && self.review.ready() => ctx
+                .memory(|memory| memory.has_focus(Field::Search.id()))
+                .then_some(Target::Field(Field::Search)),
             Page::Workspace if self.keyboard_open && self.keys_target_terminal() => {
                 self.client.focused().map(Target::Terminal)
             }
@@ -321,7 +472,11 @@ impl WorkspaceUi {
     }
 
     pub fn editor_content(&self, ctx: &Context, field: Field) -> (&str, [usize; 2]) {
-        let text = self.form.text(field);
+        let text = if field == Field::Search {
+            &self.review.query
+        } else {
+            self.form.text(field)
+        };
         let selection = TextEdit::load_state(ctx, field.id())
             .and_then(|state| state.cursor.char_range())
             .map_or([text.chars().count(); 2], |range| {
@@ -343,6 +498,10 @@ impl WorkspaceUi {
                     composition,
                 },
             ) => {
+                if field == Field::Search && (self.page != Page::Workspace || !self.review.ready())
+                {
+                    return false;
+                }
                 let mut state = TextEdit::load_state(ctx, field.id()).unwrap_or_default();
                 state
                     .cursor
@@ -351,7 +510,11 @@ impl WorkspaceUi {
                     state.clear_undoer();
                 }
                 TextEdit::store_state(ctx, field.id(), state);
-                self.form.set(field, std::mem::take(&mut *text));
+                if field == Field::Search {
+                    self.review.query = std::mem::take(&mut *text);
+                } else {
+                    self.form.set(field, std::mem::take(&mut *text));
+                }
                 composition.is_some()
             }
             (Target::Terminal(id), EditEvent::Preedit(text))
@@ -416,6 +579,7 @@ pub(super) enum Field {
     Password,
     Session,
     Executable,
+    Search,
 }
 
 impl Field {
@@ -448,6 +612,7 @@ impl Field {
             Self::Name | Self::User | Self::Session => 128,
             Self::Password => 2048,
             Self::Executable => 1024,
+            Self::Search => ruserbox_terminal::MAX_SEARCH_BYTES / 4,
         }
     }
 }
@@ -462,6 +627,7 @@ impl HostForm {
             Field::Password => &self.password,
             Field::Session => &self.session,
             Field::Executable => &self.executable,
+            Field::Search => unreachable!("search belongs to the terminal review"),
         }
     }
 
@@ -474,6 +640,7 @@ impl HostForm {
             Field::Password => self.password = Zeroizing::new(text),
             Field::Session => self.session = text,
             Field::Executable => self.executable = text,
+            Field::Search => unreachable!("search belongs to the terminal review"),
         }
     }
 }

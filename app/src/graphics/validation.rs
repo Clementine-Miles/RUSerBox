@@ -326,6 +326,7 @@ fn terminal_overlay(window: &TestWindow, renderer: &mut Renderer, extent: vk::Ex
             viewport,
             palette,
             selection: None,
+            search: None,
         };
         assert!(!renderer.terminal_ready(&view));
         renderer.prepare_terminal(view).unwrap();

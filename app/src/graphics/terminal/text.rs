@@ -2,10 +2,8 @@
 use std::{cell::RefCell, path::PathBuf};
 use std::{collections::HashMap, sync::Arc};
 
-use ruserbox_fonts::msdf::{DEFAULT_SMOOTH_TURN_RADIANS, color_outline};
-use ruserbox_fonts::{
-    Edge, FontFace, GlyphId, GlyphScaler, OutlineScale, Point, RunDirection, shape_cluster,
-};
+use ruserbox_fonts::msdf::raster_edges;
+use ruserbox_fonts::{FontFace, GlyphId, GlyphScaler, OutlineScale, RunDirection, shape_cluster};
 
 use super::{FIELD_RANGE, MAX_OUTLINE_EDGES, OUTLINE_PPEM, TILE};
 use crate::graphics::context::Result;
@@ -177,12 +175,18 @@ impl Fonts {
             .scaler
             .outline(GlyphId::new(glyph.id))
             .ok()??;
-        let colored =
-            color_outline(&outline, DEFAULT_SMOOTH_TURN_RADIANS, MAX_OUTLINE_EDGES).ok()?;
-        let mut segments = Vec::new();
-        for edge in colored.edges() {
-            flatten(edge.edge, u32::from(edge.channels.bits()), &mut segments)?;
-        }
+        let mut segments: Vec<_> = raster_edges(&outline, MAX_OUTLINE_EDGES)?
+            .into_iter()
+            .map(|edge| {
+                let [a, b] = edge.points;
+                let [[ax, ay], [bx, by]] = edge.tangents;
+                Segment {
+                    points: [a.x, -a.y, b.x, -b.y],
+                    tangents: [ax, -ay, bx, -by],
+                    channels: u32::from(edge.channels.bits()),
+                }
+            })
+            .collect();
         if segments.is_empty() {
             return None;
         }
@@ -231,96 +235,4 @@ pub(super) struct Segment {
     // Internal subdivision vertices have no tangent extension.
     pub tangents: [f32; 4],
     pub channels: u32,
-}
-
-fn flatten(edge: Edge, channels: u32, segments: &mut Vec<Segment>) -> Option<()> {
-    let [first, tail @ ..] = edge.points() else {
-        return None;
-    };
-    if edge
-        .points()
-        .iter()
-        .any(|p| !p.x.is_finite() || !p.y.is_finite() || p.x.abs() > 4096.0 || p.y.abs() > 4096.0)
-    {
-        return None;
-    }
-    // At the fixed atlas size, subdivide until the control polygon is close
-    // to its chord. A hard recursion and outline limit bound adversarial fonts.
-    let start = segments.len();
-    flatten_bezier(*first, tail, channels, 0, segments)?;
-    if segments.len() > start {
-        let [ax, ay] = edge.endpoint_direction(true);
-        let [bx, by] = edge.endpoint_direction(false);
-        segments[start].tangents[..2].copy_from_slice(&[ax as f32, -ay as f32]);
-        segments.last_mut()?.tangents[2..].copy_from_slice(&[bx as f32, -by as f32]);
-    }
-    Some(())
-}
-
-fn flatten_bezier(
-    first: Point,
-    tail: &[Point],
-    channels: u32,
-    depth: u8,
-    output: &mut Vec<Segment>,
-) -> Option<()> {
-    let &last = tail.last()?;
-    let delta = Point {
-        x: last.x - first.x,
-        y: last.y - first.y,
-    };
-    let magnitude = delta.x.hypot(delta.y);
-    let flat = tail[..tail.len() - 1].iter().all(|point| {
-        let from = Point {
-            x: point.x - first.x,
-            y: point.y - first.y,
-        };
-        if magnitude < 0.01 {
-            return from.x.hypot(from.y) <= 0.2;
-        }
-        let projected =
-            ((from.x * delta.x + from.y * delta.y) / (magnitude * magnitude)).clamp(0.0, 1.0);
-        (from.x - projected * delta.x).hypot(from.y - projected * delta.y) <= 0.2
-    });
-    if flat || depth == 6 {
-        if first != last {
-            if output.len() == MAX_OUTLINE_EDGES {
-                return None;
-            }
-            output.push(Segment {
-                points: [first.x, -first.y, last.x, -last.y],
-                tangents: [0.0; 4],
-                channels,
-            });
-        }
-        return Some(());
-    }
-
-    match *tail {
-        [b, c] => {
-            let ab = midpoint(first, b);
-            let bc = midpoint(b, c);
-            let half = midpoint(ab, bc);
-            flatten_bezier(first, &[ab, half], channels, depth + 1, output)?;
-            flatten_bezier(half, &[bc, c], channels, depth + 1, output)
-        }
-        [b, c, d] => {
-            let ab = midpoint(first, b);
-            let bc = midpoint(b, c);
-            let cd = midpoint(c, d);
-            let abc = midpoint(ab, bc);
-            let bcd = midpoint(bc, cd);
-            let half = midpoint(abc, bcd);
-            flatten_bezier(first, &[ab, abc, half], channels, depth + 1, output)?;
-            flatten_bezier(half, &[bcd, cd, d], channels, depth + 1, output)
-        }
-        _ => None,
-    }
-}
-
-fn midpoint(a: Point, b: Point) -> Point {
-    Point {
-        x: (a.x + b.x) * 0.5,
-        y: (a.y + b.y) * 0.5,
-    }
 }

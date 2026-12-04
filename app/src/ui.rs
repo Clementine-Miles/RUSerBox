@@ -226,6 +226,10 @@ impl AppUi {
             .map(|deadline| deadline.saturating_duration_since(Instant::now()))
     }
 
+    pub fn pixels_per_point(&self, app: &AndroidApp) -> f32 {
+        density(app) * self.context.zoom_factor()
+    }
+
     pub fn is_current(&self, paint: &Arc<Paint>) -> bool {
         self.frame
             .as_ref()
@@ -235,7 +239,7 @@ impl AppUi {
     pub fn paint(&mut self, app: &AndroidApp, extent: vk::Extent2D) -> Result<Arc<Paint>> {
         if self.frame.is_none() || self.next_repaint().is_some_and(|d| d.is_zero()) {
             let now = Instant::now();
-            let scale = density(app) * self.context.zoom_factor();
+            let scale = self.pixels_per_point(app);
             let rect = app.content_rect();
             let whole = Rect::from_min_size(
                 pos2(0.0, 0.0),
@@ -322,14 +326,7 @@ impl AppUi {
                     .and_then(|root| now.checked_add(root.repaint_delay))
             };
             let gui = self.textures.frame(&self.context, output)?;
-            let terminal = self.workspace.viewport().and_then(|viewport| {
-                Some(TerminalView {
-                    grid: self.workspace.client.snapshot()?,
-                    viewport,
-                    palette,
-                    selection: None,
-                })
-            });
+            let terminal = self.workspace.render_terminal(palette);
             self.frame = Some(Arc::new(Paint {
                 colors: palette.surfaces,
                 gui,

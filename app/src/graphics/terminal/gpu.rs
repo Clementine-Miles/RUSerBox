@@ -6,7 +6,9 @@ use gpu_allocator::{
     vulkan::{Allocation, AllocationCreateDesc, AllocationScheme},
 };
 
-use super::{FIELD_RANGE, MAX_EDGES, MAX_QUADS, MAX_UPDATES, PAGE, TerminalViewport, scene::Scene};
+use super::{
+    FIELD_RANGE, MAX_EDGES, MAX_QUADS, MAX_UPDATES, PAGE, PAGES, TerminalViewport, scene::Scene,
+};
 use crate::graphics::{
     context::{Context, Result},
     frame::attachment_rgb,
@@ -15,6 +17,8 @@ use crate::graphics::{
 };
 
 const ATLAS_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
+// Bound device-reported backing memory, including padding and metadata.
+const ATLAS_ALLOCATION_LIMIT: u64 = 24 * 1024 * 1024;
 const JOB_BYTES: usize = 8 * 4;
 const EDGE_BYTES: usize = 12 * 4;
 const RENDER_CONSTANT_STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::from_raw(
@@ -179,7 +183,10 @@ impl Atlas {
                 vk::ImageCreateFlags::empty(),
             )?
         };
-        if limit.max_extent.width < PAGE || limit.max_extent.height < PAGE {
+        if limit.max_extent.width < PAGE
+            || limit.max_extent.height < PAGE
+            || limit.max_array_layers < PAGES
+        {
             return Err("device image limits are below the terminal atlas budget".into());
         }
         let info = vk::ImageCreateInfo::default()
@@ -191,17 +198,21 @@ impl Atlas {
                 depth: 1,
             })
             .mip_levels(1)
-            .array_layers(1)
+            .array_layers(PAGES)
             .samples(vk::SampleCountFlags::TYPE_1)
             .usage(usage);
         unsafe {
             self.image = dev.create_image(&info, None)?;
+            let requirements = dev.get_image_memory_requirements(self.image);
+            if requirements.size > ATLAS_ALLOCATION_LIMIT {
+                return Err("device terminal atlas allocation exceeds its memory budget".into());
+            }
             let allocation = self
                 .allocation
                 .insert(self.ctx.allocate(&AllocationCreateDesc {
-                    name: "terminal MSDF page",
+                    name: "terminal MSDF pages",
                     location: MemoryLocation::GpuOnly,
-                    requirements: dev.get_image_memory_requirements(self.image),
+                    requirements,
                     linear: false,
                     allocation_scheme: AllocationScheme::DedicatedImage(self.image),
                 })?);
@@ -209,9 +220,9 @@ impl Atlas {
             self.view = dev.create_image_view(
                 &vk::ImageViewCreateInfo::default()
                     .image(self.image)
-                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .view_type(vk::ImageViewType::TYPE_2D_ARRAY)
                     .format(ATLAS_FORMAT)
-                    .subresource_range(color_range()),
+                    .subresource_range(color_range().layer_count(PAGES)),
                 None,
             )?;
             self.sampler = dev.create_sampler(
@@ -372,7 +383,9 @@ impl Atlas {
                     let [r, g, b] = attachment_rgb(self.paint_format, quad.color);
                     let [x, y, w, h] = quad.bounds;
                     let [u, v, dw, dh] = quad.field;
-                    [x, y, w, h, u, v, dw, dh, r, g, b, 1.0].map(f32::to_bits)
+                    let [x, y, w, h, u, v, dw, dh, r, g, b] =
+                        [x, y, w, h, u, v, dw, dh, r, g, b].map(f32::to_bits);
+                    [x, y, w, h, u, v, dw, dh, r, g, b, quad.page]
                 }),
                 scene.quads.len() * QUAD_BYTES,
             )?;
@@ -384,7 +397,7 @@ impl Atlas {
                 scene.updates.get(i).map_or([0; 8], |task| {
                     let [x, y] = task.tile;
                     let [w, h] = task.extent;
-                    [x, y, w, h, task.first, task.len, 0, 0]
+                    [x, y, w, h, task.first, task.len, task.page, 0]
                 })
             });
             let edges = scene.edges.iter().flat_map(|edge| {
@@ -399,7 +412,7 @@ impl Atlas {
         }
         let barrier = vk::ImageMemoryBarrier::default()
             .image(self.image)
-            .subresource_range(color_range())
+            .subresource_range(color_range().layer_count(PAGES))
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED);
         let fragment = vk::PipelineStageFlags::FRAGMENT_SHADER;
@@ -413,7 +426,8 @@ impl Atlas {
         unsafe {
             if generate {
                 // The combined queue orders old atlas writes and glyph reads
-                // before a tile can be overwritten.
+                // before a tile can be overwritten. The whole array transitions
+                // together because both descriptors address every layer.
                 let (stage, access, from) = if self.initialized {
                     (fragment | compute, read | write, sampled)
                 } else {

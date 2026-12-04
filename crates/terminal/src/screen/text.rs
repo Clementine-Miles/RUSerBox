@@ -18,6 +18,21 @@ pub struct TextRange {
     pub end: GridPoint,
 }
 
+impl TextRange {
+    /// Locate a cell touched by the range, including either column of a wide cell.
+    pub fn intersects_cell(self, row: usize, column: usize, width: usize) -> bool {
+        let start = self.start.min(self.end);
+        let end = self.start.max(self.end);
+        start < end
+            && start
+                < (GridPoint {
+                    row,
+                    column: column + width,
+                })
+            && (GridPoint { row, column }) < end
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct SearchResults {
     pub matches: Vec<TextRange>,
@@ -27,9 +42,24 @@ pub struct SearchResults {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SearchTooLong;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionError {
+    InvalidRange,
+    TooLong,
+}
+
 impl Screen {
     /// Extract whole cells, skipping soft-wrap padding and joining soft wraps.
     pub fn selected_text(&self, range: TextRange) -> Option<String> {
+        self.selected_text_bounded(range, usize::MAX).ok()
+    }
+
+    /// Extract the complete selection only while it fits the output budget.
+    pub fn selected_text_bounded(
+        &self,
+        range: TextRange,
+        max_bytes: usize,
+    ) -> Result<String, SelectionError> {
         let start = range.start.min(range.end);
         let end = range.start.max(range.end);
         let columns = self.dimensions.columns;
@@ -37,10 +67,10 @@ impl Screen {
             || end.column > columns
             || end.row >= self.scrollback_rows() + self.dimensions.rows
         {
-            return None;
+            return Err(SelectionError::InvalidRange);
         }
         if start == end {
-            return Some(String::new());
+            return Ok(String::new());
         }
         let mut text = String::new();
         for row in start.row..=end.row {
@@ -55,14 +85,21 @@ impl Screen {
             if first < last {
                 let first = first - usize::from(cells[first].width() == 0);
                 for cell in cells[first..last].iter().filter(|cell| cell.width() != 0) {
-                    text.push_str(cell_text(cell));
+                    let next = cell_text(cell);
+                    if next.len() > max_bytes - text.len() {
+                        return Err(SelectionError::TooLong);
+                    }
+                    text.push_str(next);
                 }
             }
             if row != end.row && wrapped_at.is_none() {
+                if text.len() == max_bytes {
+                    return Err(SelectionError::TooLong);
+                }
                 text.push('\n');
             }
         }
-        Some(text)
+        Ok(text)
     }
 
     /// Find exact UTF-8 substrings in logical lines. Matches return whole-cell
