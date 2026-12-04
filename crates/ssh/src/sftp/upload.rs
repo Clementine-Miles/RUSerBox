@@ -6,6 +6,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 
+const SOURCE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UploadMode {
     /// Publish only if the destination name is still unoccupied.
@@ -184,7 +186,11 @@ impl SftpSession {
                 biased;
                 _ = options.cancel.cancelled() => return Err(SftpError::Cancelled),
                 _ = self.lifetime.lease.0.cancel.cancelled() => return Err(SftpError::Cancelled),
-                result = source.read(&mut buffer) => result.map_err(|error| SftpError::LocalIo(error.kind()))?,
+                result = tokio::time::timeout(SOURCE_IDLE_TIMEOUT, source.read(&mut buffer)) => {
+                    result
+                        .map_err(|_| SftpError::LocalIo(io::ErrorKind::TimedOut))?
+                        .map_err(|error| SftpError::LocalIo(error.kind()))?
+                }
             };
             if count == 0 {
                 break;

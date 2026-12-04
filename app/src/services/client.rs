@@ -19,9 +19,11 @@ use zeroize::Zeroizing;
 
 use crate::theme::Theme;
 
+mod files;
 mod lifecycle;
 mod storage;
 
+pub(crate) use files::{FileSource, PendingFiles};
 use storage::{Repository, Update, Work};
 
 use super::{
@@ -78,6 +80,7 @@ impl Drop for Focus {
 struct Tab {
     name: String,
     host: HostIdentity,
+    ssh_user: String,
     observer: JoinHandle<()>,
 }
 
@@ -307,6 +310,7 @@ impl Client {
             return false;
         };
         let host = request.login.host.clone();
+        let ssh_user = request.login.user.clone();
         let Ok(id) = workspace.open(request) else {
             self.error = Some("The workspace has reached its tab limit".into());
             return false;
@@ -329,6 +333,7 @@ impl Client {
             Tab {
                 name,
                 host,
+                ssh_user,
                 observer,
             },
         );

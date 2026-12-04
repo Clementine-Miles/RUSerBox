@@ -1,6 +1,6 @@
 # Native SSH connections
 
-The native development client opens verified SSH channels through an application service. The host editor and Android terminal input remain pending. [Shipping architecture](ARCHITECTURE.md#connections) · [Monitor API](monitor-api.md)
+The native client opens verified SSH channels through an application service. Machines resolves saved logins and Workspace owns terminal tabs. [Architecture](ARCHITECTURE.md) · [Monitor API](monitor-api.md)
 
 ## Attempts and channel ownership
 
@@ -16,19 +16,25 @@ The same connection factory starts a remote shell, PTY command, short exec or SF
 
 Short exec uses a fresh verified connection, separate stdout and stderr, a shared 256 KiB output limit and a confirmed exit status. The connection deadline covers command execution. Losing the connection or cancelling after submission can leave the outcome unknown. The factory never repeats a command.
 
-The Zellij service reuses the existing CLI command generators for discovery, listing, named creation and termination. An attach-only request checks the exact live name in its remote launcher before handing off to the CLI. A concurrent remote session change can still race the CLI's own name lookup. Creation can set the remote working directory and remains subject to the host's Zellij configuration. No client startup snippet is replayed. Dropping the terminal control closes the attachment. Explicit termination uses a separate verified command. Android controls and storing the session association across process death remain open.
+The Zellij service reuses the existing CLI command generators for discovery, listing, named creation and termination. An attach-only request checks the exact live name in its remote launcher before handing off to the CLI. A concurrent remote session change can still race the CLI's own name lookup. The Android connection form selects named attachment or creation and can set the remote working directory for creation. Dropping the terminal control closes the attachment. Explicit termination uses a separate verified command. Session associations still need persistence and recovery across process death.
+
+## Remote files
+
+Open **Files** from a selected saved machine, or from a terminal tab backed by a saved machine with an available credential. File operations use the same saved login, jump route and host trust as a terminal connection, with a dedicated SSH connection. Use Machines to supply a new password or key passphrase.
 
 SFTP v3 runs on its own verified connection. The raw `russh-sftp` API bounds incoming packets, reads one directory page at a time and streams data in 32 KiB requests. `raw-string` preserves filenames and handles byte for byte. The caller supplies the byte limit and the staging sink for downloads.
 
 Uploads use an exclusive sibling file with mode 0600. Create-only publication requires `hardlink@openssh.com`, and confirmed replacement requires `posix-rename@openssh.com`. When the server supports `fsync@openssh.com`, the client requests it before closing the file. Replacement publishes the staged inode and its mode. Preserving the destination's owner, links and other metadata remains part of the remote editor compatibility work.
 
-The caller cancels an upload through its transfer token and awaits the outcome so the verified connection can close and remove staging. Lost connections can leave a reported staging path or an uncertain publish result. Reconcile the remote file before retrying. Privileged operations, SCP and Android SAF integration remain open.
+The Android file workspace lists directories, creates new files through upload, downloads regular files, and deletes individual files or empty directories with confirmation. It keeps up to 2,048 entries within a 512 KiB directory-name budget and limits transfers to 1 GiB. Uploads stream from a user-selected SAF descriptor. Downloads stage in private storage before Android opens a destination. A provider write failure can leave a partial destination.
+
+The caller cancels an upload through its transfer token and awaits the outcome so the verified connection can close and remove staging. Lost connections can leave a reported staging path or an uncertain publish result. Reconcile the remote file before retrying. The Android workspace exposes create-only uploads. Replacement, remote editing, privileged operations and SCP remain outside its current operation set.
 
 ## Trust and authentication
 
-The Machines page saves direct SSH endpoints under random stable IDs. A
-saved machine can use an entered password or a password explicitly stored
-in the encrypted repository. Each saved machine has its own pin scope.
+The Machines page saves SSH endpoints under random stable IDs. A saved machine
+can use an entered password, an explicitly stored password or an imported
+OpenSSH private key with a per-connection passphrase. Each saved machine has its own pin scope.
 Quick connect uses an endpoint-scoped namespace. The storage worker checks
 the saved identity and connection policy before loading a credential.
 Use **Forget password** on a saved machine to return it to per-connection

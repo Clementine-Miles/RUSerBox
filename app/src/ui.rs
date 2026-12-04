@@ -15,20 +15,23 @@ use crate::{
         terminal::TerminalView,
     },
     platform::ime::android::{Editor, copy_clipboard, read_clipboard},
-    services::client::Client,
+    services::client::{Client, FileSource},
     theme::{Accent, Brightness, Contrast, Family, Mode, Rgb, Surfaces, Theme},
 };
 
+mod files;
 mod keyboard;
 mod monitor;
 pub(crate) mod pointer;
 mod workspace;
 
+use files::FilesPane;
 use monitor::{MonitorField, MonitorUi};
 use workspace::{Field, Page, Target, WorkspaceUi};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pane {
+    Files,
     Monitor,
 }
 
@@ -45,6 +48,7 @@ pub(crate) struct AppUi {
     pub pointer: pointer::Pointer,
     workspace: WorkspaceUi,
     pane: Option<Pane>,
+    files: Option<FilesPane>,
     monitor: MonitorUi,
     keyboard: keyboard::Keyboard,
     editor: Editor,
@@ -84,6 +88,7 @@ impl AppUi {
             pointer: pointer::Pointer::default(),
             workspace,
             pane: None,
+            files: None,
             monitor,
             keyboard: keyboard::Keyboard::default(),
             editor: Editor::default(),
@@ -123,6 +128,7 @@ impl AppUi {
         let edited = self.drain_editor();
         let mut updated = self.workspace.refresh(visible && self.pane.is_none()) || edited;
         updated |= self.monitor.refresh();
+        updated |= self.files.as_mut().is_some_and(FilesPane::refresh);
         if !self.appearance_loaded
             && let Some(result) = &self.workspace.client.persisted_theme
         {
@@ -181,6 +187,7 @@ impl AppUi {
             None
         } else {
             match self.pane {
+                Some(Pane::Files) => None,
                 Some(Pane::Monitor) => self
                     .monitor
                     .editor_field(&self.context)
@@ -267,6 +274,10 @@ impl AppUi {
     }
 
     fn close_pane(&mut self, app: &AndroidApp) {
+        if self.files.as_ref().is_some_and(|files| !files.can_close()) {
+            return;
+        }
+        self.files = None;
         self.pane = None;
         self.hide_editor(app);
         self.monitor.clear_secrets(&self.context);
@@ -342,17 +353,52 @@ impl AppUi {
                     )
                     .show(ui, |ui| {
                         if self.pane.is_some() {
-                            if ui.button("Back").clicked() {
+                            if self.pane != Some(Pane::Files) && ui.button("Back").clicked() {
                                 self.pane = None;
                             }
                         } else {
                             self.workspace.toolbar(ui);
-                            if ui.button("Monitor").clicked() {
-                                self.pane = Some(Pane::Monitor);
-                            }
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("Monitor").clicked() {
+                                    self.pane = Some(Pane::Monitor);
+                                }
+                                let files_available = match self.workspace.page {
+                                    Page::Machines => self.workspace.can_open_saved_files(),
+                                    Page::Workspace => self.workspace.client.focused().is_some(),
+                                    Page::Settings => false,
+                                };
+                                if ui
+                                    .add_enabled(files_available, Button::new("Files"))
+                                    .clicked()
+                                {
+                                    let source = match self.workspace.page {
+                                        Page::Machines => {
+                                            self.workspace.selected_file_login(ui.ctx()).map(
+                                                |(host, secret)| FileSource::Machine(host, secret),
+                                            )
+                                        }
+                                        Page::Workspace => Some(FileSource::Focused),
+                                        Page::Settings => None,
+                                    };
+                                    if let Some(source) = source {
+                                        let pending = self.workspace.client.prepare_files(source);
+                                        self.files = Some(FilesPane::new(pending, ui.ctx()));
+                                        self.pane = Some(Pane::Files);
+                                    }
+                                }
+                            });
                         }
                     });
                 match self.pane {
+                    Some(Pane::Files) => {
+                        let keep_open = self.files.as_mut().is_some_and(|files| {
+                            files.show(ui, app, self.workspace.client.runtime())
+                        });
+                        if !keep_open {
+                            self.files = None;
+                            self.pane = None;
+                        }
+                    }
                     Some(Pane::Monitor) => self.monitor.show(ui, palette),
                     None => match self.workspace.page {
                         Page::Machines => self.workspace.machines(ui, app),

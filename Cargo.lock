@@ -3052,6 +3052,7 @@ dependencies = [
  "ruserbox-ssh",
  "ruserbox-storage",
  "ruserbox-terminal",
+ "rustix",
  "rustls",
  "sbm_parser",
  "serde",

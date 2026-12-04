@@ -10,6 +10,7 @@ use russh_sftp::{
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::{AttemptId, Error, Phase, SessionLifetime, attempt::Attempt};
+use tokio_util::sync::CancellationToken;
 
 mod upload;
 pub use upload::{UploadFailure, UploadMode, UploadOptions, UploadReceipt};
@@ -28,6 +29,16 @@ pub struct RemoteEntry {
     pub size: Option<u64>,
     pub mode: Option<u32>,
     pub modified_seconds: Option<u32>,
+}
+
+impl RemoteEntry {
+    pub fn is_directory(&self) -> bool {
+        self.mode.is_some_and(|mode| mode & 0o170000 == 0o040000)
+    }
+
+    pub fn is_regular(&self) -> bool {
+        self.mode.is_some_and(|mode| mode & 0o170000 == 0o100000)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -60,6 +71,15 @@ pub enum SftpError {
     Random,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("SFTP mutation failed: {cause}")]
+pub struct SftpMutationError {
+    #[source]
+    pub cause: SftpError,
+    /// The request may have reached the server. Refresh before trying again.
+    pub outcome_uncertain: bool,
+}
+
 pub struct SftpSession {
     lifetime: SessionLifetime,
     raw: RawSftpSession,
@@ -88,6 +108,62 @@ impl SftpSession {
 
     pub fn attempt_id(&self) -> AttemptId {
         self.lifetime.attempt_id()
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.lifetime.lease.0.cancel.is_cancelled()
+    }
+
+    pub async fn closed(&self) {
+        self.lifetime.lease.0.cancel.cancelled().await;
+    }
+
+    /// Resolve a server-side directory without converting its name to UTF-8.
+    pub async fn canonical_path(&mut self, path: &[u8]) -> Result<Vec<u8>, SftpError> {
+        validate_path(path)?;
+        let mut response = self.request(self.raw.realpath(path)).await??.files;
+        if response.len() != 1 {
+            return Err(SftpError::Protocol);
+        }
+        let path = response
+            .pop()
+            .expect("single path response")
+            .filename
+            .into_bytes();
+        validate_path(&path).map_err(|_| SftpError::Protocol)?;
+        Ok(path)
+    }
+
+    /// Explicitly delete one named file or empty directory. There is no recursion.
+    pub async fn remove_entry(
+        &mut self,
+        path: &[u8],
+        directory: bool,
+    ) -> Result<(), SftpMutationError> {
+        validate_path(path).map_err(|cause| SftpMutationError {
+            cause,
+            outcome_uncertain: false,
+        })?;
+        let result = if directory {
+            self.request(self.raw.rmdir(path)).await
+        } else {
+            self.request(self.raw.remove(path)).await
+        };
+        match result {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(error @ ClientError::Status(_))) => Err(SftpMutationError {
+                cause: error.into(),
+                outcome_uncertain: false,
+            }),
+            Ok(Err(error)) => Err(SftpMutationError {
+                cause: error.into(),
+                outcome_uncertain: true,
+            }),
+            Err(cause) => Err(SftpMutationError {
+                cause,
+                outcome_uncertain: true,
+            }),
+        }
     }
 
     /// Streams one directory entry at a time from bounded SFTP pages. The visitor can end the
@@ -150,9 +226,25 @@ impl SftpSession {
         path: &[u8],
         sink: &mut (impl AsyncWrite + Unpin),
         max_bytes: u64,
+        progress: impl FnMut(u64),
+    ) -> Result<u64, SftpError> {
+        self.download_cancellable(path, sink, max_bytes, &CancellationToken::new(), progress)
+            .await
+    }
+
+    /// Cancel copying and close the remote handle without cancelling the connection.
+    pub async fn download_cancellable(
+        &mut self,
+        path: &[u8],
+        sink: &mut (impl AsyncWrite + Unpin),
+        max_bytes: u64,
+        cancel: &CancellationToken,
         mut progress: impl FnMut(u64),
     ) -> Result<u64, SftpError> {
         validate_path(path)?;
+        if cancel.is_cancelled() {
+            return Err(SftpError::Cancelled);
+        }
         let mut lease = HandleLease(Some(&self.lifetime.lease.0));
         let handle = self
             .request(
@@ -163,6 +255,7 @@ impl SftpSession {
             .handle;
         let result = tokio::select! {
             biased;
+            _ = cancel.cancelled() => Err(SftpError::Cancelled),
             _ = self.lifetime.lease.0.cancel.cancelled() => Err(SftpError::Cancelled),
             result = self.copy_file(&handle, sink, max_bytes, &mut progress) => result,
         };

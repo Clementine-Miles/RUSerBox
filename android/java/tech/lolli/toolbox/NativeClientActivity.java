@@ -65,8 +65,8 @@ public final class NativeClientActivity extends NativeActivity {
         return ClientKeystore.unwrap(aad, wrapped);
     }
 
-    public void requestDocument(long id, String mimeType, String filename) {
-        documents.request(id, mimeType, filename);
+    public void requestDocument(long id, String mimeType, String filename, boolean named) {
+        documents.request(id, mimeType, filename, named);
     }
 
     public void cancelDocument(long id) {

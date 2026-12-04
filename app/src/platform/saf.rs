@@ -2,6 +2,11 @@ use std::{os::fd::OwnedFd, sync::Mutex};
 
 use tokio::sync::oneshot;
 
+#[cfg(target_os = "android")]
+mod descriptor;
+#[cfg(target_os = "android")]
+pub(crate) use descriptor::DocumentIo;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SafError {
     Busy,
@@ -10,15 +15,22 @@ pub enum SafError {
     Denied,
     Unavailable,
     InvalidRequest,
+    MissingName,
 }
 
-type ResultFd = Result<OwnedFd, SafError>;
+struct Document {
+    descriptor: OwnedFd,
+    #[cfg(target_os = "android")]
+    name: Option<String>,
+}
+
+type Selection = Result<Document, SafError>;
 
 struct Queue(Mutex<Slot>);
 
 struct Slot {
     next: i64,
-    pending: Option<(i64, oneshot::Sender<ResultFd>)>,
+    pending: Option<(i64, oneshot::Sender<Selection>)>,
 }
 
 impl Queue {
@@ -29,7 +41,7 @@ impl Queue {
         }))
     }
 
-    fn start(&self) -> Result<(i64, oneshot::Receiver<ResultFd>), SafError> {
+    fn start(&self) -> Result<(i64, oneshot::Receiver<Selection>), SafError> {
         let mut slot = self.0.lock().unwrap();
         if slot.pending.is_some() {
             return Err(SafError::Busy);
@@ -41,7 +53,7 @@ impl Queue {
         Ok((id, receive))
     }
 
-    fn take(&self, id: i64) -> Option<oneshot::Sender<ResultFd>> {
+    fn take(&self, id: i64) -> Option<oneshot::Sender<Selection>> {
         let mut slot = self.0.lock().unwrap();
         if slot
             .pending
@@ -54,7 +66,7 @@ impl Queue {
         }
     }
 
-    fn deliver(&self, id: i64, result: ResultFd) {
+    fn deliver(&self, id: i64, result: Selection) {
         if let Some(reply) = self.take(id) {
             let _ = reply.send(result);
         }
@@ -67,7 +79,9 @@ mod android {
     use std::os::fd::FromRawFd;
 
     use android_activity::AndroidApp;
-    use jni::{jni_sig, jni_str, sys};
+    use jni::{
+        EnvUnowned, errors::ThrowRuntimeExAndDefault, jni_sig, jni_str, objects::JCharArray, sys,
+    };
 
     use crate::platform::jni_activity;
 
@@ -87,15 +101,28 @@ mod android {
         }
 
         pub async fn open_read(&self, mime_type: &str) -> Result<OwnedFd, SafError> {
-            self.pick(mime_type, None).await
+            Ok(self.pick(mime_type, None, false).await?.descriptor)
+        }
+
+        /// Load the provider's display name for the same user-selected descriptor.
+        pub async fn open_named(&self, mime_type: &str) -> Result<(OwnedFd, String), SafError> {
+            let document = self.pick(mime_type, None, true).await?;
+            let name = document
+                .name
+                .filter(|name| valid_filename(name))
+                .ok_or(SafError::MissingName)?;
+            Ok((document.descriptor, name))
         }
 
         /// Ask Android for a new destination. Closing the descriptor does not delete it.
         pub async fn create(&self, mime_type: &str, filename: &str) -> Result<OwnedFd, SafError> {
-            self.pick(mime_type, Some(filename)).await
+            Ok(self
+                .pick(mime_type, Some(filename), false)
+                .await?
+                .descriptor)
         }
 
-        async fn pick(&self, mime_type: &str, filename: Option<&str>) -> Result<OwnedFd, SafError> {
+        async fn pick(&self, mime_type: &str, filename: Option<&str>, named: bool) -> Selection {
             validate(mime_type, filename)?;
             let (id, result) = REQUESTS.start()?;
             let _request = Request { picker: self, id };
@@ -105,8 +132,8 @@ mod android {
                 env.call_method(
                     activity,
                     jni_str!("requestDocument"),
-                    jni_sig!((long, java.lang.String, java.lang.String) -> void),
-                    &[id.into(), (&mime).into(), (&filename).into()],
+                    jni_sig!((long, java.lang.String, java.lang.String, boolean) -> void),
+                    &[id.into(), (&mime).into(), (&filename).into(), named.into()],
                 )?;
                 Ok(())
             })
@@ -142,15 +169,36 @@ mod android {
 
     #[unsafe(no_mangle)]
     extern "system" fn Java_tech_lolli_toolbox_SafDocuments_deliver(
-        _env: *mut sys::JNIEnv,
+        env: *mut sys::JNIEnv,
         _class: sys::jclass,
         id: sys::jlong,
         status: sys::jint,
         fd: sys::jint,
+        raw_name: sys::jcharArray,
     ) {
         // Java transfers ownership with detachFd, even if this request is now obsolete.
         let owned = (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) });
-        let result = decode_status(status).and_then(|()| owned.ok_or(SafError::Unavailable));
+        let result = decode_status(status).and_then(|()| {
+            let descriptor = owned.ok_or(SafError::Unavailable)?;
+            let name = if raw_name.is_null() {
+                None
+            } else {
+                // This object is borrowed from the Java callback's local frame.
+                let mut env = unsafe { EnvUnowned::from_raw(env) };
+                env.with_env(|env| -> jni::errors::Result<Option<String>> {
+                    let array = unsafe { env.as_cast_raw::<JCharArray>(&raw_name)? };
+                    let len = array.len(env)?;
+                    if len > 255 {
+                        return Ok(None);
+                    }
+                    let mut units = [0; 255];
+                    array.get_region(env, 0, &mut units[..len])?;
+                    Ok(String::from_utf16(&units[..len]).ok())
+                })
+                .resolve::<ThrowRuntimeExAndDefault>()
+            };
+            Ok(Document { descriptor, name })
+        });
         REQUESTS.deliver(id, result);
     }
 }
@@ -176,7 +224,7 @@ fn validate(mime: &str, filename: Option<&str>) -> Result<(), SafError> {
     Ok(())
 }
 
-fn valid_filename(name: &str) -> bool {
+pub(crate) fn valid_filename(name: &str) -> bool {
     !name.trim().is_empty()
         && name.len() <= 255
         && !matches!(name, "." | "..")
@@ -214,19 +262,29 @@ mod tests {
 
         let (fd, mut peer) = UnixStream::pair().unwrap();
         peer.set_nonblocking(true).unwrap();
-        queue.deliver(cancelled, Ok(fd.into()));
+        queue.deliver(
+            cancelled,
+            Ok(Document {
+                descriptor: fd.into(),
+            }),
+        );
         assert_eq!(peer.read(&mut [0]).unwrap(), 0);
         queue.deliver(current, Err(SafError::ActivityClosed));
-        assert_eq!(
-            result.blocking_recv().unwrap().unwrap_err(),
-            SafError::ActivityClosed
-        );
+        assert!(matches!(
+            result.blocking_recv().unwrap(),
+            Err(SafError::ActivityClosed)
+        ));
 
         let (current, result) = queue.start().unwrap();
         drop(result);
         let (fd, mut peer) = UnixStream::pair().unwrap();
         peer.set_nonblocking(true).unwrap();
-        queue.deliver(current, Ok(fd.into()));
+        queue.deliver(
+            current,
+            Ok(Document {
+                descriptor: fd.into(),
+            }),
+        );
         assert_eq!(peer.read(&mut [0]).unwrap(), 0);
     }
 

@@ -107,6 +107,11 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    #[cfg(target_os = "android")]
+    pub(super) fn connection_factory(&self) -> Arc<ConnectionFactory> {
+        self.factory.clone()
+    }
+
     /// All sessions run on the application runtime supplied by the caller.
     pub fn new(runtime: Handle, factory: Arc<ConnectionFactory>) -> Self {
         Self {

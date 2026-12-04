@@ -135,6 +135,27 @@ impl WorkspaceUi {
         }
     }
 
+    pub(crate) fn can_open_saved_files(&self) -> bool {
+        !self.client.storage_busy()
+            && self
+                .selected_host
+                .as_ref()
+                .is_some_and(|host| host.ssh.is_some())
+    }
+
+    pub(crate) fn selected_file_login(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Option<(SavedHost, Option<Zeroizing<String>>)> {
+        if !self.can_open_saved_files() {
+            return None;
+        }
+        let host = self.selected_host.clone()?;
+        let authentication = host.ssh.as_ref()?.authentication;
+        let secret = self.take_saved_secret(ctx, authentication);
+        Some((host, secret))
+    }
+
     fn take_saved_secret(
         &mut self,
         ctx: &egui::Context,
