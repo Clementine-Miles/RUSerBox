@@ -3,7 +3,7 @@ use egui::{Button, ScrollArea, TextEdit, Ui};
 use zeroize::Zeroizing;
 
 use crate::services::{
-    hosts::{DirectSsh, Endpoint, NewHost, SavedHost},
+    hosts::{Endpoint, NewHost, SavedAuth, SavedHost, SavedSsh},
     workspace::{OpenTab, Program, ZellijMode},
     zellij::Binary,
 };
@@ -29,7 +29,7 @@ impl WorkspaceUi {
             if let Some(host) = self.selected_host.clone() {
                 self.saved_connection(ui, host);
             } else {
-                self.quick_connection(ui);
+                self.quick_connection(ui, app);
             }
         });
     }
@@ -82,16 +82,16 @@ impl WorkspaceUi {
             self.show_host(ui, None);
             return;
         }
-        let Some(DirectSsh {
+        let Some(SavedSsh {
             endpoint,
-            remembered,
+            authentication,
         }) = &host.ssh
         else {
             ui.label("This machine requires a different connection policy.");
             return;
         };
         ui.label(endpoint.label());
-        if *remembered {
+        if matches!(authentication, SavedAuth::Password { remembered: true }) {
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .checkbox(&mut self.use_remembered_password, "Use stored SSH password")
@@ -107,9 +107,16 @@ impl WorkspaceUi {
                 }
             });
         }
-        let enter_password = !remembered || !self.use_remembered_password;
-        if enter_password {
-            self.form.password_field(ui);
+        match authentication {
+            SavedAuth::PrivateKey => {
+                ui.label("Stored SSH private key");
+                self.form
+                    .password_field(ui, "Key passphrase (if encrypted)");
+            }
+            SavedAuth::Password { remembered } if !remembered || !self.use_remembered_password => {
+                self.form.password_field(ui, "Password");
+            }
+            _ => {}
         }
         self.form.program_fields(ui);
         if ui
@@ -118,7 +125,7 @@ impl WorkspaceUi {
         {
             match self.form.program() {
                 Ok(program) => {
-                    let password = enter_password.then(|| self.form.take_password(ui.ctx()));
+                    let password = self.take_saved_secret(ui.ctx(), *authentication);
                     if self.client.connect_saved(host, password, program) {
                         self.enter_workspace();
                     }
@@ -128,14 +135,33 @@ impl WorkspaceUi {
         }
     }
 
-    fn quick_connection(&mut self, ui: &mut Ui) {
+    fn take_saved_secret(
+        &mut self,
+        ctx: &egui::Context,
+        authentication: SavedAuth,
+    ) -> Option<Zeroizing<String>> {
+        let secret = self.form.take_password(ctx);
+        match authentication {
+            SavedAuth::PrivateKey => (!secret.is_empty()).then_some(secret),
+            SavedAuth::Password { remembered: true } if self.use_remembered_password => None,
+            SavedAuth::Password { .. } => Some(secret),
+        }
+    }
+
+    fn quick_connection(&mut self, ui: &mut Ui, app: &AndroidApp) {
         ui.heading("Quick connect");
         input(ui, Field::Host, &mut self.form.host, "SSH host");
         input(ui, Field::Port, &mut self.form.port, "Port");
         input(ui, Field::User, &mut self.form.user, "Username");
-        self.form.password_field(ui);
+        self.form.password_field(ui, "Password");
         self.form.program_fields(ui);
-        if ui.button("Connect").clicked() {
+        if !self.form.jumps.is_empty() {
+            ui.label("Save the machine to connect through its jump route.");
+        }
+        if ui
+            .add_enabled(self.form.jumps.is_empty(), Button::new("Connect"))
+            .clicked()
+        {
             match self
                 .form
                 .endpoint()
@@ -161,31 +187,79 @@ impl WorkspaceUi {
                 &mut self.form.name,
                 "Display name (optional)",
             );
+            self.jump_choices(ui);
             ui.checkbox(&mut self.form.remember, "Store SSH password on this device");
-            if ui
-                .add_enabled(!self.client.storage_busy(), Button::new("Save machine"))
-                .clicked()
-            {
+            let busy = self.client.storage_busy();
+            let (save, import) = ui
+                .horizontal_wrapped(|ui| {
+                    let save = ui.add_enabled(!busy, Button::new("Save machine")).clicked();
+                    let import = ui
+                        .add_enabled(!busy, Button::new("Save with key file…"))
+                        .clicked();
+                    (save, import)
+                })
+                .inner;
+            if save || import {
                 match self.form.endpoint() {
                     Ok(endpoint) => {
-                        if self.form.remember && self.form.password.is_empty() {
+                        if save && self.form.remember && self.form.password.is_empty() {
                             self.client.error = Some("Enter the password to store".into());
                             return;
                         }
-                        let password = self
-                            .form
-                            .remember
-                            .then(|| self.form.take_password(ui.ctx()));
-                        if self.client.save_host(NewHost {
+                        let secret = self.form.take_password(ui.ctx());
+                        let host = NewHost {
                             endpoint,
                             name: self.form.name.clone(),
-                            password,
-                        }) {
+                            password: (save && self.form.remember).then_some(secret),
+                            jumps: self.form.jumps.iter().map(|(id, _)| id.clone()).collect(),
+                        };
+                        let accepted = if import {
+                            self.client.save_host_with_key(app, host)
+                        } else {
+                            self.client.save_host(host)
+                        };
+                        if accepted {
                             self.form.remember = false;
                         }
                     }
                     Err(error) => self.client.error = Some(error.into()),
                 }
+            }
+        });
+    }
+
+    fn jump_choices(&mut self, ui: &mut Ui) {
+        ui.collapsing("SSH jump route", |ui| {
+            ui.label("Add saved machines in connection order, starting with the first server this device can reach.");
+            ui.label("Each jump requires a saved password or a private key without a passphrase.");
+            let mut remove = None;
+            for (index, (id, name)) in self.form.jumps.iter().enumerate() {
+                ui.push_id(id, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("{}. {name}", index + 1));
+                        if ui.button("Remove").clicked() {
+                            remove = Some(index);
+                        }
+                    });
+                });
+            }
+            if let Some(index) = remove {
+                self.form.jumps.remove(index);
+            }
+            for host in &self.client.hosts.hosts {
+                let Some(ssh) = &host.ssh else { continue };
+                if !matches!(ssh.authentication, SavedAuth::Password { remembered: true } | SavedAuth::PrivateKey) {
+                    continue;
+                }
+                if self.form.jumps.iter().any(|(id, _)| id == &host.id) {
+                    continue;
+                }
+                let available = self.form.jumps.len() < ruserbox_storage::MAX_SSH_ROUTE_HOPS;
+                ui.push_id((&host.id, "jump"), |ui| {
+                    if ui.add_enabled(available, Button::new(format!("Add {}", host.name))).clicked() {
+                        self.form.jumps.push((host.id.clone(), host.name.clone()));
+                    }
+                });
             }
         });
     }
@@ -274,14 +348,14 @@ impl HostForm {
         })
     }
 
-    fn password_field(&mut self, ui: &mut Ui) {
+    fn password_field(&mut self, ui: &mut Ui, hint: &str) {
         // The real buffer belongs to the framework editor. egui can copy
         // its edit buffer into an undo snapshot even in password mode.
         let mut masked = "•".repeat(self.password.chars().count());
         ui.add(
             TextEdit::singleline(&mut masked)
                 .id(Field::Password.id())
-                .hint_text("Password")
+                .hint_text(hint)
                 .password(true)
                 .char_limit(Field::Password.limit()),
         );

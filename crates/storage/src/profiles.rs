@@ -7,7 +7,7 @@ use std::{collections::HashSet, ops::Bound};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    ClientStore, Error, db_error, private_keys,
+    ClientStore, Error, PrivateKey, db_error, private_keys,
     record::{RecordType, validate_name},
 };
 
@@ -22,6 +22,7 @@ const CREDENTIALS: TableDefinition<&str, &[u8]> = TableDefinition::new("credenti
 pub const MAX_HOST_TAGS: usize = 1024;
 pub const MAX_HOST_FIELD_BYTES: usize = 256 * 1024;
 pub const MAX_HOST_PROFILE_PAGE_SIZE: usize = 32;
+pub const MAX_SSH_ROUTE_HOPS: usize = 8;
 const HOST: RecordType = RecordType {
     purpose: b"RUSerBox/client/host_profiles/v1",
     max_archive: MAX_HOST_FIELD_BYTES,
@@ -93,6 +94,21 @@ pub struct Credential {
     pub rev: i64,
 }
 
+pub enum StoredSshCredential {
+    Password(Credential),
+    Key(PrivateKey),
+}
+
+pub struct SshLoginProfile {
+    pub host: HostProfile,
+    pub credential: Option<StoredSshCredential>,
+}
+
+pub struct SshRouteProfile {
+    pub target: SshLoginProfile,
+    pub jumps: Vec<SshLoginProfile>,
+}
+
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 struct CredentialV1 {
     kind: CredentialKind,
@@ -106,37 +122,77 @@ impl ClientStore {
         self.profile_record(HOSTS, id, |bytes| self.open_host_profile(id, bytes))
     }
 
-    /// Resolve the profile, route restriction and optional password in one read snapshot.
-    pub fn direct_ssh_profile(
+    /// Read every hop, its policy and its credential from the same redb snapshot.
+    pub fn ssh_route_profile(
         &self,
         id: &str,
         revision: i64,
-        read_password: bool,
-    ) -> Result<(HostProfile, Option<Credential>), Error> {
+        read_target_password: bool,
+    ) -> Result<SshRouteProfile, Error> {
         let read = self.db.begin_read().map_err(db_error)?;
-        let profile =
-            profile_record_at(&read, HOSTS, id, |bytes| self.open_host_profile(id, bytes))?
-                .ok_or(Error::HostMissing)?;
-        if profile.rev != revision {
+        let host = self.host_at(&read, id)?;
+        if host.rev != revision {
             return Err(Error::HostRevisionChanged);
         }
-        if !self.host_jumps_at(&read, id)?.is_empty() {
-            return Err(Error::HostJumpRequired);
+        let route = self.host_jumps_at(&read, id)?;
+        if route.len() > MAX_SSH_ROUTE_HOPS {
+            return Err(Error::HostJumpLimit);
         }
-        let password = if read_password && let Some(id) = &profile.ssh.password_id {
-            let credential = profile_record_at(&read, CREDENTIALS, id, |bytes| {
-                self.open_credential(id, bytes)
-            })?
-            .filter(|credential| credential.kind == CredentialKind::SshPassword)
-            .ok_or(Error::CredentialReference)?;
-            Some(credential)
-        } else {
-            None
-        };
-        Ok((profile, password))
+        let mut seen = HashSet::from([id]);
+        let mut jumps = Vec::with_capacity(route.len());
+        for (index, jump) in route.iter().enumerate() {
+            let jump_id = jump.target_id.as_str();
+            if !seen.insert(jump_id) {
+                return Err(Error::HostJumpCycle);
+            }
+            let required = self.host_jumps_at(&read, jump_id)?;
+            if !required.is_empty()
+                && !required
+                    .iter()
+                    .map(|next| &next.target_id)
+                    .eq(route[..index].iter().map(|next| &next.target_id))
+            {
+                return Err(Error::HostJumpPrefix);
+            }
+            let hop = self.host_at(&read, jump_id)?;
+            jumps.push(self.ssh_login_at(&read, hop, true)?);
+        }
+        let target = self.ssh_login_at(&read, host, read_target_password)?;
+        Ok(SshRouteProfile { target, jumps })
     }
 
-    fn open_host_profile(&self, id: &str, bytes: &[u8]) -> Result<HostProfile, Error> {
+    fn host_at(&self, read: &ReadTransaction, id: &str) -> Result<HostProfile, Error> {
+        profile_record_at(read, HOSTS, id, |bytes| self.open_host_profile(id, bytes))?
+            .ok_or(Error::HostMissing)
+    }
+
+    fn ssh_login_at(
+        &self,
+        read: &ReadTransaction,
+        host: HostProfile,
+        read_password: bool,
+    ) -> Result<SshLoginProfile, Error> {
+        let credential = match (&host.ssh.private_key_id, &host.ssh.password_id) {
+            (Some(_), Some(_)) => return Err(Error::CredentialReference),
+            (Some(id), None) => Some(StoredSshCredential::Key(
+                profile_record_at(read, private_keys::KEYS, id, |bytes| {
+                    self.cipher.open_private_key(id, bytes)
+                })?
+                .ok_or(Error::CredentialReference)?,
+            )),
+            (None, Some(id)) if read_password => Some(StoredSshCredential::Password(
+                profile_record_at(read, CREDENTIALS, id, |bytes| {
+                    self.open_credential(id, bytes)
+                })?
+                .filter(|credential| credential.kind == CredentialKind::SshPassword)
+                .ok_or(Error::CredentialReference)?,
+            )),
+            _ => None,
+        };
+        Ok(SshLoginProfile { host, credential })
+    }
+
+    pub(crate) fn open_host_profile(&self, id: &str, bytes: &[u8]) -> Result<HostProfile, Error> {
         self.cipher
             .read_archive(HOST, id.as_bytes(), bytes, |archive| {
                 let profile = rkyv::from_bytes::<HostProfile, ArchiveError>(archive)
@@ -211,7 +267,7 @@ impl ClientStore {
         profile_record_at(&read, definition, id, decode)
     }
 
-    fn open_credential(&self, id: &str, bytes: &[u8]) -> Result<Credential, Error> {
+    pub(crate) fn open_credential(&self, id: &str, bytes: &[u8]) -> Result<Credential, Error> {
         self.cipher
             .read_archive(CREDENTIAL, id.as_bytes(), bytes, |archive| {
                 let record = rkyv::from_bytes::<CredentialV1, ArchiveError>(archive)
@@ -226,7 +282,7 @@ impl ClientStore {
             })
     }
 
-    fn seal_credential(&self, credential: &Credential) -> Result<Vec<u8>, Error> {
+    pub(crate) fn seal_credential(&self, credential: &Credential) -> Result<Vec<u8>, Error> {
         let id = &credential.id;
         validate_name(id)?;
         if credential.secret.len() > CREDENTIAL.max_archive - 128 {
@@ -282,6 +338,20 @@ impl ClientStore {
         host: &HostProfile,
         credential: Option<&Credential>,
     ) -> Result<(), Error> {
+        self.create_host_profile_with_route(host, credential, None, &[])
+    }
+
+    /// Create the machine, its new credentials and its route in one transaction.
+    pub fn create_host_profile_with_route(
+        &self,
+        host: &HostProfile,
+        credential: Option<&Credential>,
+        private_key: Option<&PrivateKey>,
+        jumps: &[HostJump],
+    ) -> Result<(), Error> {
+        if jumps.len() > MAX_SSH_ROUTE_HOPS {
+            return Err(Error::HostJumpLimit);
+        }
         let record = self.seal_host_profile(host)?;
         let new_credential = credential
             .map(|credential| {
@@ -315,11 +385,29 @@ impl ClientStore {
                 .insert(id, record.as_slice())
                 .map_err(db_error)?;
         }
+        if let Some(key) = private_key {
+            if host.ssh.private_key_id.as_ref() != Some(&key.id) || host.ssh.password_id.is_some() {
+                return Err(Error::CredentialReference);
+            }
+            if write
+                .open_table(private_keys::KEYS)
+                .map_err(db_error)?
+                .get(key.id.as_str())
+                .map_err(db_error)?
+                .is_some()
+            {
+                return Err(Error::CredentialAlreadyExists);
+            }
+            self.put_private_key_at(&write, key)?;
+        }
         self.write_host_profile(&write, host, &record)?;
+        if !jumps.is_empty() {
+            self.write_host_jumps_at(&write, &host.id, jumps)?;
+        }
         write.commit().map_err(db_error)
     }
 
-    fn seal_host_profile(&self, host: &HostProfile) -> Result<Vec<u8>, Error> {
+    pub(crate) fn seal_host_profile(&self, host: &HostProfile) -> Result<Vec<u8>, Error> {
         let id = host.id.as_str();
         validate_name(id)?;
         if host.ssh.address.is_none() && host.monitor.address.is_none() && !host.is_local {
@@ -368,7 +456,7 @@ impl ClientStore {
         self.cipher.seal_archive(HOST, id.as_bytes(), archive)
     }
 
-    fn write_host_profile(
+    pub(crate) fn write_host_profile(
         &self,
         write: &WriteTransaction,
         host: &HostProfile,
@@ -567,7 +655,7 @@ mod tests {
             ordinal,
             target_id: target.to_owned(),
         };
-        let jumps = [jump(-2, "b"), jump(5, "a"), jump(9, "b")];
+        let jumps = [jump(-2, "b"), jump(5, "c")];
         store.put_host_profile(&profile("a")).unwrap();
         assert!(store.host_jumps("a").unwrap().is_empty());
         assert!(matches!(
@@ -576,7 +664,12 @@ mod tests {
         ));
         assert!(store.host_jumps("a").unwrap().is_empty());
         store.put_host_profile(&profile("b")).unwrap();
+        store.put_host_profile(&profile("c")).unwrap();
         store.import_host_jumps("a", &jumps).unwrap();
+        assert!(matches!(
+            store.import_host_jumps("a", &[jump(1, "b"), jump(2, "a")]),
+            Err(Error::HostJumpCycle)
+        ));
         assert!(matches!(
             store.import_host_jumps("a", &[jump(1, "b"), jump(2, "missing")]),
             Err(Error::HostJumpReference)

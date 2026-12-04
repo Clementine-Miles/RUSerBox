@@ -171,6 +171,11 @@ impl Client {
         self.submit(Work::Save(host))
     }
 
+    pub fn save_host_with_key(&mut self, app: &AndroidApp, host: NewHost) -> bool {
+        self.error = self.repository.save_with_key(app, host).err();
+        self.error.is_none()
+    }
+
     pub fn forget_password(&mut self, host: SavedHost) {
         self.submit(Work::ForgetPassword(host));
     }
@@ -214,7 +219,9 @@ impl Client {
                     self.load_hosts(None);
                 }
                 Ok(Update::Connect(name, login, program)) => {
-                    self.open_tab(name, OpenTab::interactive(login, program));
+                    let mut tab = OpenTab::interactive(login.login, program);
+                    tab.route = login.route;
+                    self.open_tab(name, tab);
                 }
                 Ok(Update::AppearanceSaved(theme)) => self.persisted_theme = Some(Ok(theme)),
                 Err(error) => self.error = Some(error),

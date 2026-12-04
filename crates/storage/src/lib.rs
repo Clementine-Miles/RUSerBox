@@ -7,7 +7,8 @@ pub use known_hosts::KnownHostEndpoint;
 pub use private_keys::PrivateKey;
 pub use profiles::{
     Credential, CredentialKind, HostJump, HostProfile, MAX_HOST_FIELD_BYTES, MAX_HOST_JUMPS,
-    MAX_HOST_PROFILE_PAGE_SIZE, MAX_HOST_TAGS, MonitorSettings, PortForward, SshSettings,
+    MAX_HOST_PROFILE_PAGE_SIZE, MAX_HOST_TAGS, MAX_SSH_ROUTE_HOPS, MonitorSettings, PortForward,
+    SshLoginProfile, SshRouteProfile, SshSettings, StoredSshCredential,
 };
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition, TableError};
@@ -101,8 +102,12 @@ pub enum Error {
     CredentialAlreadyExists,
     #[error("SSH jump owner or target profile does not exist")]
     HostJumpReference,
-    #[error("host profile requires an SSH jump route")]
-    HostJumpRequired,
+    #[error("SSH jump route is too long")]
+    HostJumpLimit,
+    #[error("SSH jump route contains a repeated profile")]
+    HostJumpCycle,
+    #[error("SSH jump route differs from a hop's required route")]
+    HostJumpPrefix,
     #[error("SSH jump ordinals must be strictly increasing")]
     HostJumpOrder,
     #[error("port forward references a missing host")]

@@ -10,6 +10,7 @@ fn draft(name: &str, password: Option<&str>) -> NewHost {
         endpoint: Endpoint::new("quick-connect", "Example.ORG", 2222, "  admin ").unwrap(),
         name: name.into(),
         password: password.map(|p| Zeroizing::new(p.into())),
+        jumps: Vec::new(),
     }
 }
 
@@ -45,13 +46,16 @@ fn saved_profiles_keep_stable_ids_and_only_retain_opted_in_passwords() {
     );
     let (name, login) = login(&db, saved.clone(), None).unwrap();
     assert_eq!(name, "Home lab");
-    assert_eq!(login.host.profile_id(), a.id);
-    assert_eq!(login.user, "admin");
-    assert!(matches!(login.credential, Credential::Password(value) if value.as_str() == secret));
+    assert_eq!(login.login.host.profile_id(), a.id);
+    assert_eq!(login.login.user, "admin");
+    assert!(login.route.jumps.is_empty());
+    assert!(
+        matches!(login.login.credential, Credential::Password(value) if value.as_str() == secret)
+    );
     let (_, alternate) =
         super::login(&db, saved.clone(), Some(Zeroizing::new("other".into()))).unwrap();
     assert!(
-        matches!(alternate.credential, Credential::Password(value) if value.as_str() == "other")
+        matches!(alternate.login.credential, Credential::Password(value) if value.as_str() == "other")
     );
 
     let saved = records
@@ -60,12 +64,15 @@ fn saved_profiles_keep_stable_ids_and_only_retain_opted_in_passwords() {
         .find(|row| row.id == b.id)
         .unwrap();
     assert_eq!(saved.name, "example.org");
-    assert!(!saved.ssh.as_ref().unwrap().remembered);
+    assert!(matches!(
+        saved.ssh.as_ref().unwrap().authentication,
+        SavedAuth::Password { remembered: false }
+    ));
     assert!(super::login(&db, saved.clone(), None).is_err());
     let (_, one_time) = super::login(&db, saved, Some(Zeroizing::new("one time".into()))).unwrap();
-    assert_eq!(one_time.host.profile_id(), b.id);
+    assert_eq!(one_time.login.host.profile_id(), b.id);
     assert!(
-        matches!(one_time.credential, Credential::Password(value) if value.as_str() == "one time")
+        matches!(one_time.login.credential, Credential::Password(value) if value.as_str() == "one time")
     );
     assert_eq!(db.credential_count().unwrap(), 1);
 }
@@ -95,7 +102,7 @@ fn machine_pages_have_a_stable_exclusive_cursor() {
 }
 
 #[test]
-fn stale_identity_and_required_jump_block_saved_login_resolution() {
+fn stale_identity_and_missing_jump_credential_block_saved_login_resolution() {
     let dir = tempfile::tempdir().unwrap();
     let db = ClientStore::create(&dir.path().join("client.redb"), &TestDevice::default()).unwrap();
     let saved = save(&db, draft("proxy target", Some("fixture password"))).unwrap();
@@ -115,11 +122,53 @@ fn stale_identity_and_required_jump_block_saved_login_resolution() {
         }],
     )
     .unwrap();
-    assert_eq!(
+    assert!(
         login(&db, SavedHost::from_profile(profile), None)
             .err()
-            .unwrap(),
-        "This machine requires an SSH jump route"
+            .unwrap()
+            .starts_with("Jump host gateway:")
+    );
+}
+
+#[test]
+fn saved_route_resolves_in_order_and_cannot_skip_a_required_hop() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = ClientStore::create(&dir.path().join("client.redb"), &TestDevice::default()).unwrap();
+    let first = save(&db, draft("first gateway", Some("first password"))).unwrap();
+    let mut second = draft("second gateway", Some("second password"));
+    second.endpoint = Endpoint::new("quick-connect", "middle.example.org", 22, "jump").unwrap();
+    second.jumps.push(first.id.clone());
+    let second = save(&db, second).unwrap();
+
+    let mut target = draft("target", Some("target password"));
+    target.endpoint = Endpoint::new("quick-connect", "target.example.org", 22, "operator").unwrap();
+    target.jumps.extend([first.id.clone(), second.id.clone()]);
+    let target = save(&db, target).unwrap();
+    let (_, resolved) = login(&db, target.clone(), None).unwrap();
+    assert_eq!(resolved.login.host.profile_id(), target.id);
+    assert_eq!(
+        resolved
+            .route
+            .jumps
+            .iter()
+            .map(|login| login.host.profile_id())
+            .collect::<Vec<_>>(),
+        [first.id.as_str(), second.id.as_str()]
+    );
+
+    db.import_host_jumps(
+        &target.id,
+        &[HostJump {
+            ordinal: 0,
+            target_id: second.id,
+        }],
+    )
+    .unwrap();
+    assert!(
+        login(&db, target, None)
+            .err()
+            .unwrap()
+            .contains("required route")
     );
 }
 
@@ -142,6 +191,6 @@ fn forgetting_saved_password_keeps_endpoint_pins_and_requires_entry() {
     assert!(login(&db, updated.clone(), None).is_err());
     let (_, login) = login(&db, updated, Some(Zeroizing::new("typed".into()))).unwrap();
     assert!(
-        matches!(login.credential, Credential::Password(password) if password.as_str() == "typed")
+        matches!(login.login.credential, Credential::Password(password) if password.as_str() == "typed")
     );
 }

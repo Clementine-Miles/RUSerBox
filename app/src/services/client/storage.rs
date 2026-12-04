@@ -1,18 +1,22 @@
 //! One outstanding storage job for the Android workspace.
 
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::sync::Arc;
+use std::time::Duration;
 
 use android_activity::AndroidApp;
-use ruserbox_ssh::Login;
 use ruserbox_storage::ClientStore;
-use tokio::{runtime::Runtime, sync::oneshot};
+use tokio::{
+    runtime::Runtime,
+    sync::{Semaphore, oneshot},
+    task::AbortHandle,
+};
 use zeroize::Zeroizing;
 
 use super::Repaint;
 use crate::{
     services::{
-        hosts::{self, HostPage, NewHost, SavedHost},
+        hosts::{self, HostPage, NewHost, ResolvedLogin, SavedHost},
         preferences,
         workspace::Program,
     },
@@ -31,13 +35,20 @@ pub(super) enum Update {
     Opened(Arc<ClientStore>, Result<Theme, String>),
     List(HostPage),
     HostUpdated(SavedHost),
-    Connect(String, Login, Program),
+    Connect(String, Box<ResolvedLogin>, Program),
     AppearanceSaved(Theme),
 }
 
 struct Pending {
     result: oneshot::Receiver<Result<Update, String>>,
     preparing_connection: bool,
+    task: AbortHandle,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 pub(super) struct Repository {
@@ -97,10 +108,63 @@ impl Repository {
                 hosts::forget_password(&store, host).map(Update::HostUpdated)
             }
             Work::Connect(host, password, program) => hosts::login(&store, host, password)
-                .map(|(name, login)| Update::Connect(name, login, program)),
+                .map(|(name, login)| Update::Connect(name, Box::new(login), program)),
             Work::SaveAppearance(theme) => {
                 preferences::save(&store, theme).map(|()| Update::AppearanceSaved(theme))
             }
+        });
+        Ok(())
+    }
+
+    pub fn save_with_key(&mut self, app: &AndroidApp, host: NewHost) -> Result<(), String> {
+        if self.busy() {
+            return Err("Client storage is busy".into());
+        }
+        let store = self.store.clone().ok_or("Client storage is locked")?;
+        static KEY_READER: Semaphore = Semaphore::const_new(1);
+        let permit = KEY_READER
+            .try_acquire()
+            .map_err(|_| "A prior key document read is still finishing")?;
+        let picker = crate::DocumentPicker::new(app);
+        self.launch_async(false, async move {
+            let fd = picker.open_read("*/*").await.map_err(|error| match error {
+                crate::SafError::Cancelled => "Key import cancelled".to_owned(),
+                other => format!("Could not open key document: {other:?}"),
+            })?;
+            let reader = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let file = std::fs::File::from(fd);
+                if !file.metadata()?.is_file() {
+                    return Err(std::io::Error::new(
+                        ErrorKind::InvalidInput,
+                        "The selected key provider must supply a regular document",
+                    ));
+                }
+                const MAX_KEY_FILE: usize = 64 * 1024;
+                let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_KEY_FILE + 1));
+                file.take((MAX_KEY_FILE + 1) as u64)
+                    .read_to_end(&mut bytes)?;
+                if bytes.len() > MAX_KEY_FILE {
+                    return Err(std::io::Error::new(
+                        ErrorKind::InvalidData,
+                        "The selected key exceeds 64 KiB",
+                    ));
+                }
+                let text = std::str::from_utf8(&bytes).map_err(|_| {
+                    std::io::Error::new(ErrorKind::InvalidData, "The selected key is not UTF-8")
+                })?;
+                Ok(Zeroizing::new(text.to_owned()))
+            });
+            let key = tokio::time::timeout(Duration::from_secs(10), reader)
+                .await
+                .map_err(|_| "The key document provider did not respond in time")?
+                .map_err(|_| "The key document reader stopped")?
+                .map_err(|error| format!("Could not read key: {error}"))?;
+            tokio::task::spawn_blocking(move || {
+                hosts::save_with_key(&store, host, Some(key)).map(Update::HostUpdated)
+            })
+            .await
+            .map_err(|_| "Client storage worker stopped")?
         });
         Ok(())
     }
@@ -110,12 +174,22 @@ impl Repository {
         preparing_connection: bool,
         run: impl FnOnce() -> Result<Update, String> + Send + 'static,
     ) {
+        self.launch_async(preparing_connection, async move {
+            tokio::task::spawn_blocking(run)
+                .await
+                .unwrap_or_else(|_| Err("Client storage worker stopped".into()))
+        });
+    }
+
+    fn launch_async(
+        &mut self,
+        preparing_connection: bool,
+        run: impl Future<Output = Result<Update, String>> + Send + 'static,
+    ) {
         let repaint = self.repaint.clone();
         let (send, result) = oneshot::channel();
-        self.runtime.spawn(async move {
-            let value = tokio::task::spawn_blocking(run)
-                .await
-                .unwrap_or_else(|_| Err("Client storage worker stopped".into()));
+        let task = self.runtime.spawn(async move {
+            let value = run.await;
             if send.send(value).is_ok() {
                 repaint.signal();
             }
@@ -123,6 +197,7 @@ impl Repository {
         self.pending = Some(Pending {
             result,
             preparing_connection,
+            task: task.abort_handle(),
         });
     }
 

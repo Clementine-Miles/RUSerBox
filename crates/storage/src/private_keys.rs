@@ -1,4 +1,4 @@
-use redb::{ReadableDatabase, ReadableTable, TableDefinition, TableError};
+use redb::{ReadableDatabase, ReadableTable, TableDefinition, TableError, WriteTransaction};
 use zeroize::Zeroizing;
 
 use crate::{ClientStore, Error, db_error, record};
@@ -70,11 +70,20 @@ impl ClientStore {
     /// Store an exact record and its unique name atomically. The caller owns
     /// the timestamp and revision, including when importing historical rows.
     pub fn put_private_key(&self, key: &PrivateKey) -> Result<(), Error> {
+        let write = self.db.begin_write().map_err(db_error)?;
+        self.put_private_key_at(&write, key)?;
+        write.commit().map_err(db_error)
+    }
+
+    pub(crate) fn put_private_key_at(
+        &self,
+        write: &WriteTransaction,
+        key: &PrivateKey,
+    ) -> Result<(), Error> {
         let id = key.id.as_str();
         record::validate_name(id)?;
         let bytes = self.cipher.seal_private_key(id, key)?;
         let token = self.cipher.private_key_name(&key.name);
-        let write = self.db.begin_write().map_err(db_error)?;
         {
             let mut keys = write.open_table(KEYS).map_err(db_error)?;
             let mut names = write.open_table(NAMES).map_err(db_error)?;
@@ -110,7 +119,7 @@ impl ClientStore {
             names.insert(token.as_ref(), id).map_err(db_error)?;
             keys.insert(id, bytes.as_slice()).map_err(db_error)?;
         }
-        write.commit().map_err(db_error)
+        Ok(())
     }
 }
 

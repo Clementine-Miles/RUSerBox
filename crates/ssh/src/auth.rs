@@ -33,6 +33,24 @@ pub enum Credential {
 }
 
 impl Credential {
+    /// Check the structure of an OpenSSH key selected for the native repository.
+    /// An encrypted document is persisted without handling its passphrase.
+    pub fn validate_saved_key(encoded: &str) -> Result<(), Error> {
+        saved_key(encoded).map(|_| ())
+    }
+
+    /// Unlock a native OpenSSH key on a blocking worker with an ephemeral passphrase.
+    pub fn load_saved_key(encoded: &str, passphrase: Option<&str>) -> Result<Self, Error> {
+        let key = saved_key(encoded)?;
+        let key = if key.is_encrypted() {
+            key.decrypt(passphrase.ok_or(Error::InvalidKey)?)
+                .map_err(|_| Error::InvalidKey)?
+        } else {
+            key
+        };
+        Ok(Self::Key(Arc::new(key)))
+    }
+
     pub async fn decode_key(
         encoded: Zeroizing<String>,
         passphrase: Option<Zeroizing<String>>,
@@ -50,6 +68,23 @@ impl Credential {
         let (tx, rx) = mpsc::channel(1);
         (Self::KeyboardInteractive(tx), rx)
     }
+}
+
+fn saved_key(encoded: &str) -> Result<PrivateKey, Error> {
+    use russh::keys::ssh_key::{Algorithm, Kdf};
+
+    if encoded.len() > 64 * 1024 {
+        return Err(Error::InvalidKey);
+    }
+    let key = PrivateKey::from_openssh(encoded).map_err(|_| Error::InvalidKey)?;
+    if !matches!(
+        key.algorithm(),
+        Algorithm::Ed25519 | Algorithm::Rsa { .. } | Algorithm::Ecdsa { .. }
+    ) || matches!(key.kdf(), Kdf::Bcrypt { rounds, .. } if *rounds > 256)
+    {
+        return Err(Error::InvalidKey);
+    }
+    Ok(key)
 }
 
 pub struct KeyboardQuestion {

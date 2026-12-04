@@ -1,8 +1,9 @@
-use redb::{ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction};
 use rkyv::{
     rancor::Error as ArchiveError,
     with::{AsVec, With},
 };
+use std::collections::HashSet;
 
 use super::{HOSTS, MAX_HOST_FIELD_BYTES, profile_record_at};
 use crate::{
@@ -37,22 +38,43 @@ impl ClientStore {
         owner_id: &str,
     ) -> Result<Vec<HostJump>, Error> {
         profile_record_at(read, JUMPS, owner_id, |bytes| {
-            self.cipher
-                .read_archive(JUMP, owner_id.as_bytes(), bytes, |archive| {
-                    let jumps = rkyv::from_bytes::<Vec<HostJump>, ArchiveError>(archive)
-                        .map_err(|_| Error::Archive)?;
-                    validate_jumps(&jumps)?;
-                    Ok(jumps)
-                })
+            self.open_host_jumps(owner_id, bytes)
         })
         .map(Option::unwrap_or_default)
+    }
+
+    fn open_host_jumps(&self, owner_id: &str, bytes: &[u8]) -> Result<Vec<HostJump>, Error> {
+        self.cipher.read_archive(JUMP, owner_id.as_bytes(), bytes, |archive| {
+            let jumps = rkyv::from_bytes::<Vec<HostJump>, ArchiveError>(archive)
+                .map_err(|_| Error::Archive)?;
+            validate_jumps(&jumps)?;
+            Ok(jumps)
+        })
     }
 
     /// Import one profile's ordered jump relationships in one transaction.
     /// As with the source export, the links retain the parent's existing revision and timestamp.
     pub fn import_host_jumps(&self, owner_id: &str, jumps: &[HostJump]) -> Result<(), Error> {
+        let write = self.db.begin_write().map_err(db_error)?;
+        self.write_host_jumps_at(&write, owner_id, jumps)?;
+        write.commit().map_err(db_error)
+    }
+
+    pub(crate) fn write_host_jumps_at(
+        &self,
+        write: &WriteTransaction,
+        owner_id: &str,
+        jumps: &[HostJump],
+    ) -> Result<(), Error> {
         validate_name(owner_id)?;
         validate_jumps(jumps)?;
+        let mut seen = HashSet::from([owner_id]);
+        if jumps
+            .iter()
+            .any(|jump| !seen.insert(jump.target_id.as_str()))
+        {
+            return Err(Error::HostJumpCycle);
+        }
         let record = if jumps.is_empty() {
             None
         } else {
@@ -63,7 +85,6 @@ impl ClientStore {
                     .seal_archive(JUMP, owner_id.as_bytes(), archived)?,
             )
         };
-        let write = self.db.begin_write().map_err(db_error)?;
         {
             let hosts = write.open_table(HOSTS).map_err(db_error)?;
             if hosts.get(owner_id).map_err(db_error)?.is_none() {
@@ -89,7 +110,7 @@ impl ClientStore {
                 table.remove(owner_id).map_err(db_error)?;
             }
         }
-        write.commit().map_err(db_error)
+        Ok(())
     }
 }
 

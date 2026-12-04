@@ -2,9 +2,10 @@
 
 use std::fmt::Write as _;
 
-use ruserbox_ssh::{Credential, HostIdentity, Login};
+use ruserbox_ssh::{ConnectionRoute, Credential, HostIdentity, Login};
 use ruserbox_storage::{
-    ClientStore, Credential as StoredCredential, CredentialKind, HostProfile, SshSettings,
+    ClientStore, Credential as StoredCredential, CredentialKind, HostJump, HostProfile, PrivateKey,
+    SshLoginProfile, SshSettings, StoredSshCredential,
 };
 use zeroize::Zeroizing;
 
@@ -31,10 +32,14 @@ impl Endpoint {
     }
 
     pub fn login(self, password: Zeroizing<String>) -> Login {
+        self.authenticated(Credential::Password(password))
+    }
+
+    fn authenticated(self, credential: Credential) -> Login {
         Login {
             host: self.host,
             user: self.user,
-            credential: Credential::Password(password),
+            credential,
         }
     }
 
@@ -56,14 +61,25 @@ pub(crate) fn address_label(host: &HostIdentity) -> String {
 pub(crate) struct SavedHost {
     pub id: String,
     pub name: String,
-    pub ssh: Option<DirectSsh>,
+    pub ssh: Option<SavedSsh>,
     revision: i64,
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct DirectSsh {
+pub(crate) struct SavedSsh {
     pub endpoint: Endpoint,
-    pub remembered: bool,
+    pub authentication: SavedAuth,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SavedAuth {
+    Password { remembered: bool },
+    PrivateKey,
+}
+
+pub(crate) struct ResolvedLogin {
+    pub login: Login,
+    pub route: ConnectionRoute,
 }
 
 #[derive(Default)]
@@ -77,11 +93,12 @@ pub(crate) struct NewHost {
     pub endpoint: Endpoint,
     pub name: String,
     pub password: Option<Zeroizing<String>>,
+    pub jumps: Vec<String>,
 }
 
 impl SavedHost {
-    fn from_profile(profile: HostProfile) -> Self {
-        let ssh = direct_ssh(&profile);
+    pub(crate) fn from_profile(profile: HostProfile) -> Self {
+        let ssh = ssh_profile(&profile);
         Self {
             id: profile.id,
             name: profile.name,
@@ -91,7 +108,7 @@ impl SavedHost {
     }
 }
 
-fn direct_ssh(profile: &HostProfile) -> Option<DirectSsh> {
+fn ssh_profile(profile: &HostProfile) -> Option<SavedSsh> {
     let ssh = &profile.ssh;
     if !ssh.enabled
         || profile.is_local
@@ -99,7 +116,7 @@ fn direct_ssh(profile: &HostProfile) -> Option<DirectSsh> {
             .system_type
             .as_ref()
             .is_some_and(|kind| kind.eq_ignore_ascii_case("windows"))
-        || ssh.private_key_id.is_some()
+        || (ssh.private_key_id.is_some() && ssh.password_id.is_some())
         || ssh.key_path.is_some()
         || ssh.alternate_url.is_some()
         || ssh.proxy_command.is_some()
@@ -117,9 +134,15 @@ fn direct_ssh(profile: &HostProfile) -> Option<DirectSsh> {
         ssh.user.as_deref()?,
     )
     .ok()?;
-    Some(DirectSsh {
+    Some(SavedSsh {
         endpoint,
-        remembered: ssh.password_id.is_some(),
+        authentication: if ssh.private_key_id.is_some() {
+            SavedAuth::PrivateKey
+        } else {
+            SavedAuth::Password {
+                remembered: ssh.password_id.is_some(),
+            }
+        },
     })
 }
 
@@ -141,6 +164,14 @@ pub(crate) fn page(store: &ClientStore, after: Option<String>) -> Result<HostPag
 }
 
 pub(crate) fn save(store: &ClientStore, new: NewHost) -> Result<SavedHost, String> {
+    save_with_key(store, new, None)
+}
+
+pub(crate) fn save_with_key(
+    store: &ClientStore,
+    new: NewHost,
+    key: Option<Zeroizing<String>>,
+) -> Result<SavedHost, String> {
     let updated_at = super::timestamp_millis()?;
     let name = new.name.trim();
     if name.len() > 512 || name.chars().any(char::is_control) {
@@ -148,6 +179,18 @@ pub(crate) fn save(store: &ClientStore, new: NewHost) -> Result<SavedHost, Strin
     }
     let Endpoint { host, user } = new.endpoint;
     let id = random_id("host")?;
+    let private_key = key.map(|key| {
+        Credential::validate_saved_key(&key)
+            .map_err(|_| "Choose an OpenSSH Ed25519, RSA or ECDSA key within the supported unlock limits")?;
+        Ok::<_, String>(PrivateKey {
+            id: random_id("key")?,
+            name: format!("{} ({id})", if name.is_empty() { host.address() } else { name }),
+            key,
+            comment: None,
+            updated_at,
+            rev: 1,
+        })
+    }).transpose()?;
     let credential = new
         .password
         .map(|secret| {
@@ -177,6 +220,7 @@ pub(crate) fn save(store: &ClientStore, new: NewHost) -> Result<SavedHost, Strin
             port: Some(host.port()),
             user: Some(user),
             password_id: credential.as_ref().map(|record| record.id.clone()),
+            private_key_id: private_key.as_ref().map(|record| record.id.clone()),
             enabled: true,
             ..Default::default()
         },
@@ -185,8 +229,17 @@ pub(crate) fn save(store: &ClientStore, new: NewHost) -> Result<SavedHost, Strin
         updated_at,
         rev: 1,
     };
+    let jumps = new
+        .jumps
+        .into_iter()
+        .enumerate()
+        .map(|(index, target_id)| HostJump {
+            ordinal: index as i64,
+            target_id,
+        })
+        .collect::<Vec<_>>();
     store
-        .create_host_profile(&host, credential.as_ref())
+        .create_host_profile_with_route(&host, credential.as_ref(), private_key.as_ref(), &jumps)
         .map_err(storage_error)?;
     Ok(SavedHost::from_profile(host))
 }
@@ -195,30 +248,60 @@ pub(crate) fn login(
     store: &ClientStore,
     selected: SavedHost,
     entered: Option<Zeroizing<String>>,
-) -> Result<(String, Login), String> {
-    let (profile, stored) = store
-        .direct_ssh_profile(&selected.id, selected.revision, entered.is_none())
+) -> Result<(String, ResolvedLogin), String> {
+    let profiles = store
+        .ssh_route_profile(&selected.id, selected.revision, entered.is_none())
         .map_err(|error| match error {
             ruserbox_storage::Error::HostMissing => "The saved machine was removed".into(),
             ruserbox_storage::Error::HostRevisionChanged => {
                 "The machine changed. Select it again before connecting".into()
             }
-            ruserbox_storage::Error::HostJumpRequired => {
-                "This machine requires an SSH jump route".into()
-            }
             ruserbox_storage::Error::CredentialReference => {
-                "The saved SSH password is unavailable".into()
+                "A saved SSH credential is missing or incompatible".into()
             }
             error => storage_error(error),
         })?;
-    let ssh = direct_ssh(&profile).ok_or("This machine requires a different connection policy")?;
+    let ssh = ssh_profile(&profiles.target.host)
+        .ok_or("This machine requires a different connection policy")?;
     if selected.ssh.as_ref() != Some(&ssh) {
         return Err("The machine changed. Select it again before connecting".into());
     }
-    let password = entered
-        .or_else(|| stored.map(|record| record.secret))
-        .ok_or("Enter the SSH password")?;
-    Ok((profile.name, ssh.endpoint.login(password)))
+    let mut route = ConnectionRoute::default();
+    for hop in profiles.jumps {
+        let ssh = ssh_profile(&hop.host)
+            .ok_or("A jump host requires an unsupported connection policy")?;
+        let login = credential_login(ssh, hop.credential, None)
+            .map_err(|error| format!("Jump host {}: {error}", hop.host.name))?;
+        route.jumps.push(login);
+    }
+    let SshLoginProfile { host, credential } = profiles.target;
+    let login = credential_login(ssh, credential, entered)?;
+    Ok((host.name, ResolvedLogin { login, route }))
+}
+
+fn credential_login(
+    ssh: SavedSsh,
+    stored: Option<StoredSshCredential>,
+    entered: Option<Zeroizing<String>>,
+) -> Result<Login, &'static str> {
+    match (ssh.authentication, stored) {
+        (SavedAuth::PrivateKey, Some(StoredSshCredential::Key(key))) => {
+            let credential =
+                Credential::load_saved_key(&key.key, entered.as_deref().map(String::as_str))
+                    .map_err(|_| "Could not unlock the selected SSH key")?;
+            Ok(ssh.endpoint.authenticated(credential))
+        }
+        (SavedAuth::Password { .. }, password) => {
+            let password = entered
+                .or_else(|| match password {
+                    Some(StoredSshCredential::Password(password)) => Some(password.secret),
+                    _ => None,
+                })
+                .ok_or("Enter the SSH password or save a password for this jump host")?;
+            Ok(ssh.endpoint.login(password))
+        }
+        _ => Err("The selected SSH private key is missing"),
+    }
 }
 
 pub(crate) fn forget_password(
