@@ -25,13 +25,13 @@ getrandom = "0.4"
 # (CA-valid, or the pinned leaf) is made in the handshake, before a request
 # that carries a password is written.
 tokio = { version = "1.53", default-features = false, features = ["time", "sync", "net", "io-util", "rt"] }
-hyper = { version = "1", features = ["client", "http1"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
-http-body-util = "0.1"
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
+http-body-util.workspace = true
 bytes = "1"
 tower-service = "0.3"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls.workspace = true
+tokio-rustls.workspace = true
 webpki-roots = "1"
 # A console's `vncwebsocket`, over the connection the client opened itself.
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
@@ -41,10 +41,10 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 # .env loading for the opt-in SSH e2e test (tests/ssh_e2e.rs)
 dotenvy = "0.15"
 tokio = { version = "1.53", features = ["full"] }
-hyper = { version = "1", features = ["server", "http1"] }
+hyper = { workspace = true, features = ["server", "http1"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-hyper-util = { version = "0.1", features = ["server", "tokio"] }
-http-body-util = "0.1"
+tokio-rustls.workspace = true
+hyper-util = { workspace = true, features = ["server", "tokio"] }
+http-body-util.workspace = true
 bytes = "1"

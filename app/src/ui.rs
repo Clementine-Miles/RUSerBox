@@ -20,10 +20,23 @@ use crate::{
 };
 
 mod keyboard;
+mod monitor;
 pub(crate) mod pointer;
 mod workspace;
 
+use monitor::{MonitorField, MonitorUi};
 use workspace::{Field, Page, Target, WorkspaceUi};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Monitor,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditorTarget {
+    Workspace(Target),
+    Monitor(MonitorField),
+}
 
 pub(crate) struct AppUi {
     context: Context,
@@ -31,9 +44,11 @@ pub(crate) struct AppUi {
     frame: Option<Arc<Paint>>,
     pub pointer: pointer::Pointer,
     workspace: WorkspaceUi,
+    pane: Option<Pane>,
+    monitor: MonitorUi,
     keyboard: keyboard::Keyboard,
     editor: Editor,
-    edit_target: Option<Target>,
+    edit_target: Option<EditorTarget>,
     selection: [usize; 2],
     composing: bool,
     theme: Theme,
@@ -61,12 +76,15 @@ impl AppUi {
         if workspace.client.focused().is_some() {
             workspace.page = Page::Workspace;
         }
+        let monitor = MonitorUi::new(workspace.client.runtime().clone(), app.create_waker());
         Ok(Self {
             context,
             textures: GuiTextures::default(),
             frame: None,
             pointer: pointer::Pointer::default(),
             workspace,
+            pane: None,
+            monitor,
             keyboard: keyboard::Keyboard::default(),
             editor: Editor::default(),
             edit_target: None,
@@ -103,7 +121,8 @@ impl AppUi {
 
     pub fn refresh(&mut self, visible: bool) -> bool {
         let edited = self.drain_editor();
-        let mut updated = self.workspace.refresh(visible) || edited;
+        let mut updated = self.workspace.refresh(visible && self.pane.is_none()) || edited;
+        updated |= self.monitor.refresh();
         if !self.appearance_loaded
             && let Some(result) = &self.workspace.client.persisted_theme
         {
@@ -123,7 +142,14 @@ impl AppUi {
         if let Some(target) = self.edit_target
             && let Some(event) = self.editor.take_visual()
         {
-            self.composing = self.workspace.apply_editor(&self.context, target, event);
+            self.composing = match target {
+                EditorTarget::Workspace(target) => {
+                    self.workspace.apply_editor(&self.context, target, event)
+                }
+                EditorTarget::Monitor(field) => {
+                    self.monitor.apply_editor(&self.context, field, event)
+                }
+            };
             true
         } else {
             false
@@ -133,6 +159,7 @@ impl AppUi {
     pub fn suspend(&mut self, app: &AndroidApp) {
         self.hide_editor(app);
         self.workspace.clear_password(&self.context);
+        self.monitor.clear_secrets(&self.context);
     }
 
     pub fn hide_editor(&mut self, app: &AndroidApp) {
@@ -150,27 +177,38 @@ impl AppUi {
     }
 
     fn sync_editor(&mut self, app: &AndroidApp) {
-        let target = self
-            .focused
-            .then(|| self.workspace.editor_target(&self.context))
-            .flatten();
+        let target = if !self.focused || self.workspace.client.prompt.is_some() {
+            None
+        } else {
+            match self.pane {
+                Some(Pane::Monitor) => self
+                    .monitor
+                    .editor_field(&self.context)
+                    .map(EditorTarget::Monitor),
+                None => self
+                    .workspace
+                    .editor_target(&self.context)
+                    .map(EditorTarget::Workspace),
+            }
+        };
         if self.edit_target != target {
             self.workspace.preedit.clear();
             self.composing = false;
             self.edit_target = None;
             let result = match target {
-                Some(Target::Field(field)) => {
-                    let (text, selection) = self.workspace.editor_content(&self.context, field);
-                    self.selection = selection;
-                    self.editor
-                        .open(app, field.mode(), field.limit(), text, selection, None)
-                }
-                Some(Target::Terminal(_)) => {
+                Some(EditorTarget::Workspace(Target::Terminal(_))) => {
                     let Some(terminal) = self.workspace.client.terminal_editor() else {
                         self.editor.close(app);
                         return;
                     };
                     self.editor.open(app, 3, 4096, "", [0; 2], Some(terminal))
+                }
+                Some(target) => {
+                    let (mode, limit, text, selection) =
+                        text_editor(&self.context, &self.workspace, &self.monitor, target)
+                            .expect("text field");
+                    self.selection = selection;
+                    self.editor.open(app, mode, limit, text, selection, None)
                 }
                 None => {
                     self.editor.close(app);
@@ -182,29 +220,36 @@ impl AppUi {
             } else {
                 self.edit_target = target;
             }
-        } else if let Some(Target::Field(field)) = target
-            && !self.composing
+        } else if !self.composing
+            && let Some((_, _, _, selection)) = target.and_then(|target| {
+                text_editor(&self.context, &self.workspace, &self.monitor, target)
+            })
+            && selection != self.selection
         {
-            let (_, selection) = self.workspace.editor_content(&self.context, field);
-            if selection != self.selection {
-                let _ = self.editor.select(app, selection);
-                self.selection = selection;
-            }
+            let _ = self.editor.select(app, selection);
+            self.selection = selection;
         }
     }
 
     pub fn key(&mut self, app: &AndroidApp, event: &android_activity::input::KeyEvent<'_>) -> bool {
         use android_activity::input::{KeyAction, Keycode};
+        if self.pane.is_some() && event.key_code() == Keycode::Back {
+            if event.action() == KeyAction::Down {
+                self.close_pane(app);
+            }
+            return true;
+        }
         // The framework editor owns field mutations while its input lease is live.
-        if matches!(self.edit_target, Some(Target::Field(_)))
-            && !matches!(
-                event.key_code(),
-                Keycode::Tab | Keycode::Escape | Keycode::DpadUp | Keycode::DpadDown
-            )
-        {
+        if matches!(
+            self.edit_target,
+            Some(EditorTarget::Workspace(Target::Field(_)) | EditorTarget::Monitor(_))
+        ) && !matches!(
+            event.key_code(),
+            Keycode::Tab | Keycode::Escape | Keycode::DpadUp | Keycode::DpadDown
+        ) {
             return false;
         }
-        let terminal = self.workspace.keys_target_terminal();
+        let terminal = self.pane.is_none() && self.workspace.keys_target_terminal();
         if !terminal && event.action() == KeyAction::Down && event.meta_state().ctrl_on() {
             let clipboard = match event.key_code() {
                 Keycode::V => read_clipboard(app).ok().flatten().map(Event::Paste),
@@ -219,6 +264,12 @@ impl AppUi {
         }
         self.keyboard
             .event(app, event, terminal, &mut self.workspace)
+    }
+
+    fn close_pane(&mut self, app: &AndroidApp) {
+        self.pane = None;
+        self.hide_editor(app);
+        self.monitor.clear_secrets(&self.context);
     }
 
     pub fn next_repaint(&self) -> Option<Duration> {
@@ -280,6 +331,7 @@ impl AppUi {
                 .unwrap()
                 .native_pixels_per_point = Some(density(app));
             let previous = self.theme;
+            let previous_pane = self.pane;
             let output = self.context.run_ui(input, |ui| {
                 egui::Panel::top("application")
                     .resizable(false)
@@ -288,13 +340,27 @@ impl AppUi {
                             .fill(color(palette.surfaces.panel))
                             .inner_margin(8),
                     )
-                    .show(ui, |ui| self.workspace.toolbar(ui));
-                match self.workspace.page {
-                    Page::Machines => self.workspace.machines(ui, app),
-                    Page::Workspace => self.workspace.terminal(ui, app, palette),
-                    Page::Settings => {
-                        appearance(ui, app, &mut self.theme, &mut self.workspace.client)
-                    }
+                    .show(ui, |ui| {
+                        if self.pane.is_some() {
+                            if ui.button("Back").clicked() {
+                                self.pane = None;
+                            }
+                        } else {
+                            self.workspace.toolbar(ui);
+                            if ui.button("Monitor").clicked() {
+                                self.pane = Some(Pane::Monitor);
+                            }
+                        }
+                    });
+                match self.pane {
+                    Some(Pane::Monitor) => self.monitor.show(ui, palette),
+                    None => match self.workspace.page {
+                        Page::Machines => self.workspace.machines(ui, app),
+                        Page::Workspace => self.workspace.terminal(ui, app, palette),
+                        Page::Settings => {
+                            appearance(ui, app, &mut self.theme, &mut self.workspace.client)
+                        }
+                    },
                 }
                 if let Some(error) = &self.workspace.client.error {
                     egui::Panel::bottom("error")
@@ -309,12 +375,27 @@ impl AppUi {
                     self.workspace.password_dialog(ui);
                 }
             });
-            if !matches!(self.edit_target, Some(Target::Field(Field::Password))) {
+            if !matches!(
+                self.edit_target,
+                Some(
+                    EditorTarget::Workspace(Target::Field(Field::Password))
+                        | EditorTarget::Monitor(MonitorField::Secret)
+                )
+            ) {
                 for command in &output.platform_output.commands {
                     if let egui::OutputCommand::CopyText(text) = command {
                         let _ = copy_clipboard(app, text);
                     }
                 }
+            }
+            if self.pane != previous_pane {
+                self.hide_editor(app);
+                self.workspace.clear_password(&self.context);
+                self.workspace.clear_modifiers();
+                self.monitor.clear_secrets(&self.context);
+                self.workspace
+                    .client
+                    .observe(self.pane.is_none() && self.workspace.page == Page::Workspace);
             }
             self.sync_editor(app);
             self.next_repaint = if self.theme != previous {
@@ -326,7 +407,11 @@ impl AppUi {
                     .and_then(|root| now.checked_add(root.repaint_delay))
             };
             let gui = self.textures.frame(&self.context, output)?;
-            let terminal = self.workspace.render_terminal(palette);
+            let terminal = self
+                .pane
+                .is_none()
+                .then(|| self.workspace.render_terminal(palette))
+                .flatten();
             self.frame = Some(Arc::new(Paint {
                 colors: palette.surfaces,
                 gui,
@@ -334,6 +419,25 @@ impl AppUi {
             }));
         }
         Ok(self.frame.as_ref().unwrap().clone())
+    }
+}
+
+fn text_editor<'a>(
+    ctx: &Context,
+    workspace: &'a WorkspaceUi,
+    monitor: &'a MonitorUi,
+    target: EditorTarget,
+) -> Option<(i32, usize, &'a str, [usize; 2])> {
+    match target {
+        EditorTarget::Workspace(Target::Field(field)) => {
+            let (text, selection) = workspace.editor_content(ctx, field);
+            Some((field.mode(), field.limit(), text, selection))
+        }
+        EditorTarget::Monitor(field) => {
+            let (text, selection) = monitor.editor_content(ctx, field);
+            Some((field.mode(), field.limit(), text, selection))
+        }
+        EditorTarget::Workspace(Target::Terminal(_)) => None,
     }
 }
 

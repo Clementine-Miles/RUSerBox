@@ -21,15 +21,26 @@ tokio = { version = "1", features = ["macros", "sync", "time"] }
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "=0.6.1", features = ["native-activity"] }
 ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 egui = { version = "=0.36.2", default-features = false, features = ["default_fonts"] }
 egui-ash-renderer = { version = "=0.13.0", default-features = false, features = ["gpu-allocator"] }
 getrandom = "0.3"
 gpu-allocator = { version = "=0.28.0", default-features = false, features = ["std", "vulkan"] }
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
 jni = "0.22.4"
 ndk-sys = "0.6"
 ruserbox-fonts = { path = "../crates/fonts" }
-tokio = { version = "1", features = ["rt-multi-thread"] }
+ruserbox-protocol = { path = "../crates/protocol" }
+ring = "0.17"
+rustls.workspace = true
+serde = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["net", "rt-multi-thread"] }
+tokio-rustls.workspace = true
 toml_edit.workspace = true
+webpki-roots = "1"
 zeroize = "1"
 
 [dev-dependencies]

@@ -26,6 +26,8 @@ fn timestamp_millis() -> Result<i64, &'static str> {
 
 #[cfg(target_os = "android")]
 pub(crate) mod client;
+#[cfg(target_os = "android")]
+pub(crate) mod monitor;
 
 struct StoredHostKeys(Arc<ClientStore>);
 
