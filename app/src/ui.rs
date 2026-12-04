@@ -19,24 +19,28 @@ use crate::{
     theme::{Accent, Brightness, Contrast, Family, Mode, Rgb, Surfaces, Theme},
 };
 
+mod backup;
 mod files;
 mod keyboard;
 mod monitor;
 pub(crate) mod pointer;
 mod workspace;
 
+use backup::{BackupField, BackupUi};
 use files::FilesPane;
 use monitor::{MonitorField, MonitorUi};
 use workspace::{Field, Page, Target, WorkspaceUi};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pane {
+    Backup,
     Files,
     Monitor,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EditorTarget {
+    Backup(BackupField),
     Workspace(Target),
     Monitor(MonitorField),
 }
@@ -48,6 +52,7 @@ pub(crate) struct AppUi {
     pub pointer: pointer::Pointer,
     workspace: WorkspaceUi,
     pane: Option<Pane>,
+    backup: BackupUi,
     files: Option<FilesPane>,
     monitor: MonitorUi,
     keyboard: keyboard::Keyboard,
@@ -88,6 +93,7 @@ impl AppUi {
             pointer: pointer::Pointer::default(),
             workspace,
             pane: None,
+            backup: BackupUi::default(),
             files: None,
             monitor,
             keyboard: keyboard::Keyboard::default(),
@@ -127,6 +133,7 @@ impl AppUi {
     pub fn refresh(&mut self, visible: bool) -> bool {
         let edited = self.drain_editor();
         let mut updated = self.workspace.refresh(visible && self.pane.is_none()) || edited;
+        updated |= self.backup.refresh();
         updated |= self.monitor.refresh();
         updated |= self.files.as_mut().is_some_and(FilesPane::refresh);
         if !self.appearance_loaded
@@ -136,6 +143,10 @@ impl AppUi {
                 self.theme = *theme;
             }
             self.appearance_loaded = true;
+            updated = true;
+        }
+        if let Some(theme) = self.workspace.client.take_restored_theme() {
+            self.theme = theme;
             updated = true;
         }
         if updated {
@@ -149,6 +160,9 @@ impl AppUi {
             && let Some(event) = self.editor.take_visual()
         {
             self.composing = match target {
+                EditorTarget::Backup(field) => {
+                    self.backup.apply_editor(&self.context, field, event)
+                }
                 EditorTarget::Workspace(target) => {
                     self.workspace.apply_editor(&self.context, target, event)
                 }
@@ -165,6 +179,7 @@ impl AppUi {
     pub fn suspend(&mut self, app: &AndroidApp) {
         self.hide_editor(app);
         self.workspace.clear_password(&self.context);
+        self.backup.clear_secrets(&self.context);
         self.monitor.clear_secrets(&self.context);
     }
 
@@ -187,6 +202,10 @@ impl AppUi {
             None
         } else {
             match self.pane {
+                Some(Pane::Backup) => self
+                    .backup
+                    .editor_field(&self.context)
+                    .map(EditorTarget::Backup),
                 Some(Pane::Files) => None,
                 Some(Pane::Monitor) => self
                     .monitor
@@ -211,9 +230,14 @@ impl AppUi {
                     self.editor.open(app, 3, 4096, "", [0; 2], Some(terminal))
                 }
                 Some(target) => {
-                    let (mode, limit, text, selection) =
-                        text_editor(&self.context, &self.workspace, &self.monitor, target)
-                            .expect("text field");
+                    let (mode, limit, text, selection) = text_editor(
+                        &self.context,
+                        &self.workspace,
+                        &self.monitor,
+                        &self.backup,
+                        target,
+                    )
+                    .expect("text field");
                     self.selection = selection;
                     self.editor.open(app, mode, limit, text, selection, None)
                 }
@@ -229,7 +253,13 @@ impl AppUi {
             }
         } else if !self.composing
             && let Some((_, _, _, selection)) = target.and_then(|target| {
-                text_editor(&self.context, &self.workspace, &self.monitor, target)
+                text_editor(
+                    &self.context,
+                    &self.workspace,
+                    &self.monitor,
+                    &self.backup,
+                    target,
+                )
             })
             && selection != self.selection
         {
@@ -249,7 +279,11 @@ impl AppUi {
         // The framework editor owns field mutations while its input lease is live.
         if matches!(
             self.edit_target,
-            Some(EditorTarget::Workspace(Target::Field(_)) | EditorTarget::Monitor(_))
+            Some(
+                EditorTarget::Workspace(Target::Field(_))
+                    | EditorTarget::Monitor(_)
+                    | EditorTarget::Backup(_)
+            )
         ) && !matches!(
             event.key_code(),
             Keycode::Tab | Keycode::Escape | Keycode::DpadUp | Keycode::DpadDown
@@ -280,6 +314,7 @@ impl AppUi {
         self.files = None;
         self.pane = None;
         self.hide_editor(app);
+        self.backup.clear_secrets(&self.context);
         self.monitor.clear_secrets(&self.context);
     }
 
@@ -362,6 +397,11 @@ impl AppUi {
                                 if ui.button("Monitor").clicked() {
                                     self.pane = Some(Pane::Monitor);
                                 }
+                                if self.workspace.page == Page::Settings
+                                    && ui.button("Encrypted backup").clicked()
+                                {
+                                    self.pane = Some(Pane::Backup);
+                                }
                                 let files_available = match self.workspace.page {
                                     Page::Machines => self.workspace.can_open_saved_files(),
                                     Page::Workspace => self.workspace.client.focused().is_some(),
@@ -390,6 +430,12 @@ impl AppUi {
                         }
                     });
                 match self.pane {
+                    Some(Pane::Backup) => self.backup.show(
+                        ui,
+                        app,
+                        self.workspace.client.runtime(),
+                        self.workspace.client.backup_access(),
+                    ),
                     Some(Pane::Files) => {
                         let keep_open = self.files.as_mut().is_some_and(|files| {
                             files.show(ui, app, self.workspace.client.runtime())
@@ -426,6 +472,7 @@ impl AppUi {
                 Some(
                     EditorTarget::Workspace(Target::Field(Field::Password))
                         | EditorTarget::Monitor(MonitorField::Secret)
+                        | EditorTarget::Backup(_)
                 )
             ) {
                 for command in &output.platform_output.commands {
@@ -438,6 +485,7 @@ impl AppUi {
                 self.hide_editor(app);
                 self.workspace.clear_password(&self.context);
                 self.workspace.clear_modifiers();
+                self.backup.clear_secrets(&self.context);
                 self.monitor.clear_secrets(&self.context);
                 self.workspace
                     .client
@@ -472,9 +520,14 @@ fn text_editor<'a>(
     ctx: &Context,
     workspace: &'a WorkspaceUi,
     monitor: &'a MonitorUi,
+    backup: &'a BackupUi,
     target: EditorTarget,
 ) -> Option<(i32, usize, &'a str, [usize; 2])> {
     match target {
+        EditorTarget::Backup(field) => {
+            let (text, selection) = backup.editor_content(ctx, field);
+            Some((field.mode(), field.limit(), text, selection))
+        }
         EditorTarget::Workspace(Target::Field(field)) => {
             let (text, selection) = workspace.editor_content(ctx, field);
             Some((field.mode(), field.limit(), text, selection))

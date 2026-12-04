@@ -11,7 +11,7 @@ use crate::{
     record::{RecordType, validate_name},
 };
 
-const JUMPS: TableDefinition<&str, &[u8]> = TableDefinition::new("host_jumps");
+pub(crate) const JUMPS: TableDefinition<&str, &[u8]> = TableDefinition::new("host_jumps");
 const JUMP: RecordType = RecordType {
     purpose: b"RUSerBox/client/host_jumps/v1",
     max_archive: MAX_HOST_FIELD_BYTES,
@@ -20,6 +20,8 @@ pub const MAX_HOST_JUMPS: usize = 1024;
 
 /// Ordered relationship from an SSH profile to a target profile.
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HostJump {
     pub ordinal: i64,
     pub target_id: String,
@@ -43,7 +45,7 @@ impl ClientStore {
         .map(Option::unwrap_or_default)
     }
 
-    fn open_host_jumps(&self, owner_id: &str, bytes: &[u8]) -> Result<Vec<HostJump>, Error> {
+    pub(crate) fn open_host_jumps(&self, owner_id: &str, bytes: &[u8]) -> Result<Vec<HostJump>, Error> {
         self.cipher.read_archive(JUMP, owner_id.as_bytes(), bytes, |archive| {
             let jumps = rkyv::from_bytes::<Vec<HostJump>, ArchiveError>(archive)
                 .map_err(|_| Error::Archive)?;

@@ -45,7 +45,7 @@ pub(super) fn save(store: &ClientStore, theme: Theme) -> Result<(), String> {
         .map_err(storage_error)
 }
 
-fn decode(input: &str) -> Result<Theme, &'static str> {
+pub(super) fn decode(input: &str) -> Result<Theme, &'static str> {
     if input.len() > MAX_BYTES {
         return Err("Appearance settings exceed the size limit");
     }

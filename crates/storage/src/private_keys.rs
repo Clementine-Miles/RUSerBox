@@ -7,6 +7,8 @@ pub(super) const KEYS: TableDefinition<&str, &[u8]> = TableDefinition::new("priv
 const NAMES: TableDefinition<&[u8], &str> = TableDefinition::new("private_key_names");
 
 /// A stored SSH private key with a stable ID.
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct PrivateKey {
     pub id: String,
     pub name: String,

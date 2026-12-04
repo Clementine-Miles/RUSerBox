@@ -19,10 +19,12 @@ use zeroize::Zeroizing;
 
 use crate::theme::Theme;
 
+mod backup;
 mod files;
 mod lifecycle;
 mod storage;
 
+pub(crate) use backup::BackupAccess;
 pub(crate) use files::{FileSource, PendingFiles};
 use storage::{Repository, Update, Work};
 
@@ -50,6 +52,7 @@ pub(crate) struct Client {
     pub hosts: HostPage,
     pub updated_host: Option<SavedHost>,
     pub persisted_theme: Option<Result<Theme, String>>,
+    restored_theme: Option<Theme>,
     workspace: Option<Workspace>,
     tabs: BTreeMap<TabId, Tab>,
     viewport: Option<PtySize>,
@@ -92,6 +95,7 @@ impl Drop for Tab {
 
 struct Repaint {
     dirty: AtomicBool,
+    restore_reload: AtomicBool,
     waker: Mutex<Option<AndroidAppWaker>>,
 }
 
@@ -125,6 +129,7 @@ impl Client {
         };
         let repaint = Arc::new(Repaint {
             dirty: AtomicBool::new(false),
+            restore_reload: AtomicBool::new(false),
             waker: Mutex::new(Some(app.create_waker())),
         });
         let (prompt_sink, prompts) = mpsc::channel(1);
@@ -135,6 +140,7 @@ impl Client {
             hosts: HostPage::default(),
             updated_host: None,
             persisted_theme: None,
+            restored_theme: None,
             workspace: None,
             tabs: BTreeMap::new(),
             observer: None,
@@ -227,8 +233,21 @@ impl Client {
                     self.open_tab(name, tab);
                 }
                 Ok(Update::AppearanceSaved(theme)) => self.persisted_theme = Some(Ok(theme)),
+                Ok(Update::Reloaded(page, appearance)) => {
+                    self.hosts = page;
+                    if self.persisted_theme.as_ref() != Some(&appearance) {
+                        self.restored_theme = appearance.as_ref().ok().copied();
+                    }
+                    self.persisted_theme = Some(appearance);
+                }
                 Err(error) => self.error = Some(error),
             }
+        }
+        if !self.repository.busy()
+            && self.repaint.restore_reload.swap(false, Ordering::AcqRel)
+            && let Err(error) = self.repository.submit(Work::ReloadAfterRestore)
+        {
+            self.error = Some(error);
         }
         if self
             .prompt

@@ -1,4 +1,5 @@
 //! Native client repositories. redb transactions and archived values stay inside this crate.
+pub mod backup;
 mod known_hosts;
 mod private_keys;
 mod profiles;

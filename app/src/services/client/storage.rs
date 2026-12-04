@@ -29,6 +29,7 @@ pub(super) enum Work {
     ForgetPassword(SavedHost),
     Connect(SavedHost, Option<Zeroizing<String>>, Program),
     SaveAppearance(Theme),
+    ReloadAfterRestore,
 }
 
 pub(super) enum Update {
@@ -37,6 +38,7 @@ pub(super) enum Update {
     HostUpdated(SavedHost),
     Connect(String, Box<ResolvedLogin>, Program),
     AppearanceSaved(Theme),
+    Reloaded(HostPage, Result<Theme, String>),
 }
 
 struct Pending {
@@ -112,6 +114,8 @@ impl Repository {
             Work::SaveAppearance(theme) => {
                 preferences::save(&store, theme).map(|()| Update::AppearanceSaved(theme))
             }
+            Work::ReloadAfterRestore => hosts::page(&store, None)
+                .map(|page| Update::Reloaded(page, preferences::load(&store))),
         });
         Ok(())
     }

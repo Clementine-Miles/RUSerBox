@@ -1,4 +1,4 @@
-use redb::{ReadableTable, TableDefinition};
+use redb::{ReadableTable, TableDefinition, WriteTransaction};
 use rkyv::rancor::Error as ArchiveError;
 
 use super::HOSTS;
@@ -7,7 +7,7 @@ use crate::{
     record::{RecordType, validate_name},
 };
 
-const FORWARDS: TableDefinition<&str, &[u8]> = TableDefinition::new("port_forwards");
+pub(crate) const FORWARDS: TableDefinition<&str, &[u8]> = TableDefinition::new("port_forwards");
 const FORWARD: RecordType = RecordType {
     purpose: b"RUSerBox/client/port_forwards/v1",
     max_archive: 64 * 1024,
@@ -15,7 +15,17 @@ const FORWARD: RecordType = RecordType {
 
 /// Stored forwarding configuration. Ports retain the source signed integers
 /// so the connection service can validate bind and destination policies before use.
-#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Debug, PartialEq, Eq)]
+#[derive(
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+    Debug,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(deny_unknown_fields)]
 pub struct PortForward {
     pub id: String,
     pub host_id: String,
@@ -31,18 +41,20 @@ pub struct PortForward {
 
 impl ClientStore {
     pub fn port_forward(&self, id: &str) -> Result<Option<PortForward>, Error> {
-        self.profile_record(FORWARDS, id, |record| {
-            self.cipher
-                .read_archive(FORWARD, id.as_bytes(), record, |archive| {
-                    let value = rkyv::from_bytes::<PortForward, ArchiveError>(archive)
-                        .map_err(|_| Error::Archive)?;
-                    if value.id != id {
-                        return Err(Error::Archive);
-                    }
-                    validate(&value)?;
-                    Ok(value)
-                })
-        })
+        self.profile_record(FORWARDS, id, |record| self.open_port_forward(id, record))
+    }
+
+    pub(crate) fn open_port_forward(&self, id: &str, record: &[u8]) -> Result<PortForward, Error> {
+        self.cipher
+            .read_archive(FORWARD, id.as_bytes(), record, |archive| {
+                let value = rkyv::from_bytes::<PortForward, ArchiveError>(archive)
+                    .map_err(|_| Error::Archive)?;
+                if value.id != id {
+                    return Err(Error::Archive);
+                }
+                validate(&value)?;
+                Ok(value)
+            })
     }
 
     pub fn port_forward_count(&self) -> Result<u64, Error> {
@@ -51,12 +63,21 @@ impl ClientStore {
 
     /// Import a forwarding configuration with its original update metadata.
     pub fn import_port_forward(&self, forward: &PortForward) -> Result<(), Error> {
+        let write = self.db.begin_write().map_err(db_error)?;
+        self.write_port_forward_at(&write, forward)?;
+        write.commit().map_err(db_error)
+    }
+
+    pub(crate) fn write_port_forward_at(
+        &self,
+        write: &WriteTransaction,
+        forward: &PortForward,
+    ) -> Result<(), Error> {
         validate(forward)?;
         let archive = rkyv::to_bytes::<ArchiveError>(forward).map_err(|_| Error::Archive)?;
         let record = self
             .cipher
             .seal_archive(FORWARD, forward.id.as_bytes(), archive)?;
-        let write = self.db.begin_write().map_err(db_error)?;
         {
             let hosts = write.open_table(HOSTS).map_err(db_error)?;
             if hosts
@@ -72,7 +93,7 @@ impl ClientStore {
                 .insert(forward.id.as_str(), record.as_slice())
                 .map_err(db_error)?;
         }
-        write.commit().map_err(db_error)
+        Ok(())
     }
 }
 

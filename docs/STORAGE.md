@@ -69,6 +69,22 @@ The private-key name index uses HMAC-SHA256 with a database-specific HKDF key.
 The repository checks the authenticated name on lookup and updates the index
 and record in a single transaction.
 
+## Portable encrypted backups
+
+Settings exports and restores current native backups through Android's document
+picker. An export captures one consistent repository snapshot of machine IDs,
+reusable credentials, private keys, jump routes, forwarding rules and
+appearance. Choose a strong backup passphrase and store the file securely.
+Device wrapping keys and host-key pins stay on the source device. Confirm host
+fingerprints when connecting from a restored device.
+
+The age passphrase envelope wraps gzip-compressed newline-delimited JSON with
+the `RUSerBox/portable-backup/1` header. Limits are 12 MiB encrypted, 8 MiB
+decoded and 16,384 records. The client authenticates the archive before applying
+it and validates references and the appearance schema. Restore adds missing
+records, reuses identical rows and rolls back the transaction if a record
+conflicts. Each restored record is encrypted using the destination database key.
+
 ## SSH host pins
 
 `known_hosts` keys contain the profile ID and address, each prefixed with its

@@ -16,9 +16,11 @@ mod jumps;
 mod passwords;
 pub use forwards::PortForward;
 pub use jumps::{HostJump, MAX_HOST_JUMPS};
+pub(crate) use forwards::FORWARDS;
+pub(crate) use jumps::JUMPS;
 
-const HOSTS: TableDefinition<&str, &[u8]> = TableDefinition::new("host_profiles");
-const CREDENTIALS: TableDefinition<&str, &[u8]> = TableDefinition::new("credentials");
+pub(crate) const HOSTS: TableDefinition<&str, &[u8]> = TableDefinition::new("host_profiles");
+pub(crate) const CREDENTIALS: TableDefinition<&str, &[u8]> = TableDefinition::new("credentials");
 pub const MAX_HOST_TAGS: usize = 1024;
 pub const MAX_HOST_FIELD_BYTES: usize = 256 * 1024;
 pub const MAX_HOST_PROFILE_PAGE_SIZE: usize = 32;
@@ -35,6 +37,8 @@ const CREDENTIAL: RecordType = RecordType {
 /// Persisted SSH configuration. Transport and authentication policies are
 /// resolved by the application before dialing a profile.
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SshSettings {
     pub address: Option<String>,
     pub port: Option<u16>,
@@ -53,6 +57,8 @@ pub struct SshSettings {
 }
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MonitorSettings {
     pub address: Option<String>,
     pub fallback_address: Option<String>,
@@ -66,6 +72,8 @@ pub struct MonitorSettings {
 /// Client repository record. The caller supplies its stable ID and
 /// modification metadata. Disabled transports can retain their settings.
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HostProfile {
     pub id: String,
     pub name: String,
@@ -81,11 +89,14 @@ pub struct HostProfile {
 }
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum CredentialKind {
     SshPassword,
     MonitorPassword,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Credential {
     pub id: String,
     pub kind: CredentialKind,

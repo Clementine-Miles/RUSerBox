@@ -33,20 +33,34 @@ pub fn seal(plain: &[u8], password: &str) -> Result<Vec<u8>> {
 /// Authenticate an armored or binary age envelope before decompressing its
 /// gzip payload. Callers must validate the payload schema before restoring it.
 pub fn open(file: &[u8], password: &str) -> Result<Zeroizing<Vec<u8>>> {
+    open_with_limits(file, password, MAX_ENVELOPE_BYTES, MAX_BACKUP_BYTES)
+}
+
+/// Enforce smaller limits for callers with a tighter memory budget.
+pub fn open_with_limits(
+    file: &[u8],
+    password: &str,
+    envelope_limit: usize,
+    payload_limit: usize,
+) -> Result<Zeroizing<Vec<u8>>> {
     validate_password(password)?;
-    if file.is_empty() || file.len() > MAX_ENVELOPE_BYTES {
+    let envelope_limit = envelope_limit.min(MAX_ENVELOPE_BYTES);
+    if file.is_empty() || file.len() > envelope_limit {
         return Err(Error::Unreadable("invalid backup envelope size".into()));
     }
     let file = file.trim_ascii_start();
     if !file.starts_with(AGE_ARMOR) && !file.starts_with(AGE_BINARY) {
         return Err(Error::Unreadable("expected an age backup envelope".into()));
     }
-    let compressed = key::open_password_bounded(file, password, MAX_ENVELOPE_BYTES)?
+    let compressed = key::open_password_bounded(file, password, envelope_limit)?
         .ok_or_else(|| Error::PasswordMismatch("backup".into()))?;
     if !compressed.starts_with(GZIP) {
         return Err(Error::Unreadable("expected a gzip backup payload".into()));
     }
-    let payload = read_bounded(MultiGzDecoder::new(compressed.as_slice()), MAX_BACKUP_BYTES)?;
+    let payload = read_bounded(
+        MultiGzDecoder::new(compressed.as_slice()),
+        payload_limit.min(MAX_BACKUP_BYTES),
+    )?;
     if payload.is_empty() {
         return Err(Error::Unreadable("empty backup payload".into()));
     }
