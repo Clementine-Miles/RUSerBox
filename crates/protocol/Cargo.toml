@@ -8,3 +8,4 @@ description = "Wire types and version negotiation for the RUSerBox Monitor"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"

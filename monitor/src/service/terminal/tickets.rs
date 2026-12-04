@@ -5,7 +5,7 @@ use std::{
 };
 
 use ring::digest;
-use serde::Serialize;
+use ruserbox_protocol::terminal::TicketResponse;
 use zeroize::Zeroizing;
 
 use crate::control::{Error, OwnerLease, random};
@@ -23,18 +23,17 @@ struct Entry {
 #[derive(Default)]
 pub(super) struct Tickets(Mutex<HashMap<[u8; 32], Entry>>);
 
-#[derive(Serialize)]
-pub(crate) struct Issued {
-    ticket: String,
-    expires_in: u64,
-}
-
 impl Tickets {
-    pub fn issue(&self, owner: OwnerLease, generation: u64) -> Result<Issued, Error> {
+    pub fn issue(&self, owner: OwnerLease, generation: u64) -> Result<TicketResponse, Error> {
         self.issue_at(owner, generation, Instant::now())
     }
 
-    fn issue_at(&self, owner: OwnerLease, generation: u64, now: Instant) -> Result<Issued, Error> {
+    fn issue_at(
+        &self,
+        owner: OwnerLease,
+        generation: u64,
+        now: Instant,
+    ) -> Result<TicketResponse, Error> {
         let bytes = Zeroizing::new(random::<48>()?);
         let ticket = format!(
             "{}.{}",
@@ -58,7 +57,7 @@ impl Tickets {
                 owner,
             },
         );
-        Ok(Issued {
+        Ok(TicketResponse {
             ticket,
             expires_in: TTL.as_secs(),
         })

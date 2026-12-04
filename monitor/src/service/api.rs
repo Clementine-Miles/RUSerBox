@@ -95,7 +95,7 @@ impl State {
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(|value| value.eq_ignore_ascii_case("websocket"));
         if is_upgrade {
-            return if path == "/api/v1/terminal/ws" {
+            return if path == protocol::terminal::SOCKET_PATH {
                 self.upgrade_terminal(peer, req).await
             } else {
                 Ok(not_found())
@@ -216,7 +216,7 @@ impl State {
                     json_reply(StatusCode::OK, &snapshot.metrics)
                 })
             }
-            (&Method::POST, "/api/v1/ws-ticket") => {
+            (&Method::POST, protocol::terminal::TICKET_PATH) => {
                 let token = bearer(req.headers())?;
                 let changes = self.control.authorization_changes();
                 let generation = *changes.borrow();

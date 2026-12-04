@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 mod history;
 pub mod metrics;
 mod request;
+pub mod terminal;
 pub use history::{
     MetricsHistoryGpu, MetricsHistoryIface, MetricsHistoryMount, MetricsHistoryPoint,
     MetricsHistoryTemp,

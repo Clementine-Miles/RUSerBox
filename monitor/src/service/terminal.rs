@@ -12,8 +12,9 @@ use hyper::{
     upgrade::{OnUpgrade, Upgraded},
 };
 use hyper_util::rt::TokioIo;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use ruserbox_protocol::terminal::{
+    Auth, Event, Request, TICKET_SUBPROTOCOL_PREFIX, TicketResponse,
+};
 use tokio::{
     process::Child,
     sync::{OwnedSemaphorePermit, Semaphore, watch},
@@ -29,9 +30,6 @@ use tokio_tungstenite::{
 
 use crate::control::{Control, Error, OwnerLease, random};
 
-pub(super) use tickets::Issued;
-
-const PROTOCOL_PREFIX: &str = "sbm-ticket.";
 const MAX_CONNECTIONS: usize = 8;
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 const MAX_CONTROL: usize = 8 * 1024;
@@ -67,7 +65,7 @@ impl Terminal {
         self.account.is_some()
     }
 
-    pub fn issue(&self, owner: OwnerLease, generation: u64) -> Result<Issued, Error> {
+    pub fn issue(&self, owner: OwnerLease, generation: u64) -> Result<TicketResponse, Error> {
         self.tickets.issue(owner, generation)
     }
 
@@ -84,7 +82,7 @@ impl Terminal {
             .map_err(|_| Error::Worker)?;
         let generation = *changes.borrow_and_update();
         let ticket = protocol
-            .strip_prefix(PROTOCOL_PREFIX)
+            .strip_prefix(TICKET_SUBPROTOCOL_PREFIX)
             .ok_or(Error::Unauthorized)?;
         let owner = self.tickets.redeem(ticket, generation)?;
         Ok(Authorized {
@@ -103,7 +101,7 @@ pub(super) fn subprotocol(headers: &HeaderMap) -> Option<&str> {
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(',').map(str::trim))
-        .find(|protocol| protocol.starts_with(PROTOCOL_PREFIX))
+        .find(|protocol| protocol.starts_with(TICKET_SUBPROTOCOL_PREFIX))
 }
 
 pub(super) fn origin_allowed(headers: &HeaderMap, tls: bool) -> bool {
@@ -165,7 +163,7 @@ impl Authorized {
         };
         match end {
             End::Exit(status) => {
-                let _ = control_text(&mut socket, json!({"type":"exit", "status":status})).await;
+                let _ = control_text(&mut socket, Event::Exit { status }).await;
             }
             End::Revoked(code) => {
                 let _ = problem(
@@ -231,48 +229,11 @@ async fn still_authorized(
     .is_ok_and(|check| check.is_ok())
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
-enum ControlFrame {
-    Open {
-        auth: Auth,
-        target: Option<Value>,
-        #[serde(default = "default_cols")]
-        cols: u16,
-        #[serde(default = "default_rows")]
-        rows: u16,
-        #[serde(default = "default_term")]
-        term: String,
-    },
-    Attach,
-    Resize {
-        cols: u16,
-        rows: u16,
-    },
-    Close,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
-enum Auth {
-    Local {},
-}
-
-fn default_cols() -> u16 {
-    80
-}
-fn default_rows() -> u16 {
-    24
-}
-fn default_term() -> String {
-    "xterm-256color".to_owned()
-}
-
 fn dimensions(cols: u16, rows: u16) -> bool {
     (1..=4096).contains(&cols) && (1..=4096).contains(&rows)
 }
 
-fn parse_control(text: &str) -> Option<ControlFrame> {
+fn parse_control(text: &str) -> Option<Request> {
     (text.len() <= MAX_CONTROL)
         .then(|| serde_json::from_str(text).ok())
         .flatten()
@@ -291,7 +252,7 @@ async fn session(
     {
         match message? {
             Message::Text(text) => match parse_control(text.as_str()) {
-                Some(ControlFrame::Open {
+                Some(Request::Open {
                     auth: Auth::Local {},
                     target,
                     cols,
@@ -344,12 +305,15 @@ async fn session(
                     };
                     control_text(
                         socket,
-                        json!({"type":"ready", "session":hex::encode(id), "since":0}),
+                        Event::Ready {
+                            session: hex::encode(id),
+                            since: 0,
+                        },
                     )
                     .await?;
                     return bridge(socket, master, child).await;
                 }
-                Some(ControlFrame::Attach) => {
+                Some(Request::Attach) => {
                     problem(
                         socket,
                         "session_gone",
@@ -357,7 +321,7 @@ async fn session(
                     )
                     .await?;
                 }
-                Some(ControlFrame::Close) => return Ok(End::Close),
+                Some(Request::Close) => return Ok(End::Close),
                 _ => problem(socket, "bad_request", "Unrecognised control message").await?,
             },
             Message::Close(_) => return Ok(End::Close),
@@ -392,8 +356,8 @@ async fn bridge(
                 match message? {
                     Message::Binary(data) => pending = data,
                     Message::Text(text) => match parse_control(text.as_str()) {
-                        Some(ControlFrame::Resize { cols, rows }) if dimensions(cols, rows) => master.resize(cols, rows)?,
-                        Some(ControlFrame::Close) => return Ok(End::Close),
+                        Some(Request::Resize { cols, rows }) if dimensions(cols, rows) => master.resize(cols, rows)?,
+                        Some(Request::Close) => return Ok(End::Close),
                         _ => problem(socket, "bad_request", "Invalid control message for an open session").await?,
                     },
                     Message::Ping(_) => flush(socket).await?,
@@ -420,7 +384,7 @@ async fn bridge(
             _ = &mut drain, if exit.is_some() => return Ok(End::Exit(exit.flatten())),
             _ = heartbeat.tick() => {
                 if last_peer.elapsed() >= PEER_TIMEOUT { return Ok(End::Close); }
-                control_text(socket, json!({"type":"hb"})).await?;
+                control_text(socket, Event::Heartbeat).await?;
                 send(socket, Message::Ping(hyper::body::Bytes::new())).await?;
             }
         }
@@ -430,13 +394,17 @@ async fn bridge(
 async fn problem(socket: &mut Socket, code: &str, message: &str) -> Result<(), SocketError> {
     control_text(
         socket,
-        json!({"type":"error", "code":code, "message":message}),
+        Event::Error {
+            code: code.into(),
+            message: message.into(),
+        },
     )
     .await
 }
 
-async fn control_text(socket: &mut Socket, message: Value) -> Result<(), SocketError> {
-    send(socket, Message::Text(message.to_string().into())).await
+async fn control_text(socket: &mut Socket, message: Event) -> Result<(), SocketError> {
+    let text = serde_json::to_string(&message).map_err(io::Error::other)?;
+    send(socket, Message::Text(text.into())).await
 }
 
 async fn send(socket: &mut Socket, message: Message) -> Result<(), SocketError> {
