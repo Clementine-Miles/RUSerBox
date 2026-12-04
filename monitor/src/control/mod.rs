@@ -17,7 +17,7 @@ use chrono::Utc;
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use ring::{digest, pbkdf2};
 use rkyv::rancor::Error as ArchiveError;
-use serde::Serialize;
+use ruserbox_protocol::{LoginResponse as Login, WatchTokenResponse as Watch};
 use tokio::sync::watch;
 
 pub(crate) use sealed::random;
@@ -153,19 +153,6 @@ enum LoginOutcome {
 pub(crate) enum Access {
     Owner,
     Watch,
-}
-
-#[derive(Serialize)]
-pub(crate) struct Login {
-    token: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    device: Option<String>,
-}
-
-#[derive(Serialize)]
-pub(crate) struct Watch {
-    token: String,
-    expires_at: i64,
 }
 
 pub(crate) struct Control {

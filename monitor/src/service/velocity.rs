@@ -1,7 +1,7 @@
 use std::{collections::VecDeque, sync::Mutex, time::Instant};
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use serde::Serialize;
+use ruserbox_protocol::metrics::{NetworkVelocity, Velocity as Current, VelocityPoint as Point};
 
 use super::LIVE_SAMPLE_MAX_AGE;
 
@@ -46,7 +46,7 @@ impl Velocity {
         let totals = last.and_then(|sample| sample.network_total);
         Current {
             timestamp: timestamp(Utc::now()),
-            network: Network {
+            network: NetworkVelocity {
                 rx_speed,
                 tx_speed,
                 rx_speed_formatted: rx_speed.map(format_speed),
@@ -81,32 +81,6 @@ impl Velocity {
             })
             .collect()
     }
-}
-
-#[derive(Serialize)]
-pub(super) struct Current {
-    timestamp: String,
-    network: Network,
-    cpu_usage_percent: Option<f32>,
-    is_ready: bool,
-}
-
-#[derive(Serialize)]
-struct Network {
-    rx_speed: Option<f64>,
-    tx_speed: Option<f64>,
-    rx_speed_formatted: Option<String>,
-    tx_speed_formatted: Option<String>,
-    rx_total: Option<u64>,
-    tx_total: Option<u64>,
-}
-
-#[derive(Serialize)]
-pub(super) struct Point {
-    timestamp: String,
-    network_rx_speed: Option<f64>,
-    network_tx_speed: Option<f64>,
-    cpu_usage_percent: Option<f32>,
 }
 
 fn timestamp(value: DateTime<Utc>) -> String {

@@ -4,12 +4,16 @@ use std::{
 };
 
 use chrono::Utc;
+use ruserbox_protocol::metrics::{
+    CpuReading, DiskIoCounters, InterfaceReading, LiveMetrics, NetworkCounters, StatusSummary,
+    TemperatureReading, Usage,
+};
 use sbm_native::NativeState;
 use sbm_parser::{
     ServerStatus, SystemType,
-    types::{CpuCore, disk_total},
+    types::{BlockDevice, Conn, CpuCore, SwapArea, disk_total},
 };
-use serde_json::{Value, json};
+use serde::Serialize;
 use server_box_monitor::metrics::{Aggregate, Reading, StretchTracker};
 use tokio::{
     sync::watch,
@@ -23,9 +27,21 @@ mod devices;
 
 pub(super) struct Snapshot {
     pub taken: Instant,
-    pub status: Value,
-    pub metrics: Value,
+    pub status: StatusSummary,
+    pub metrics: CollectedMetrics,
     velocity: velocity::Sample,
+}
+
+#[derive(Serialize)]
+pub(super) struct CollectedMetrics {
+    #[serde(flatten)]
+    readings: LiveMetrics,
+    swap_areas: Vec<SwapArea>,
+    block_devices: Vec<BlockDevice>,
+    os_id: Option<String>,
+    os_id_like: Vec<String>,
+    conn: Option<Conn>,
+    ips: Vec<String>,
 }
 
 struct Collection {
@@ -128,11 +144,11 @@ fn snapshot(
                 measured_cores += 1;
                 usage_sum += usage as f32;
             }
-            json!({
-                "used": core.total().saturating_sub(core.idle),
-                "total": core.total(),
-                "usage_percent": usage,
-            })
+            CpuReading {
+                used: core.total().saturating_sub(core.idle),
+                total: core.total(),
+                usage_percent: usage,
+            }
         })
         .collect::<Vec<_>>();
     let cpu_usage_percent = (measured_cores > 0).then(|| usage_sum / measured_cores as f32);
@@ -164,27 +180,20 @@ fn snapshot(
     let ifaces = now
         .net
         .iter()
-        .map(|iface| {
-            json!({
-                "name": iface.device,
-                "rx_bytes": iface.rx_bytes,
-                "tx_bytes": iface.tx_bytes,
-                "rx_bytes_exact": iface.rx_bytes.to_string(),
-                "tx_bytes_exact": iface.tx_bytes.to_string(),
-            })
+        .map(|iface| InterfaceReading {
+            name: iface.device.clone(),
+            counters: NetworkCounters::new(iface.rx_bytes, iface.tx_bytes),
         })
         .collect::<Vec<_>>();
     let diskio = now
         .diskio
         .iter()
-        .map(|disk| {
-            json!({
-                "dev": disk.dev,
-                "sectors_read": disk.sectors_read,
-                "sectors_write": disk.sectors_write,
-                "sectors_read_exact": disk.sectors_read.to_string(),
-                "sectors_write_exact": disk.sectors_write.to_string(),
-            })
+        .map(|disk| DiskIoCounters {
+            dev: disk.dev.clone(),
+            sectors_read: disk.sectors_read,
+            sectors_write: disk.sectors_write,
+            sectors_read_exact: disk.sectors_read.to_string(),
+            sectors_write_exact: disk.sectors_write.to_string(),
         })
         .collect::<Vec<_>>();
     let temperature = now.temps.first().filter(|value| value.is_finite());
@@ -193,7 +202,10 @@ fn snapshot(
         .0
         .iter()
         .filter(|(_, value)| value.is_finite())
-        .map(|(device, value)| json!({"device": device, "value": value}))
+        .map(|(device, &value)| TemperatureReading {
+            device: device.clone(),
+            value,
+        })
         .collect::<Vec<_>>();
     let (swap_used, swap_total) = now.swap.map_or((0, 0), |swap| {
         (
@@ -203,53 +215,67 @@ fn snapshot(
     });
     let memory_usage = percent(mem_used, mem_total);
     let disk_usage = percent(disk.used, disk.size);
-    let mut metrics = json!({
-        "timestamp": timestamp,
-        "server_name": name,
-        "cpu_usage": cpu_usage,
-        "cpu_cores": cores,
-        "memory": {
-            "total": mem_total, "used": mem_used, "free": mem_free, "usage_percent": memory_usage,
+    let device_readings = devices::readings(previous, now, elapsed, &disk_details);
+    let metrics = CollectedMetrics {
+        readings: LiveMetrics {
+            timestamp: timestamp.clone(),
+            server_name: name.to_owned(),
+            cpu_usage,
+            cpu_cores: cores,
+            memory: Usage {
+                total: mem_total,
+                used: mem_used,
+                free: Some(mem_free),
+                usage_percent: memory_usage,
+            },
+            swap: Usage {
+                total: swap_total,
+                used: swap_used,
+                free: None,
+                usage_percent: percent(swap_used, swap_total),
+            },
+            disk: Usage {
+                total: disk_size,
+                used: disk_used,
+                free: Some(disk_free),
+                usage_percent: disk_usage,
+            },
+            disk_details,
+            network: NetworkCounters::new(rx, tx),
+            ifaces,
+            diskio,
+            temperature,
+            temps,
+            sys: now.sys.clone(),
+            uptime: now.uptime.clone(),
+            gpus: (!now.gpus.is_empty()).then(|| devices::gpu_details(&now.gpus)),
+            batteries: (!now.batteries.is_empty())
+                .then(|| devices::battery_details(&now.batteries)),
         },
-        "swap": {
-            "total": swap_total, "used": swap_used, "usage_percent": percent(swap_used, swap_total),
-        },
-        "swap_areas": now.swap_areas,
-        "disk": {
-            "total": disk_size, "used": disk_used, "free": disk_free, "usage_percent": disk_usage,
-        },
-        "disk_details": disk_details,
-        "block_devices": now.block_devices,
-        "network": {
-            "rx_bytes": rx, "tx_bytes": tx,
-            "rx_bytes_exact": rx.to_string(), "tx_bytes_exact": tx.to_string(),
-        },
-        "ifaces": ifaces,
-        "diskio": diskio,
-        "temperature": temperature,
-        "temps": temps,
-        "sys": now.sys,
-        "os_id": now.os_id,
-        "os_id_like": now.os_id_like,
-        "uptime": now.uptime,
-        "conn": now.conn,
-        "ips": now.ips,
-    });
-    if !now.gpus.is_empty() {
-        metrics["gpus"] = devices::gpu_details(&now.gpus);
-    }
-    if !now.batteries.is_empty() {
-        metrics["batteries"] = json!(now.batteries);
-    }
-    let status = json!({
-        "name": name,
-        "cpu": format!("{cpu_usage:.1}%"),
-        "memory": format!("{memory_usage:.1}% ({} / {})", bytes(mem_used), bytes(mem_total)),
-        "disk": format!("{disk_usage:.1}% ({} / {})", bytes(disk_used), bytes(disk_size)),
-        "network": format!("RX: {} / TX: {}", bytes(rx), bytes(tx)),
-        "temperature": temperature.map(|value| format!("{value:.1}°C")),
-        "timestamp": timestamp,
-    });
+        swap_areas: now.swap_areas.clone(),
+        block_devices: now.block_devices.clone(),
+        os_id: now.os_id.clone(),
+        os_id_like: now.os_id_like.clone(),
+        conn: now.conn,
+        ips: now.ips.clone(),
+    };
+    let status = StatusSummary {
+        name: name.to_owned(),
+        cpu: format!("{cpu_usage:.1}%"),
+        memory: format!(
+            "{memory_usage:.1}% ({} / {})",
+            bytes(mem_used),
+            bytes(mem_total)
+        ),
+        disk: format!(
+            "{disk_usage:.1}% ({} / {})",
+            bytes(disk_used),
+            bytes(disk_size)
+        ),
+        network: format!("RX: {} / TX: {}", bytes(rx), bytes(tx)),
+        temperature: temperature.map(|value| format!("{value:.1}°C")),
+        timestamp,
+    };
     let aggregate = Aggregate {
         cpu_percent: cpu_usage,
         memory_percent: memory_usage,
@@ -287,7 +313,7 @@ fn snapshot(
         },
         timestamp_ms: at.timestamp_millis(),
         aggregate,
-        devices: devices::readings(previous, now, elapsed, &disk_details),
+        devices: device_readings,
     })
 }
 

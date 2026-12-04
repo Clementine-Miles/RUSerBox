@@ -3,33 +3,24 @@ use std::{
     time::Duration,
 };
 
+use ruserbox_protocol::metrics::{
+    BatteryReading, BatteryStatus, GpuProcess, GpuReading, MountReading,
+};
 use sbm_parser::{
     ServerStatus,
-    types::{Disk, GpuItem},
+    types::{Battery, BatteryStatus as ParsedBatteryStatus, Disk, GpuItem},
 };
-use serde::Serialize;
-use serde_json::{Value, json};
 use server_box_monitor::metrics::{INTERFACE_FLOOR_BPS, Reading};
 
 use super::{counters, percent};
 
-#[derive(Serialize)]
-pub(super) struct DiskDetail<'a> {
-    path: &'a str,
-    mount: &'a str,
-    fs_type: Option<&'a str>,
-    used: u64,
-    total: u64,
-    usage_percent: f64,
-}
-
 /// Preserve each mount of the same device. Zero-size unmounted filesystems
 /// may be listed in a live snapshot but have no usage history.
-pub(super) fn disk_details(disks: &[Disk]) -> Vec<DiskDetail<'_>> {
+pub(super) fn disk_details(disks: &[Disk]) -> Vec<MountReading> {
     fn visit<'a>(
         disks: &'a [Disk],
         seen: &mut BTreeSet<(&'a str, &'a str)>,
-        result: &mut Vec<DiskDetail<'a>>,
+        result: &mut Vec<MountReading>,
     ) {
         for disk in disks {
             let listed = disk.size != 0
@@ -40,10 +31,10 @@ pub(super) fn disk_details(disks: &[Disk]) -> Vec<DiskDetail<'_>> {
                         .as_deref()
                         .is_some_and(|name| !name.ends_with("_member") && name != "crypto_LUKS"));
             if listed && disk.is_storage() && seen.insert((&disk.path, &disk.mount)) {
-                result.push(DiskDetail {
-                    path: &disk.path,
-                    mount: &disk.mount,
-                    fs_type: disk.fs_type.as_deref(),
+                result.push(MountReading {
+                    path: disk.path.clone(),
+                    mount: disk.mount.clone(),
+                    fs_type: disk.fs_type.clone(),
                     used: disk.used.saturating_mul(1024),
                     total: disk.size.saturating_mul(1024),
                     usage_percent: percent(disk.used, disk.size),
@@ -57,29 +48,59 @@ pub(super) fn disk_details(disks: &[Disk]) -> Vec<DiskDetail<'_>> {
     result
 }
 
-pub(super) fn gpu_details(gpus: &[GpuItem]) -> Value {
-    Value::Array(
-        gpus.iter()
-            .map(|gpu| {
-                let memory = gpu.memory.as_ref();
-                json!({
-                    "id": gpu.id, "vendor": gpu.vendor, "name": gpu.name,
-                    "usage_percent": gpu.utilization, "temperature": gpu.temperature,
-                    "power": gpu.power, "fan_speed": gpu.fan_speed, "clock_speed": gpu.clock_speed,
-                    "memory_used": memory.map(|m| m.used), "memory_total": memory.map(|m| m.total),
-                    "memory_unit": memory.map(|m| &m.unit),
-                    "processes": memory.map_or(&[][..], |m| &m.processes),
-                })
-            })
-            .collect(),
-    )
+pub(super) fn gpu_details(gpus: &[GpuItem]) -> Vec<GpuReading> {
+    gpus.iter()
+        .map(|gpu| {
+            let memory = gpu.memory.as_ref();
+            GpuReading {
+                id: gpu.id.clone(),
+                vendor: gpu.vendor.clone(),
+                name: gpu.name.clone(),
+                usage_percent: gpu.utilization,
+                temperature: gpu.temperature,
+                power: gpu.power.clone(),
+                fan_speed: gpu.fan_speed,
+                clock_speed: gpu.clock_speed,
+                memory_used: memory.map(|m| m.used),
+                memory_total: memory.map(|m| m.total),
+                memory_unit: memory.map(|m| m.unit.clone()),
+                processes: memory
+                    .into_iter()
+                    .flat_map(|m| &m.processes)
+                    .map(|process| GpuProcess {
+                        pid: process.pid,
+                        name: process.name.clone(),
+                        memory: process.memory,
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+pub(super) fn battery_details(batteries: &[Battery]) -> Vec<BatteryReading> {
+    batteries
+        .iter()
+        .map(|battery| BatteryReading {
+            percent: battery.percent,
+            status: match battery.status {
+                ParsedBatteryStatus::Charging => BatteryStatus::Charging,
+                ParsedBatteryStatus::Discharging => BatteryStatus::Discharging,
+                ParsedBatteryStatus::Full => BatteryStatus::Full,
+                ParsedBatteryStatus::Unknown => BatteryStatus::Unknown,
+            },
+            name: battery.name.clone(),
+            cycle: battery.cycle,
+            tech: battery.tech.clone(),
+        })
+        .collect()
 }
 
 pub(super) fn readings(
     previous: &ServerStatus,
     now: &ServerStatus,
     elapsed: Duration,
-    mounts: &[DiskDetail<'_>],
+    mounts: &[MountReading],
 ) -> Vec<(String, Reading)> {
     let mut result = Vec::new();
     if let Some(seconds) = counters::elapsed_seconds(elapsed) {
@@ -132,7 +153,7 @@ pub(super) fn readings(
             .filter(|mount| !mount.mount.is_empty() && mount.total > 0)
             .map(|mount| {
                 (
-                    mount.mount.to_owned(),
+                    mount.mount.clone(),
                     Reading::Mount {
                         used_bytes: mount.used,
                         total_bytes: mount.total,

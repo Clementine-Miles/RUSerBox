@@ -8,8 +8,9 @@ use hyper::{
     header::{self, HeaderMap},
 };
 use ruserbox_protocol::{
-    self as protocol, Capabilities, CapabilityAccess, ChangePasswordRequest, LoginRequest,
-    TerminalDenial, WatchTokenRequest, WebSocketTicketPurpose, WebSocketTicketRequest,
+    self as protocol, Capabilities, CapabilityAccess, ChangePasswordRequest, HealthResponse,
+    LoginRequest, ProtocolError, TerminalDenial, WatchTokenRequest, WebSocketTicketPurpose,
+    WebSocketTicketRequest,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -74,14 +75,14 @@ impl State {
         if !path.starts_with("/api/v1/") {
             return Ok(not_found());
         }
-        if req.method() == Method::GET && path == "/api/v1/health" {
+        if req.method() == Method::GET && path == protocol::HEALTH_PATH {
             return Ok(json_reply(
                 StatusCode::OK,
-                json!({
-                    "status": "ok",
-                    "protocol": protocol::PROTOCOL,
-                    "min_client_protocol": protocol::MIN_CLIENT_PROTOCOL,
-                }),
+                HealthResponse {
+                    status: "ok".into(),
+                    protocol: protocol::PROTOCOL,
+                    min_client_protocol: protocol::MIN_CLIENT_PROTOCOL,
+                },
             ));
         }
         if req.method() == Method::OPTIONS {
@@ -128,7 +129,7 @@ impl State {
         }
 
         match (req.method(), path) {
-            (&Method::POST, "/api/v1/login") => {
+            (&Method::POST, protocol::LOGIN_PATH) => {
                 let agent = req
                     .headers()
                     .get(header::USER_AGENT)
@@ -142,9 +143,9 @@ impl State {
                         control.login(peer, &password, input.device.as_deref(), &name)
                     })
                     .await?;
-                Ok(json_reply(StatusCode::OK, json!(result)))
+                Ok(json_reply(StatusCode::OK, result))
             }
-            (&Method::GET, "/api/v1/capabilities") => {
+            (&Method::GET, protocol::CAPABILITIES_PATH) => {
                 let access = self.access(req.headers()).await?;
                 let owner = access == Access::Owner;
                 let why = owner.then(|| self.terminal_denial(peer)).flatten();
@@ -171,7 +172,7 @@ impl State {
                     },
                 ))
             }
-            (&Method::GET, "/api/v1/metrics/history") => {
+            (&Method::GET, protocol::METRICS_HISTORY_PATH) => {
                 self.access(req.headers()).await?;
                 let window = match Window::parse(req.uri().query().unwrap_or(""), Utc::now()) {
                     Ok(window) => window,
@@ -188,16 +189,16 @@ impl State {
                     .map_err(|_| Error::MetricsHistory)?;
                 Ok(json_reply(StatusCode::OK, points))
             }
-            (&Method::GET, "/api/v1/velocity") => {
+            (&Method::GET, protocol::VELOCITY_PATH) => {
                 self.access(req.headers()).await?;
                 Ok(json_reply(StatusCode::OK, self.velocity.current()))
             }
-            (&Method::GET, "/api/v1/velocity/history") => {
+            (&Method::GET, protocol::VELOCITY_HISTORY_PATH) => {
                 self.access(req.headers()).await?;
                 let query = req.uri().query().unwrap_or("");
                 Ok(json_reply(StatusCode::OK, self.velocity.history(query)))
             }
-            (&Method::GET, "/api/v1/status" | "/api/v1/metrics") => {
+            (&Method::GET, "/api/v1/status" | protocol::METRICS_PATH) => {
                 self.access(req.headers()).await?;
                 let sample = self.snapshot.borrow();
                 let Some(snapshot) = sample
@@ -209,12 +210,11 @@ impl State {
                         json!({"error": "metrics_unavailable"}),
                     ));
                 };
-                let value = if path == "/api/v1/status" {
-                    &snapshot.status
+                Ok(if path == "/api/v1/status" {
+                    json_reply(StatusCode::OK, &snapshot.status)
                 } else {
-                    &snapshot.metrics
-                };
-                Ok(json_reply(StatusCode::OK, value))
+                    json_reply(StatusCode::OK, &snapshot.metrics)
+                })
             }
             (&Method::POST, "/api/v1/ws-ticket") => {
                 let token = bearer(req.headers())?;
@@ -260,7 +260,7 @@ impl State {
                     let watch = self
                         .control(move |control| control.issue_watch(&owner, &input.client_id))
                         .await?;
-                    Ok(json_reply(StatusCode::OK, json!(watch)))
+                    Ok(json_reply(StatusCode::OK, watch))
                 }
             }
             _ => Ok(not_found()),
@@ -471,7 +471,13 @@ fn problem(error: Error) -> Reply {
             "Monitor control operation failed",
         ),
     };
-    let mut response = json_reply(status, json!({"error": code, "message": message}));
+    let mut response = json_reply(
+        status,
+        ProtocolError {
+            error: code.into(),
+            message: Some(message.into()),
+        },
+    );
     if let Error::Throttled(seconds) | Error::TicketCapacity(seconds) = error {
         response
             .headers_mut()
