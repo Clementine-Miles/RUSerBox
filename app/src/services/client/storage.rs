@@ -20,7 +20,8 @@ use crate::{
             self, HostPage, NewHost, ResolvedLogin, SavedHost,
             edit::{self as host_edit, HostDraft, HostFilter, TrustReview},
         },
-        preferences,
+        forwards::{self, ForwardRule, HostForwards},
+        preferences, remote,
         terminal::font::FontProfile,
         workspace::Program,
     },
@@ -34,15 +35,22 @@ pub(super) enum Work {
     Delete(SavedHost),
     ReviewTrust(SavedHost),
     ReplaceTrust(TrustReview),
-    Sessions(String),
+    /// Remembered Zellij sessions and forward rules of one machine.
+    Details(String),
     RememberSession {
         host_id: String,
         session: String,
         working_directory: Option<String>,
     },
     ForgetSession(String, String),
+    AddForward(ForwardRule),
+    DeleteForward(String, String),
+    /// Resolve a saved login to start one local-forward listener.
+    ResolveForward(SavedHost, Option<Zeroizing<String>>, ForwardRule),
     ForgetPassword(SavedHost),
     Connect(SavedHost, Option<Zeroizing<String>>, Program),
+    /// Resolve a saved login for a short remote operation.
+    Resolve(SavedHost, Option<Zeroizing<String>>, remote::Request),
     SaveAppearance(Theme),
     SaveTerminalFont(FontProfile),
     SetAppLock(bool),
@@ -63,6 +71,10 @@ pub(super) enum Update {
     TrustReplaced(usize),
     Sessions(String, Vec<ruserbox_storage::ZellijSession>),
     Connect(String, Box<ResolvedLogin>, Program),
+    Resolved(String, Box<ResolvedLogin>, remote::Request),
+    Forwards(HostForwards),
+    Details(String, Vec<ruserbox_storage::ZellijSession>, HostForwards),
+    ForwardResolved(ForwardRule, Box<ResolvedLogin>),
     AppearanceSaved(Theme),
     TerminalFontSaved(FontProfile),
     AppLockSaved(Result<bool, String>),
@@ -132,7 +144,10 @@ impl Repository {
             return Err("Client storage is busy".into());
         }
         let store = self.store.clone().ok_or("Client storage is locked")?;
-        let preparing_connection = matches!(work, Work::Connect(..));
+        let preparing_connection = matches!(
+            work,
+            Work::Connect(..) | Work::Resolve(..) | Work::ResolveForward(..)
+        );
         self.launch(preparing_connection, move || match work {
             Work::List(after, filter) => {
                 host_edit::search(&store, after, &filter).map(Update::List)
@@ -150,8 +165,11 @@ impl Repository {
             Work::ReplaceTrust(review) => {
                 host_edit::replace_trust(&store, review).map(Update::TrustReplaced)
             }
-            Work::Sessions(host_id) => host_edit::sessions(&store, &host_id)
-                .map(|sessions| Update::Sessions(host_id, sessions)),
+            Work::Details(host_id) => {
+                let sessions = host_edit::sessions(&store, &host_id)?;
+                forwards::list(&store, &host_id)
+                    .map(|forwards| Update::Details(host_id, sessions, forwards))
+            }
             Work::RememberSession {
                 host_id,
                 session,
@@ -174,6 +192,17 @@ impl Repository {
             }
             Work::Connect(host, password, program) => hosts::login(&store, host, password)
                 .map(|(name, login)| Update::Connect(name, Box::new(login), program)),
+            Work::AddForward(rule) => forwards::add(&store, rule).map(Update::Forwards),
+            Work::DeleteForward(host_id, id) => {
+                forwards::delete(&store, &host_id, &id).map(Update::Forwards)
+            }
+            Work::ResolveForward(host, password, rule) => hosts::login(&store, host, password)
+                .map(|(_, login)| Update::ForwardResolved(rule, Box::new(login))),
+            Work::Resolve(host, password, request) => {
+                let id = host.id.clone();
+                hosts::login(&store, host, password)
+                    .map(|(_, login)| Update::Resolved(id, Box::new(login), request))
+            }
             Work::SaveAppearance(theme) => {
                 preferences::save(&store, theme).map(|()| Update::AppearanceSaved(theme))
             }

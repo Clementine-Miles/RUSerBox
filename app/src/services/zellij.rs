@@ -1,7 +1,8 @@
 //! One-shot management and independently owned PTYs for Zellij on a verified host.
 
 use ruserbox_ssh::{
-    ConnectionFactory, ConnectionPolicy, ConnectionRoute, ExecError, Login, PtyRequest, SessionSlot,
+    ConnectionFactory, ConnectionPolicy, ConnectionRoute, ExecError, ExecOutput, Login, PtyRequest,
+    SessionSlot,
 };
 use sbm_parser::{script::shell_quote_unix, zellij as cli};
 
@@ -68,18 +69,10 @@ impl<'a> Zellij<'a> {
     ) -> Result<Option<Binary>, Error> {
         let output = self
             .factory
-            .execute(slot, login, route, self.policy, cli::FIND_COMMAND)
+            .execute(slot, login, route, self.policy, FIND_COMMAND)
             .await
             .map_err(Error::Exec)?;
-        let stdout = std::str::from_utf8(&output.stdout).map_err(|_| Error::InvalidResponse)?;
-        match output.exit_status {
-            0 => {
-                let path = cli::parse_find(stdout).ok_or(Error::InvalidResponse)?;
-                Binary::at(path).map(Some)
-            }
-            1 | 127 if stdout.trim().is_empty() => Ok(None),
-            code => Err(Error::RemoteExit(code)),
-        }
+        found(&output)
     }
 
     pub async fn list(
@@ -89,19 +82,12 @@ impl<'a> Zellij<'a> {
         route: ConnectionRoute,
         binary: &Binary,
     ) -> Result<Vec<String>, Error> {
-        let command = cli::list_sessions_command(binary.path());
         let output = self
             .factory
-            .execute(slot, login, route, self.policy, &command)
+            .execute(slot, login, route, self.policy, &list_command(binary))
             .await
             .map_err(Error::Exec)?;
-        let stdout = std::str::from_utf8(&output.stdout).map_err(|_| Error::InvalidResponse)?;
-        let stderr = std::str::from_utf8(&output.stderr).map_err(|_| Error::InvalidResponse)?;
-        let code = i32::try_from(output.exit_status).map_err(|_| Error::InvalidResponse)?;
-        cli::read_sessions(stdout, stderr, code).ok_or(match code {
-            0 => Error::InvalidResponse,
-            _ => Error::RemoteExit(output.exit_status),
-        })
+        sessions(&output)
     }
 
     pub async fn attach(
@@ -136,18 +122,54 @@ impl<'a> Zellij<'a> {
         binary: &Binary,
         name: &str,
     ) -> Result<(), Error> {
-        validate_name(name)?;
-        let command = cli::kill_session_command(binary.path(), name).ok_or(Error::InvalidName)?;
         let output = self
             .factory
-            .execute(slot, login, route, self.policy, &command)
+            .execute(slot, login, route, self.policy, &kill_command(binary, name)?)
             .await
             .map_err(Error::Exec)?;
-        if output.exit_status == 0 {
-            Ok(())
-        } else {
-            Err(Error::RemoteExit(output.exit_status))
+        terminated(&output)
+    }
+}
+
+/// Locates Zellij through the remote login PATH.
+pub const FIND_COMMAND: &str = cli::FIND_COMMAND;
+
+pub fn list_command(binary: &Binary) -> String {
+    cli::list_sessions_command(binary.path())
+}
+
+pub fn kill_command(binary: &Binary, name: &str) -> Result<String, Error> {
+    validate_name(name)?;
+    cli::kill_session_command(binary.path(), name).ok_or(Error::InvalidName)
+}
+
+/// Interpret the find command. A missing executable is `Ok(None)`.
+pub fn found(output: &ExecOutput) -> Result<Option<Binary>, Error> {
+    let stdout = std::str::from_utf8(&output.stdout).map_err(|_| Error::InvalidResponse)?;
+    match output.exit_status {
+        0 => {
+            let path = cli::parse_find(stdout).ok_or(Error::InvalidResponse)?;
+            Binary::at(path).map(Some)
         }
+        1 | 127 if stdout.trim().is_empty() => Ok(None),
+        code => Err(Error::RemoteExit(code)),
+    }
+}
+
+pub fn sessions(output: &ExecOutput) -> Result<Vec<String>, Error> {
+    let stdout = std::str::from_utf8(&output.stdout).map_err(|_| Error::InvalidResponse)?;
+    let stderr = std::str::from_utf8(&output.stderr).map_err(|_| Error::InvalidResponse)?;
+    let code = i32::try_from(output.exit_status).map_err(|_| Error::InvalidResponse)?;
+    cli::read_sessions(stdout, stderr, code).ok_or(match code {
+        0 => Error::InvalidResponse,
+        _ => Error::RemoteExit(output.exit_status),
+    })
+}
+
+pub fn terminated(output: &ExecOutput) -> Result<(), Error> {
+    match output.exit_status {
+        0 => Ok(()),
+        code => Err(Error::RemoteExit(code)),
     }
 }
 
@@ -173,5 +195,40 @@ fn attach_command(binary: &Binary, request: Attach<'_>) -> Result<String, Error>
         Some(path) if valid_path(path) => Ok(format!("cd {} && {command}", shell_quote_unix(path))),
         Some(_) => Err(Error::InvalidWorkingDirectory),
         None => Ok(command),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn output(status: u32, stdout: &str, stderr: &str) -> ExecOutput {
+        ExecOutput {
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+            exit_status: status,
+        }
+    }
+
+    #[test]
+    fn find_accepts_an_absolute_zellij_path_or_reports_absence() {
+        let path = found(&output(0, "/usr/local/bin/zellij\n", ""))
+            .unwrap()
+            .unwrap();
+        assert_eq!(path.path(), "/usr/local/bin/zellij");
+        assert_eq!(found(&output(1, "", "")).unwrap(), None);
+        assert_eq!(found(&output(127, "", "")).unwrap(), None);
+        assert_eq!(found(&output(2, "", "")), Err(Error::RemoteExit(2)));
+        assert!(found(&output(0, "relative/zellij\n", "")).is_err());
+    }
+
+    #[test]
+    fn termination_requires_a_valid_name_and_success() {
+        let binary = Binary::at("/usr/bin/zellij".into()).unwrap();
+        assert!(kill_command(&binary, "work").unwrap().contains("work"));
+        assert_eq!(kill_command(&binary, "bad\nname"), Err(Error::InvalidName));
+        assert_eq!(terminated(&output(0, "", "")), Ok(()));
+        assert_eq!(terminated(&output(1, "", "")), Err(Error::RemoteExit(1)));
+        assert!(list_command(&binary).contains("/usr/bin/zellij"));
     }
 }

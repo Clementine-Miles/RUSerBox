@@ -1,4 +1,4 @@
-use redb::{ReadableTable, TableDefinition, WriteTransaction};
+use redb::{ReadableDatabase, ReadableTable, TableDefinition, TableError, WriteTransaction};
 use rkyv::rancor::Error as ArchiveError;
 
 use super::HOSTS;
@@ -19,6 +19,7 @@ const FORWARD: RecordType = RecordType {
     rkyv::Archive,
     rkyv::Serialize,
     rkyv::Deserialize,
+    Clone,
     Debug,
     PartialEq,
     Eq,
@@ -94,6 +95,95 @@ impl ClientStore {
                 .map_err(db_error)?;
         }
         Ok(())
+    }
+}
+
+/// Forwarding rules one host may keep.
+pub const MAX_PORT_FORWARDS_PER_HOST: usize = 64;
+
+impl ClientStore {
+    /// The host's rules in stable-ID order.
+    pub fn port_forwards(&self, host_id: &str) -> Result<Vec<PortForward>, Error> {
+        validate_name(host_id)?;
+        let read = self.db.begin_read().map_err(db_error)?;
+        let table = match read.open_table(FORWARDS) {
+            Ok(table) => table,
+            Err(TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+            Err(error) => return Err(db_error(error)),
+        };
+        let mut rules = Vec::new();
+        for entry in table.iter().map_err(db_error)? {
+            let (id, record) = entry.map_err(db_error)?;
+            let forward = self.open_port_forward(id.value(), record.value())?;
+            if forward.host_id == host_id {
+                rules.push(forward);
+            }
+        }
+        Ok(rules)
+    }
+
+    /// Create a rule (`expected_revision: None`) or replace the reviewed
+    /// revision of an existing one. Returns the stored rule.
+    pub fn save_port_forward(
+        &self,
+        forward: &PortForward,
+        expected_revision: Option<i64>,
+        updated_at: i64,
+    ) -> Result<PortForward, Error> {
+        let write = self.db.begin_write().map_err(db_error)?;
+        let (current, owned) = {
+            let table = write.open_table(FORWARDS).map_err(db_error)?;
+            let current = table
+                .get(forward.id.as_str())
+                .map_err(db_error)?
+                .map(|row| self.open_port_forward(&forward.id, row.value()))
+                .transpose()?;
+            let mut owned = 0;
+            for entry in table.iter().map_err(db_error)? {
+                let (id, record) = entry.map_err(db_error)?;
+                if self.open_port_forward(id.value(), record.value())?.host_id == forward.host_id {
+                    owned += 1;
+                }
+            }
+            (current, owned)
+        };
+        let mut stored = PortForward {
+            updated_at,
+            ..forward.clone()
+        };
+        match (current, expected_revision) {
+            (None, None) => {
+                if owned >= MAX_PORT_FORWARDS_PER_HOST {
+                    return Err(Error::Bounds);
+                }
+                stored.rev = 1;
+            }
+            (Some(current), Some(revision)) if current.rev == revision => {
+                if current.host_id != forward.host_id {
+                    return Err(Error::PortForwardHost);
+                }
+                stored.rev = current.rev.checked_add(1).ok_or(Error::HostRevisionExhausted)?;
+            }
+            (Some(_), None) => return Err(Error::CredentialAlreadyExists),
+            _ => return Err(Error::HostRevisionChanged),
+        }
+        self.write_port_forward_at(&write, &stored)?;
+        write.commit().map_err(db_error)?;
+        Ok(stored)
+    }
+
+    /// Delete a rule. Returns whether it existed.
+    pub fn delete_port_forward(&self, id: &str) -> Result<bool, Error> {
+        validate_name(id)?;
+        let write = self.db.begin_write().map_err(db_error)?;
+        let removed = write
+            .open_table(FORWARDS)
+            .map_err(db_error)?
+            .remove(id)
+            .map_err(db_error)?
+            .is_some();
+        write.commit().map_err(db_error)?;
+        Ok(removed)
     }
 }
 

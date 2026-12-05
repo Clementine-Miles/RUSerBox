@@ -9,7 +9,7 @@ pub use private_keys::PrivateKey;
 pub use profiles::{
     Credential, CredentialKind, HostEdit, HostJump, HostProfile, HostRemoval,
     MAX_HOST_FIELD_BYTES, MAX_HOST_JUMPS, MAX_HOST_PROFILE_PAGE_SIZE, MAX_HOST_SCAN,
-    MAX_HOST_TAGS, MAX_SSH_ROUTE_HOPS, MAX_ZELLIJ_SESSIONS_PER_HOST, MonitorSettings,
+    MAX_HOST_TAGS, MAX_PORT_FORWARDS_PER_HOST, MAX_SSH_ROUTE_HOPS, MAX_ZELLIJ_SESSIONS_PER_HOST, MonitorSettings,
     PortForward, SshLoginProfile, SshRouteProfile, SshSettings, StoredSshCredential,
     ZellijSession,
 };

@@ -69,6 +69,11 @@ impl LocalForward {
         self.address
     }
 
+    /// True once the listener stopped, for example after the SSH transport ended.
+    pub fn is_finished(&self) -> bool {
+        self.worker.is_finished()
+    }
+
     /// A bounded event feed. Slow readers can observe lag without blocking the forwarding worker.
     pub fn subscribe(&self) -> broadcast::Receiver<LocalForwardEvent> {
         self.events.resubscribe()

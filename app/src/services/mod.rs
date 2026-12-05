@@ -3,10 +3,14 @@ use std::sync::Arc;
 use ruserbox_ssh::{ConnectionFactory, Error, HostIdentity, HostKeyPrompts, KnownHosts, PinScope};
 use ruserbox_storage::{ClientStore, KnownHostEndpoint};
 
+pub mod connections;
+pub mod remote;
 pub mod terminal;
 pub mod workspace;
 pub mod zellij;
 
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub(crate) mod forwards;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub(crate) mod hosts;
 

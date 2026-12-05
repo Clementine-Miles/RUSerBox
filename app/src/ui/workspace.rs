@@ -29,7 +29,9 @@ use crate::{
 
 mod machine_edit;
 mod machines;
+mod forwarding;
 mod navigation;
+mod remote_zellij;
 mod review;
 
 use review::{GridArea, Inspector};
@@ -49,6 +51,8 @@ pub(super) struct WorkspaceUi {
     use_remembered_password: bool,
     forget_host: Option<SavedHost>,
     delete_host: Option<SavedHost>,
+    remote_sessions: Option<(String, Vec<String>)>,
+    terminate_session: Option<(SavedHost, String)>,
     viewport: Option<TerminalViewport>,
     keyboard_open: bool,
     pub preedit: String,
@@ -62,6 +66,7 @@ struct HostForm {
     /// The saved machine whose reviewed revision this form edits.
     editing: Option<SavedHost>,
     edit_auth: machine_edit::EditAuth,
+    forward: forwarding::ForwardForm,
     remember: bool,
     host: String,
     port: String,
@@ -92,6 +97,7 @@ impl WorkspaceUi {
                 filter: String::new(),
                 editing: None,
                 edit_auth: machine_edit::EditAuth::Keep,
+                forward: forwarding::ForwardForm::default(),
                 remember: false,
                 host: String::new(),
                 port: "22".into(),
@@ -107,6 +113,8 @@ impl WorkspaceUi {
             use_remembered_password: true,
             forget_host: None,
             delete_host: None,
+            remote_sessions: None,
+            terminate_session: None,
             viewport: None,
             keyboard_open: false,
             preedit: String::new(),
@@ -537,6 +545,7 @@ impl WorkspaceUi {
         if self.client.prompt.is_some()
             || self.forget_host.is_some()
             || self.delete_host.is_some()
+            || self.terminate_session.is_some()
             || self.client.trust_review.is_some()
         {
             return None;
@@ -671,14 +680,22 @@ pub(super) enum Field {
     WorkingDirectory,
     Tags,
     Filter,
+    ForwardName,
+    ForwardLocal,
+    ForwardHost,
+    ForwardPort,
     Search,
 }
 
 impl Field {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 14] = [
         Self::Name,
         Self::Tags,
         Self::Filter,
+        Self::ForwardName,
+        Self::ForwardLocal,
+        Self::ForwardHost,
+        Self::ForwardPort,
         Self::Host,
         Self::Port,
         Self::User,
@@ -694,7 +711,7 @@ impl Field {
 
     pub fn mode(self) -> i32 {
         match self {
-            Self::Port => 1,
+            Self::Port | Self::ForwardLocal | Self::ForwardPort => 1,
             Self::Password => 2,
             _ => 0,
         }
@@ -703,7 +720,9 @@ impl Field {
     pub fn limit(self) -> usize {
         match self {
             Self::Host => 253,
-            Self::Port => 5,
+            Self::Port | Self::ForwardLocal | Self::ForwardPort => 5,
+            Self::ForwardHost => 253,
+            Self::ForwardName => 128,
             Self::Name | Self::User | Self::Session | Self::Filter => 128,
             Self::Tags => 2048,
             Self::Password => 2048,
@@ -727,6 +746,10 @@ impl HostForm {
         match field {
             Field::Name => &self.name,
             Field::Tags => &self.tags,
+            Field::ForwardName => &self.forward.name,
+            Field::ForwardLocal => &self.forward.local_port,
+            Field::ForwardHost => &self.forward.destination,
+            Field::ForwardPort => &self.forward.destination_port,
             Field::Filter => &self.filter,
             Field::Host => &self.host,
             Field::Port => &self.port,
@@ -743,6 +766,10 @@ impl HostForm {
         match field {
             Field::Name => self.name = text,
             Field::Tags => self.tags = text,
+            Field::ForwardName => self.forward.name = text,
+            Field::ForwardLocal => self.forward.local_port = text,
+            Field::ForwardHost => self.forward.destination = text,
+            Field::ForwardPort => self.forward.destination_port = text,
             Field::Filter => self.filter = text,
             Field::Host => self.host = text,
             Field::Port => self.port = text,

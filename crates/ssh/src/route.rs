@@ -134,6 +134,15 @@ impl Socks5Proxy {
     }
 }
 
+/// The accounts and hops a routed login authenticates, without credentials.
+/// Equal identities reach the same remote accounts through the same path, so
+/// an authenticated connection can serve either.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RouteIdentity {
+    hops: Vec<(HostIdentity, String)>,
+    proxy: Option<(Endpoint, Option<String>)>,
+}
+
 #[derive(Default)]
 pub struct ConnectionRoute {
     pub proxy: Option<Socks5Proxy>,
@@ -142,6 +151,24 @@ pub struct ConnectionRoute {
 }
 
 impl ConnectionRoute {
+    /// Cache key for a login over this route. Credentials are excluded.
+    pub fn identity(&self, target: &Login) -> RouteIdentity {
+        RouteIdentity {
+            hops: self
+                .jumps
+                .iter()
+                .chain(std::iter::once(target))
+                .map(|login| (login.host.clone(), login.user.clone()))
+                .collect(),
+            proxy: self.proxy.as_ref().map(|proxy| {
+                (
+                    proxy.endpoint.clone(),
+                    proxy.auth.as_ref().map(|auth| auth.username.clone()),
+                )
+            }),
+        }
+    }
+
     pub(super) fn validate(&self, target: &Login) -> Result<(), Error> {
         let mut ids = HashSet::new();
         let mut endpoints = HashSet::new();

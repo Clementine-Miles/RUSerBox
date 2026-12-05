@@ -18,7 +18,7 @@ mod passwords;
 mod sessions;
 pub use edit::{HostEdit, HostRemoval, MAX_HOST_SCAN};
 pub use sessions::{MAX_ZELLIJ_SESSIONS_PER_HOST, ZellijSession};
-pub use forwards::PortForward;
+pub use forwards::{MAX_PORT_FORWARDS_PER_HOST, PortForward};
 pub use jumps::{HostJump, MAX_HOST_JUMPS};
 pub(crate) use forwards::FORWARDS;
 pub(crate) use jumps::JUMPS;

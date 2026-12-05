@@ -20,6 +20,7 @@ impl WorkspaceUi {
             }
             return;
         }
+        self.take_remote_result();
         if let Some(host) = self.client.updated_host.take() {
             self.show_host(ui, Some(host));
         }
@@ -138,6 +139,8 @@ impl WorkspaceUi {
             _ => {}
         }
         self.remembered_sessions(ui, &host);
+        self.remote_zellij(ui, &host);
+        self.port_forwarding(ui, &host);
         self.form.program_fields(ui);
         if ui
             .add_enabled(!self.client.storage_busy(), Button::new("Connect"))
@@ -176,7 +179,7 @@ impl WorkspaceUi {
         Some((host, secret))
     }
 
-    fn take_saved_secret(
+    pub(super) fn take_saved_secret(
         &mut self,
         ctx: &egui::Context,
         authentication: SavedAuth,
@@ -322,7 +325,7 @@ impl WorkspaceUi {
             && host.ssh.is_some()
         {
             // Best effort: a busy storage worker leaves the list unloaded.
-            self.client.load_sessions(host.id.clone());
+            self.client.load_details(host.id.clone());
         }
         self.selected_host = host;
         self.use_remembered_password = true;

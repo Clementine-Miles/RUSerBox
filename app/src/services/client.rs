@@ -22,6 +22,7 @@ use crate::theme::Theme;
 mod backup;
 mod files;
 mod foreground;
+mod forwarding;
 mod lifecycle;
 mod storage;
 
@@ -31,13 +32,15 @@ use storage::{Repository, Update, Work};
 
 use super::{
     hosts::{
-        HostPage, NewHost, SavedHost,
+        HostPage, NewHost, ResolvedLogin, SavedHost,
         edit::{HostDraft, HostFilter, TrustReview},
     },
     terminal::{
         InteractionError, Phase, Snapshot, TerminalControl, android_input::KeyModifiers,
         font::FontProfile,
     },
+    connections::ConnectionPool,
+    remote,
     workspace::{OpenTab, Program, TabId, TabState, Workspace, ZellijMode},
 };
 
@@ -77,6 +80,13 @@ pub(crate) struct Client {
     /// Remembered Zellij sessions of the most recently requested machine.
     pub sessions: Option<(String, Vec<ruserbox_storage::ZellijSession>)>,
     pending_sessions: Vec<PendingSession>,
+    pool: Option<Arc<ConnectionPool>>,
+    remote_job: Option<RemoteJob>,
+    /// The latest short remote operation's result for a saved machine.
+    pub remote_result: Option<(String, Result<remote::Outcome, String>)>,
+    /// Forward rules of the most recently requested machine.
+    pub forwards: Option<super::forwards::HostForwards>,
+    active_forwards: BTreeMap<String, forwarding::ActiveForward>,
     pub persisted_theme: Option<Result<Theme, String>>,
     pub persisted_font: Option<Result<FontProfile, String>>,
     pub app_lock_policy: Option<Result<bool, String>>,
@@ -102,6 +112,18 @@ struct PendingSession {
     host_id: String,
     session: String,
     working_directory: Option<String>,
+}
+
+struct RemoteJob {
+    host_id: String,
+    result: tokio::sync::oneshot::Receiver<Result<remote::Outcome, String>>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for RemoteJob {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 struct Focus {
@@ -184,6 +206,11 @@ impl Client {
             notice: None,
             sessions: None,
             pending_sessions: Vec::new(),
+            pool: None,
+            remote_job: None,
+            remote_result: None,
+            forwards: None,
+            active_forwards: BTreeMap::new(),
             persisted_theme: None,
             persisted_font: None,
             app_lock_policy: None,
@@ -256,11 +283,65 @@ impl Client {
         }
     }
 
-    pub fn load_sessions(&mut self, host_id: String) -> bool {
+    /// Load remembered sessions and forward rules for the selected machine.
+    pub fn load_details(&mut self, host_id: String) -> bool {
         if self.repository.busy() {
             return false;
         }
-        self.submit(Work::Sessions(host_id))
+        self.submit(Work::Details(host_id))
+    }
+
+    /// Resolve the saved login, then run one short operation over a pooled connection.
+    pub fn remote(
+        &mut self,
+        host: SavedHost,
+        entered: Option<Zeroizing<String>>,
+        request: remote::Request,
+    ) -> bool {
+        if self.remote_busy() {
+            self.error = Some("A remote operation is still running".into());
+            return false;
+        }
+        self.submit(Work::Resolve(host, entered, request))
+    }
+
+    pub fn remote_busy(&self) -> bool {
+        self.remote_job.is_some()
+    }
+
+    fn start_remote(&mut self, host_id: String, login: ResolvedLogin, request: remote::Request) {
+        let Some(pool) = self.pool.clone() else {
+            self.error = Some("Client storage is locked".into());
+            return;
+        };
+        let (send, result) = tokio::sync::oneshot::channel();
+        let repaint = self.repaint.clone();
+        let task = self.executor.spawn(async move {
+            let policy = ruserbox_ssh::ConnectionPolicy::default();
+            let outcome = remote::run(&pool, login.login, login.route, &policy, request).await;
+            if send.send(outcome).is_ok() {
+                repaint.signal();
+            }
+        });
+        self.remote_job = Some(RemoteJob {
+            host_id,
+            result,
+            task,
+        });
+    }
+
+    fn poll_remote(&mut self) {
+        use tokio::sync::oneshot::error::TryRecvError;
+        let Some(job) = &mut self.remote_job else {
+            return;
+        };
+        let value = match job.result.try_recv() {
+            Ok(value) => value,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Closed) => Err("The remote operation stopped".into()),
+        };
+        let job = self.remote_job.take().unwrap();
+        self.remote_result = Some((job.host_id.clone(), value));
     }
 
     pub fn forget_session(&mut self, host_id: String, session: String) -> bool {
@@ -347,6 +428,15 @@ impl Client {
                     ));
                 }
                 Ok(Update::Sessions(host, sessions)) => self.sessions = Some((host, sessions)),
+                Ok(Update::Forwards(forwards)) => self.forwards = Some(forwards),
+                Ok(Update::Details(host, sessions, forwards)) => {
+                    self.sessions = Some((host, sessions));
+                    self.forwards = Some(forwards);
+                }
+                Ok(Update::ForwardResolved(rule, login)) => self.open_forward(rule, *login),
+                Ok(Update::Resolved(host_id, login, request)) => {
+                    self.start_remote(host_id, *login, request);
+                }
                 Ok(Update::Connect(name, login, program)) => {
                     let host_id = login.login.host.profile_id().to_owned();
                     let pending = match &program {
@@ -406,6 +496,8 @@ impl Client {
         }
         self.next_prompt();
         self.remember_started_sessions();
+        self.poll_remote();
+        self.poll_forwards();
         self.attach_observer();
         if let Some(view) = &mut self.observer {
             let error = view.control.subscribe().borrow().input_error;
@@ -476,10 +568,9 @@ impl Client {
     }
 
     fn start_workspace(&mut self, factory: ConnectionFactory, mut prompts: HostKeyPrompts) {
-        self.workspace = Some(Workspace::new(
-            self.executor.handle().clone(),
-            Arc::new(factory),
-        ));
+        let factory = Arc::new(factory);
+        self.pool = Some(Arc::new(ConnectionPool::new(factory.clone())));
+        self.workspace = Some(Workspace::new(self.executor.handle().clone(), factory));
         let sink = self.prompt_sink.clone();
         let repaint = self.repaint.clone();
         self.prompt_forwarder = Some(self.executor.spawn(async move {

@@ -1,6 +1,7 @@
 //! Native SSH transport. All sessions run on the caller's Tokio runtime.
 mod attempt;
 mod auth;
+mod connection;
 mod exec;
 mod forwarding;
 mod local_forward;
@@ -21,12 +22,13 @@ pub use attempt::{AttemptId, Phase, SessionSlot, State};
 #[cfg(unix)]
 pub use auth::AgentBindingPolicy;
 pub use auth::{Credential, KeyboardChallenge, KeyboardQuestion};
+pub use connection::{Connection, MAX_SHARED_CHANNELS};
 pub use exec::{ExecError, ExecOutput};
 use forwarding::open_tcp_channel;
 pub use forwarding::{DirectTcpip, ForwardError};
 pub use local_forward::{LocalForward, LocalForwardConfig, LocalForwardError, LocalForwardEvent};
 pub use pty::{PtyInput, PtyOutput, PtyRequest, PtySession, PtySize};
-pub use route::{ConnectionRoute, Login, ProxyLogin, Socks5Proxy};
+pub use route::{ConnectionRoute, Login, ProxyLogin, RouteIdentity, Socks5Proxy};
 pub use sftp::{
     RemoteEntry, SftpError, SftpMutationError, SftpSession, UploadFailure, UploadMode, UploadOptions,
     UploadReceipt,
