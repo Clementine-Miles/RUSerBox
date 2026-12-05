@@ -73,6 +73,17 @@ esac"#,
     finished(peer).await;
     let peer = f.serve();
     assert_eq!(run("echo recovered").await.unwrap().stdout, b"recovered");
+    // Forgetting another profile keeps the connection; forgetting this one
+    // (credentials or trust changed) closes it, and the next command
+    // authenticates again.
+    pool.forget_profile("some-other-profile");
+    assert_eq!(pool.open_connections(), 1);
+    let profile = f.login().await.host.profile_id().to_owned();
+    pool.forget_profile(&profile);
+    assert_eq!(pool.open_connections(), 0);
+    finished(peer).await;
+    let peer = f.serve();
+    assert_eq!(run("echo reauthenticated").await.unwrap().stdout, b"reauthenticated");
     pool.clear();
     finished(peer).await;
 }

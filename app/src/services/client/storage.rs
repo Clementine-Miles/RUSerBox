@@ -68,7 +68,8 @@ pub(super) enum Update {
     HostUpdated(SavedHost),
     HostDeleted(String),
     TrustReview(TrustReview),
-    TrustReplaced(usize),
+    /// The host whose pins were forgotten, and how many.
+    TrustReplaced(String, usize),
     Sessions(String, Vec<ruserbox_storage::ZellijSession>),
     Connect(String, Box<ResolvedLogin>, Program),
     Resolved(String, Box<ResolvedLogin>, remote::Request),
@@ -163,7 +164,9 @@ impl Repository {
                 host_edit::trust_review(&store, host).map(Update::TrustReview)
             }
             Work::ReplaceTrust(review) => {
-                host_edit::replace_trust(&store, review).map(Update::TrustReplaced)
+                let host_id = review.host.id.clone();
+                host_edit::replace_trust(&store, review)
+                    .map(|count| Update::TrustReplaced(host_id, count))
             }
             Work::Details(host_id) => {
                 let sessions = host_edit::sessions(&store, &host_id)?;

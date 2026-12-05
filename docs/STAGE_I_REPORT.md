@@ -245,3 +245,76 @@ against a real `qemu:///system` daemon, and anything on a device.
 
 `hyper`, `webpki-roots` and `rustls` remain in the Android closure for the
 Monitor client.
+
+## 3. Phase III: storage stabilization
+
+Ownership is unchanged: `crates/storage` alone holds redb transactions, rkyv
+archives and record AEAD for the client; the app reaches it only through the
+storage worker (`spawn_blocking`, one job at a time). The Monitor's metrics
+and control databases are separate files with their own schemas. redb stays
+at `=5.0.0`, rkyv 0.8.18 with bytecheck, ring for AES-256-GCM/HKDF.
+
+### Changes
+
+| Change | Why |
+| --- | --- |
+| `ClientStore::open` verifies metadata and unwraps the key through a read-only redb handle before the read-write open, and requires the metadata to be unchanged between the two | At baseline a refused open (wrong/lost key) still rewrote the file's header bytes |
+| A redb panic while opening is contained and returned as `Error::Damaged` | redb 5.0.0 panics (`unwrap` in `TableTree::visit_all_pages`, repair path) on one of the tested bit flips |
+| A redb file without `schema_metadata` is `Metadata`; `RUSerBox/client/<n>` other than 1 is `Version` | Distinguish "not ours" from "newer than us" |
+| `create` removes `.ruserbox-create-*` staging directories older than 15 minutes | A `create` killed before publishing left them forever |
+| `ConnectionPool::forget_profile`, called on host update, host deletion and trust replacement | Pooled connections are keyed without credentials; after a password change or a forgotten pin the old authenticated connection was reused for up to 5 minutes, which defeated "confirm the new fingerprint on the next connection" |
+| `KeyError` is `Copy` | Tests enumerate every Keystore failure |
+
+### Tests added
+
+| Test | What it shows | How real |
+| --- | --- | --- |
+| `recovery::every_keystore_refusal_is_reported_and_leaves_the_file_byte_identical` | Missing, Unavailable, AuthenticationRequired, Cancelled, Invalidated and Authentication each propagate; file bytes unchanged | software provider |
+| `recovery::a_missing_file_is_an_error_and_nothing_is_created` | open never creates | host FS |
+| `recovery::damaged_files_are_refused_without_creating_a_new_database` | 71 cases (empty, garbage, zeros, 7 truncations, 61 bit flips across the fixture): 12 refused (1 as `Damaged`), the rest open with records still authenticating or refused per record; no panic escapes; no file is created or emptied | baseline fixture |
+| `recovery::a_redb_file_that_is_not_a_client_database_is_refused_untouched`, `a_future_schema_is_refused_and_not_rewritten` | `Metadata` / `Version`, bytes unchanged, key never asked | redb files |
+| `recovery::reopen_after_many_commits_and_concurrent_writers_keeps_every_record` | 8 threads × 25 commits, 3 reopen rounds | host FS |
+| `recovery::a_killed_writer_loses_at_most_the_transaction_in_flight` | child process writing one setting per transaction is SIGKILLed at 3 points; every acknowledged commit survives, no gaps, no record beyond the one in flight | real process kill |
+| `recovery::a_read_only_file_is_refused_unchanged` | 0444 file: read-only check passes, write open fails `PermissionDenied`, bytes unchanged | run as `nobody` via `setpriv` |
+| `recovery::a_full_disk_fails_the_write_and_keeps_committed_data` (ignored: needs root) | real ENOSPC on a 1 MiB tmpfs: commit fails with `StorageFull`, committed data intact after reopen, writes work after freeing space | real full filesystem |
+| `recovery::a_backup_of_the_baseline_fixture_restores_on_another_device` | age backup of every portable record kind restores under another wrapping key; tampered and cancelled restores write nothing; pins and Zellij sessions stay device-local | baseline fixture |
+| `fixture_compat::baseline_client_database_refuses_a_different_wrapping_key` | now asserts byte identity | baseline fixture |
+| `record::envelope_versions_key_ids_and_cross_table_substitution_are_refused` | magic → `Envelope`, format/flags/archive version → `Version`, key ID → `KeyId`, length → `Bounds`, a record moved to another table, row or key → `Authentication` | unit |
+| `lib::create_removes_only_stale_staging_left_by_a_killed_create` | stale staging removed, recent and unrelated kept | host FS |
+| `metrics_recovery` (Monitor): later schema refused; damaged files refused without panic or replacement; SIGKILLed sampler loses at most the sample in flight | | real process kill |
+| `openssh_pool_…` extended | `forget_profile` closes only that profile's connection; the next command re-authenticates | real sshd |
+
+Already covered before Stage I and still passing: per-byte tamper and every
+truncation of an envelope, identity and database substitution, bytecheck of
+authenticated-but-invalid archives, nonce uniqueness across concurrent
+writers and copies, host+credential atomic create, shared-credential
+reference counting, jump-route integrity, private-key name-index
+substitution, concurrent first-use pin races.
+
+### Benchmarks (`crates/storage/examples/storage_bench.rs`)
+
+Same source built in release mode against the baseline (`33a7756`, separate
+worktree) and against this phase; median of 5 rounds per run, two
+interleaved runs each, ext4 on the 4-vCPU build container. Microseconds per
+operation.
+
+| Operation | Baseline run 1 / 2 | Phase III run 1 / 2 |
+| --- | --- | --- |
+| `create` (new store) | 2,739.9 / 2,454.8 | 2,382.7 / 2,369.0 |
+| `put_setting` (durable commit) | 234.6 / 231.2 | 264.0 / 239.8 |
+| `setting` read | 2.54 / 2.50 | 2.60 / 2.55 |
+| reopen (1,000 settings) | 799.9 / 744.3 | 841.7 / 818.8 |
+| open baseline fixture | 581.8 / 567.7 | 699.8 / 616.0 |
+| `host_profile` read | 1.89 / 1.90 | 1.87 / 1.92 |
+| file size, 1,000 settings | 643,072 B | 643,072 B |
+
+Reads, writes and file size are unchanged within run-to-run noise. Opening
+costs about 40–120 µs more (the read-only verification pass). These are
+container numbers; device numbers are not available.
+
+### Not verified
+
+Android Keystore behaviour on a device, user-authentication-bound keys,
+Keystore invalidation after a lock-screen change, Android filesystem
+durability, and the storage numbers on a phone. The Android library with
+these changes was cross-checked (clippy, `aarch64-linux-android`) only.

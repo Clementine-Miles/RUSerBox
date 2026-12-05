@@ -24,9 +24,10 @@ use record::{Cipher, random, validate_name};
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("schema_metadata");
 const SETTINGS: TableDefinition<&str, &[u8]> = TableDefinition::new("toml_settings");
 const SCHEMA: &[u8] = b"RUSerBox/client/1";
+const SCHEMA_FAMILY: &[u8] = b"RUSerBox/client/";
 const MAX_WRAPPED_KEY: usize = 4096;
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
 pub enum KeyError {
     #[error("wrapping key missing")]
     Missing,
@@ -65,6 +66,10 @@ pub enum Error {
     Key(#[from] KeyError),
     #[error("missing or malformed database metadata")]
     Metadata,
+    /// redb panicked reading the file's structure: the file is damaged in a
+    /// way redb does not report as an error (seen in its repair path).
+    #[error("the database file is damaged")]
+    Damaged,
     #[error("unsupported storage version or flags")]
     Version,
     #[error("unknown record key ID {0}")]
@@ -131,6 +136,39 @@ pub enum Error {
     NonceExhausted,
 }
 
+const STAGING_PREFIX: &str = ".ruserbox-create-";
+/// A staging directory this old belongs to a `create` that was killed.
+const STALE_STAGING: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// Best effort: remove staging directories left by a `create` that did not
+/// finish (the process was killed before its `TempDir` was dropped). They
+/// hold only an unpublished database and the wrapped key of a master key
+/// that was never used. Recent ones may belong to a `create` in progress.
+fn remove_stale_staging(parent: &Path) {
+    let Ok(entries) = fs::read_dir(parent) else { return };
+    for entry in entries.flatten() {
+        let stale = entry.file_name().to_str().is_some_and(|name| name.starts_with(STAGING_PREFIX))
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age >= STALE_STAGING));
+        if stale {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Runs redb code that reads the file's structure. redb 5.0 can panic on a
+/// damaged file instead of returning an error (an `unwrap` in the repair
+/// path); that becomes [`Error::Damaged`]. The outer `Result` carries this
+/// crate's errors, the inner one redb's open error.
+fn contain<T>(
+    run: impl FnOnce() -> Result<Result<T, redb::DatabaseError>, Error>,
+) -> Result<Result<T, redb::DatabaseError>, Error> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or(Err(Error::Damaged))
+}
+
 fn db_error(e: impl Into<redb::Error>) -> Error {
     Error::Database(e.into())
 }
@@ -146,6 +184,40 @@ pub struct ClientStore {
     cipher: Cipher,
 }
 
+/// What `schema_metadata` holds: the schema marker is checked on read.
+#[derive(PartialEq, Eq)]
+struct Metadata {
+    id: [u8; 16],
+    key_id: u32,
+    wrapped: Vec<u8>,
+}
+
+impl Metadata {
+    fn read(db: &impl ReadableDatabase) -> Result<Self, Error> {
+        let tx = db.begin_read().map_err(db_error)?;
+        let meta = match tx.open_table(META) {
+            Ok(meta) => meta,
+            // A redb file that is not a client database.
+            Err(TableError::TableDoesNotExist(_)) => return Err(Error::Metadata),
+            Err(error) => return Err(db_error(error)),
+        };
+        let get = |k: &str| meta.get(k).map_err(db_error)?.ok_or(Error::Metadata);
+        let schema = get("schema")?;
+        if schema.value() != SCHEMA {
+            // A later schema is refused, never downgraded or rewritten.
+            return Err(if schema.value().starts_with(SCHEMA_FAMILY) { Error::Version } else { Error::Metadata });
+        }
+        let id = get("database_id")?.value().try_into().map_err(|_| Error::Metadata)?;
+        let key_id =
+            u32::from_be_bytes(get("active_key")?.value().try_into().map_err(|_| Error::Metadata)?);
+        let wrapped = get("wrapped_key")?.value().to_vec();
+        if key_id == 0 || wrapped.is_empty() || wrapped.len() > MAX_WRAPPED_KEY {
+            return Err(Error::Metadata);
+        }
+        Ok(Self { id, key_id, wrapped })
+    }
+}
+
 impl ClientStore {
     /// Provision at a new path after explicit user initialization or into
     /// migration staging. Never overwrites an existing or unreadable store.
@@ -159,8 +231,9 @@ impl ClientStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
+        remove_stale_staging(parent);
         let staging = tempfile::Builder::new()
-            .prefix(".ruserbox-create-")
+            .prefix(STAGING_PREFIX)
             .tempdir_in(parent)?;
         let stage = staging.path().join("client.redb");
         let mut options = fs::OpenOptions::new();
@@ -206,36 +279,52 @@ impl ClientStore {
     }
 
     /// Opens an existing file. A missing key or incompatible file is an error.
+    ///
+    /// The metadata is read and the key unwrapped through a read-only handle
+    /// first, so a refusal (wrong or lost key, future schema, malformed
+    /// metadata) leaves the file byte-for-byte as it was. Only then is the file
+    /// opened for writing, and its metadata must match what was verified.
+    ///
+    /// A file that was not closed cleanly (the app was killed) cannot be read
+    /// through a read-only handle: redb has to rebuild its allocator state
+    /// first. That recovery is redb's own, keeps every committed transaction,
+    /// and happens before the key is checked. Nothing here ever creates a
+    /// file: a missing path is an I/O error.
     pub fn open(path: &Path, provider: &impl KeyProvider) -> Result<Self, Error> {
-        let db = Database::open(path).map_err(db_error)?;
-        let (id, key_id, wrapped) = {
-            let tx = db.begin_read().map_err(db_error)?;
-            let meta = tx.open_table(META).map_err(db_error)?;
-            let get = |k: &str| meta.get(k).map_err(db_error)?.ok_or(Error::Metadata);
-            if get("schema")?.value() != SCHEMA {
-                return Err(Error::Version);
+        let verified = match contain(|| {
+            match redb::Builder::new().open_read_only(path) {
+                Ok(read_only) => Metadata::read(&read_only).map(Ok),
+                Err(error) => Ok(Err(error)),
             }
-            let id = get("database_id")?
-                .value()
-                .try_into()
-                .map_err(|_| Error::Metadata)?;
-            let key_id = u32::from_be_bytes(
-                get("active_key")?
-                    .value()
-                    .try_into()
-                    .map_err(|_| Error::Metadata)?,
-            );
-            let wrapped = get("wrapped_key")?;
-            if key_id == 0 || wrapped.value().is_empty() || wrapped.value().len() > MAX_WRAPPED_KEY
-            {
-                return Err(Error::Metadata);
+        }) {
+            Ok(Ok(metadata)) => {
+                let master = provider.unwrap(&metadata.id, metadata.key_id, &metadata.wrapped)?;
+                Some((metadata, master))
             }
-            (id, key_id, wrapped.value().to_vec())
+            Ok(Err(redb::DatabaseError::RepairAborted)) => None,
+            Ok(Err(error)) => return Err(db_error(error)),
+            Err(error) => return Err(error),
         };
-        let master = provider.unwrap(&id, key_id, &wrapped)?;
+        let (db, metadata) = contain(|| {
+            match Database::open(path) {
+                Ok(db) => Metadata::read(&db).map(|metadata| Ok((db, metadata))),
+                Err(error) => Ok(Err(error)),
+            }
+        })?
+        .map_err(db_error)?;
+        let master = match verified {
+            Some((checked, master)) => {
+                if checked != metadata {
+                    // Replaced between the two opens.
+                    return Err(Error::Metadata);
+                }
+                master
+            }
+            None => provider.unwrap(&metadata.id, metadata.key_id, &metadata.wrapped)?,
+        };
         Ok(Self {
             db,
-            cipher: Cipher::new(id, key_id, master)?,
+            cipher: Cipher::new(metadata.id, metadata.key_id, master)?,
         })
     }
 
@@ -386,6 +475,24 @@ mod tests {
         ));
         assert!(!path.exists());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn create_removes_only_stale_staging_left_by_a_killed_create() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir.path().join(".ruserbox-create-stale");
+        let recent = dir.path().join(".ruserbox-create-recent");
+        let unrelated = dir.path().join("keep-me");
+        for path in [&stale, &recent, &unrelated] {
+            fs::create_dir(path).unwrap();
+            fs::write(path.join("client.redb"), b"partial").unwrap();
+        }
+        let old = std::time::SystemTime::now() - STALE_STAGING - std::time::Duration::from_secs(60);
+        fs::File::open(&stale).unwrap().set_modified(old).unwrap();
+        fs::File::open(&unrelated).unwrap().set_modified(old).unwrap();
+        drop(ClientStore::create(&dir.path().join("client.redb"), &HostProvider([5; 32])).unwrap());
+        assert!(!stale.exists());
+        assert!(recent.exists() && unrelated.exists());
     }
 
     #[test]

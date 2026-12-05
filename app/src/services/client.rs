@@ -283,6 +283,12 @@ impl Client {
         }
     }
 
+    fn forget_pooled(&self, profile_id: &str) {
+        if let Some(pool) = &self.pool {
+            pool.forget_profile(profile_id);
+        }
+    }
+
     /// Load remembered sessions and forward rules for the selected machine.
     pub fn load_details(&mut self, host_id: String) -> bool {
         if self.repository.busy() {
@@ -411,10 +417,14 @@ impl Client {
                 }
                 Ok(Update::List(page)) => self.hosts = page,
                 Ok(Update::HostUpdated(host)) => {
+                    // Credentials may have changed: never reuse a connection
+                    // authenticated before the change.
+                    self.forget_pooled(&host.id);
                     self.updated_host = Some(host);
                     self.load_hosts(None);
                 }
                 Ok(Update::HostDeleted(id)) => {
+                    self.forget_pooled(&id);
                     if self.sessions.as_ref().is_some_and(|(host, _)| host == &id) {
                         self.sessions = None;
                     }
@@ -422,7 +432,10 @@ impl Client {
                     self.load_hosts(None);
                 }
                 Ok(Update::TrustReview(review)) => self.trust_review = Some(review),
-                Ok(Update::TrustReplaced(count)) => {
+                Ok(Update::TrustReplaced(host_id, count)) => {
+                    // A connection verified against a forgotten pin must not
+                    // stand in for the confirmation of the new one.
+                    self.forget_pooled(&host_id);
                     self.notice = Some(format!(
                         "Forgot {count} pinned host key(s). Confirm the new fingerprint on the next connection."
                     ));
