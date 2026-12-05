@@ -74,60 +74,94 @@ other users' processes.
 
 ## Recorded results
 
-- Stage I final tree (local runs, not CI): 479 workspace tests passed with
-  39 ignored by default; fmt, host and Android Clippy clean; 18 OpenSSH,
-  3 real-manager, 3 libvirt-driver tests and the root ENOSPC test passed.
-  The verified ARM64 debug APK `193214` had SHA-256
+- **Stage II final tree** (local runs, not CI): 447 workspace tests passed,
+  0 failed, 41 ignored by default.
+  - The 36 tests of the removed sync crate are gone, and 4 envelope tests
+    were added.
+  - fmt, host Clippy, `sdf-validation` Clippy and Android Clippy are clean.
+  - 18 OpenSSH tests passed, plus the live Zellij test (Zellij 0.46.1).
+  - The OpenSSH-to-Vulkan render test and the `present_` pair passed on
+    lavapipe under synchronization validation.
+  - 3 libvirt-driver tests, the root ENOSPC test and 28 Monitor tests passed.
+  - `init_backends` was not re-run, because no Alpine root could be prepared
+    in this container. `sbm_parser` is unchanged since Stage I.
+  - Debug APK `193216` SHA-256:
+    `7265faecbbad59b88c39b30d4ad24754674abe674e7db39cb3cb323a2f8a4434`.
+  - Details: [REPORT.md](REPORT.md).
+- **Stage I final tree:** 479 passed, 39 ignored; APK `193214` SHA-256
   `15929186f0f1c7e464a142691aaa60c36ba9d44cd7344419fcb05d3068f218c1`.
-  GitHub Actions recorded no runs. See [STAGE_I_REPORT.md](STAGE_I_REPORT.md).
-- The V10 completion head (`163d76b` plus its report) passed 1,514 workspace
-  tests with 36 ignored by default. `sbm_virt`'s
-  `probe_finds_pve_and_containers` fails only where `/run/systemd/container`
-  exists, as in Docker build containers. Workspace and Android `arm64-v8a`
-  clippy were clean, and 18 OpenSSH tests passed. No device run was made. See
-  [V10_COMPLETION_REPORT.md](V10_COMPLETION_REPORT.md).
-- The integrated native checkpoint `723b2d81` passed 1,485 workspace tests,
-  with 34 ignored by default. Separate runs passed the OpenSSH, foot and Linux
-  Vulkan checks. The Vulkan run checked rendered pixels and presentation
-  retirement under Khronos synchronization validation. [Full baseline evidence](https://github.com/Clementine-Miles/RUSerBox/blob/7590ed8f5af7dc7c97091afbbb81f0724d242c50/docs/TESTING.md)
-- The Linux Monitor suite in that checkpoint passed 20 tests. Its live
-  HTTP/WebSocket case covered ticket replay, watch-token refusal, PTY resize,
-  binary output, shell exit and password-change revocation.
-- GitHub Actions validated a clean build for `7590ed8f`, including the ARM64
-  `193211` development APK. The package check covers the manifest, DEX, JNI
-  exports, debug signature, ABI and ELF/ZIP alignment. [GitHub Actions](https://github.com/Clementine-Miles/RUSerBox/actions/runs/46879907833)
-- The TOML and legacy client cleanup passed 1,486 workspace tests with 33
-  ignored by default, 16 separate OpenSSH tests including Zellij recovery,
-  and host and Android Clippy. The verified ARM64 debug APK `193211` had
-  SHA-256 `47de221820ec9360233ad258b2c3222e160db06076462aeb9847a66d71465c9c`. [GitHub Actions](https://github.com/Clementine-Miles/RUSerBox/actions/runs/46992587779)
-- The saved machine checkpoint passed 1,489 workspace tests with 33 ignored
-  by default, 16 separate OpenSSH tests, and host and Android Clippy. The
-  repository tests verify stable IDs after reopening redb, opt-in password
-  storage, paging, and refusal to connect with a stale endpoint or to bypass a
-  configured jump route. The verified ARM64 debug APK `193212` had SHA-256
-  `e150e4272396f5199fd2d88f30db031ced570cec60dfceffc3370933887e492d`. [GitHub Actions](https://github.com/Clementine-Miles/RUSerBox/actions/runs/46994461335)
-- The appearance checkpoint passed 1,491 workspace tests with 33 ignored by
-  default. The stored TOML tests cover all enum combinations, reopening the
-  database and preserving a record from a future schema. Host and Android
-  Clippy, three foot comparisons and the Linux Vulkan synchronization test
-  passed. The verified ARM64 debug APK `193213` had SHA-256
-  `31dc8c93ede03825d3aa698b8c55d027124239a116bffc16bdeb434d71729023`. [GitHub Actions](https://github.com/Clementine-Miles/RUSerBox/actions/runs/46995187047)
-- The Monitor configuration checkpoint passed 1,494 workspace tests with 33
-  ignored by default, 16 separate OpenSSH tests and workspace Clippy. The live
-  Monitor test provisions and starts a service from TOML and checks retention
-  through the protocol. A separate Linux release build served verified HTTPS
-  with relative certificate paths and an 11-day retention setting. The release
-  binary SHA-256 was `72f6b6966fc31e08e4cb75aefde2388a8553e1a81bf55db1f7fbea6b671f4b26`. [GitHub Actions](https://github.com/Clementine-Miles/RUSerBox/actions/runs/46996176454)
-- The saved password removal checkpoint passed 1,496 workspace tests with 33
-  ignored by default, 16 separate OpenSSH tests and host and Android Clippy.
-  The new regression tests verify shared-credential retention, last-reference
-  removal across reopening, stale revision refusal and preserved host pins.
-  The verified ARM64 debug APK `193214` had SHA-256
-  `68b7dfd7d15de724d0c46427c9bfad46fe9b08597cfc900d6f485ff854f1718a`.
+  [Stage I report](https://github.com/sketchain/RUSerBox/blob/e289e9f/docs/STAGE_I_REPORT.md)
+- **Earlier checkpoints:**
+  - V10 completion: 1,514 tests.
+  - Integrated native checkpoint `723b2d81`: the only GitHub Actions run on
+    record. [Run](https://github.com/Clementine-Miles/RUSerBox/actions/runs/46879907833)
+  - Earlier APKs `193211`–`193214`.
+  - Evidence: [earlier TESTING.md](https://github.com/sketchain/RUSerBox/blob/e289e9f/docs/TESTING.md#recorded-results)
 
 A previous clean-checkout comparison found differences in three
 `android-activity` Java API initializers. The local `jni-macros` patch orders
 the generated checks deterministically. [Patch provenance](../vendor/jni-macros/PATCH.md)
+
+## Device acceptance procedure
+
+No Android device has run RUSerBox yet. Use a real ARM64 phone with
+Vulkan 1.3 and Android 13 or later, and record the following:
+
+- the commit and APK SHA-256;
+- `adb shell getprop ro.product.model` and `ro.build.version.release`;
+- the Vulkan line of `adb shell dumpsys gpu`, or
+  `adb shell cmd gpu vkjson | head`.
+
+```sh
+scripts/build-native-apk.sh debug
+adb install -r target/debug/apk/ruserbox.apk   # an upgrade from 193214 must keep the data
+adb logcat -c
+adb shell am start -n tech.lolli.toolbox/.NativeClientActivity
+adb logcat -s RUSerBox:V AndroidRuntime:E DEBUG:V vulkan:V '*:F'
+```
+
+Pass each item and note the logcat result.
+
+1. **Startup.** The app starts with no fatal error or tombstone.
+   - An unsupported GPU must show "this device cannot run RUSerBox's Vulkan
+     1.3 renderer (…)" naming the missing requirement.
+2. **Storage.**
+   - Create a machine.
+   - Force-stop with `adb shell am force-stop tech.lolli.toolbox` and
+     relaunch: the machine is still there. This covers redb creation,
+     Keystore wrapping and encrypted reads.
+3. **Rendering.**
+   - egui renders and responds to touch.
+   - Switch the theme family, mode and accent: colors change at once and the
+     terminal glyphs stay resident.
+4. **Terminal.**
+   - Connect to an SSH server and verify the host key.
+   - Run `printf '\e[41m R \e[0m 中文 ✓\n'; ls --color; vim`, then exit vim.
+   - Text is sharp at 10 pt and 32 pt; CJK, the red background and the
+     cursor are correct.
+5. **Remote Zellij.** Attach, create, detach, reattach after toggling
+   airplane mode, and terminate.
+6. **Rotation.** Rotate both ways several times: there is no stretched or
+   rotated frame, and the session stays connected.
+7. **Background and foreground.**
+   - Press Home and wait 30 s, then return. Repeat with the screen locked.
+   - Rendering resumes and the session survives, with the foreground service
+     shown while operations run.
+8. **Input.**
+   - Soft keyboard: Latin, then Chinese pinyin with candidate selection.
+     Nothing is sent before commit.
+   - Physical keyboard: Ctrl, Alt and arrows in vim.
+   - Paste.
+9. **Files and backup.** SAF import of a private key; write a backup, then
+   restore it on a fresh install.
+10. **Resources.** Run `adb shell dumpsys meminfo tech.lolli.toolbox` before
+    and after 10 minutes of `yes | head -c 50M` scrolling plus 20 rotations;
+    the totals should return to steady state.
+11. **Optional validation layers.** Install the Khronos layers APK and run
+    `adb shell settings put global enable_gpu_debug_layers 1`,
+    `gpu_debug_app tech.lolli.toolbox` and
+    `gpu_debug_layers VK_LAYER_KHRONOS_validation`. Repeat items 3, 6 and 7
+    with zero validation messages.
 
 ## Physical-device coverage
 
