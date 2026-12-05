@@ -231,6 +231,25 @@ async fn zellij_keeps_live_pane_across_verified_ssh_reconnects() {
         .unwrap();
     let control = deadline(workspace::ready(workspace.state(attached).unwrap())).await;
     expect_text(&control, PROOF).await;
+    // The reattached pane, Zellij's frame and status bar included, through
+    // the production glyph and terminal renderer (needs an X11 display).
+    #[cfg(feature = "sdf-validation")]
+    if std::env::var_os("DISPLAY").is_some() {
+        let grid = control
+            .snapshot()
+            .await
+            .unwrap()
+            .expect("live pane snapshot");
+        let ink = tokio::task::spawn_blocking(move || {
+            crate::graphics::validation::render_snapshot_ink(grid)
+        })
+        .await
+        .unwrap();
+        assert!(
+            ink > 200,
+            "Zellij output left the frame nearly blank ({ink})"
+        );
+    }
 
     let manager = f.serve();
     remote

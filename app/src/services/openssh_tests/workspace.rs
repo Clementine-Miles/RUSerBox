@@ -193,3 +193,60 @@ async fn workspace_bounds_opening_attempts_and_cancels_before_network_access() {
     }
     assert!(workspace.open(request()).is_ok());
 }
+
+/// Remote SSH output → VT parser → cell grid → HarfRust/Fontations →
+/// GPU distance field → atlas → Vulkan terminal renderer → swapchain, with
+/// pixels read back from the presented window.
+#[cfg(feature = "sdf-validation")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires Linux OpenSSH sshd, an X11 test display, Vulkan 1.3 and Khronos validation layers"]
+async fn openssh_terminal_output_reaches_the_vulkan_renderer() {
+    let grid = tokio::time::timeout(Duration::from_secs(20), async {
+        let fixture = OpenSsh::new().await;
+        fixture.certificate("127.0.0.1", "-1h:+1h", true, &[]);
+        let script = fixture.keys.path().join("colors.sh");
+        // The same picture as the in-process fixture, written by the remote shell.
+        fs::write(
+            &script,
+            concat!(
+                "stty -echo\n",
+                "printf '\\033[H\\033[2J\\033[?25l\\033[48;2;255;0;0m \\033[0m\\033[38;2;0;255;0mO'\n",
+                "printf '\\r\\n\\033[38;2;255;255;0mB\\033[0m'\n",
+                "printf '\\033]0;remote-ready\\007'\n",
+                "read -r _\n",
+            ),
+        )
+        .unwrap();
+        fixture.force_command_script(&script);
+        let store = ClientStore::create(
+            &fixture.keys.path().join("render.redb"),
+            &TestDevice::default(),
+        )
+        .unwrap();
+        let (factory, _prompts) = super::super::connection_factory(Arc::new(store));
+        let mut workspace = Workspace::new(tokio::runtime::Handle::current(), Arc::new(factory));
+        let login = fixture.login().await;
+        let peer = fixture.serve();
+        let id = workspace.open(tab(login, fixture.policy.clone())).unwrap();
+        let terminal = ready(workspace.state(id).unwrap()).await;
+        let mut status = terminal.subscribe();
+        let grid = loop {
+            status.borrow_and_update();
+            if let Some(view) = terminal.snapshot().await.unwrap() {
+                let text: String = view.cells.iter().map(|cell| cell.text()).collect();
+                if text.contains('O') && text.contains('B') {
+                    break view;
+                }
+            }
+            status.changed().await.unwrap();
+        };
+        assert!(workspace.close(id));
+        drop(peer);
+        grid
+    })
+    .await
+    .unwrap();
+    tokio::task::spawn_blocking(move || crate::graphics::validation::render_remote_snapshot(grid))
+        .await
+        .unwrap();
+}

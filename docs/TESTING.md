@@ -14,7 +14,13 @@ cargo test --locked -p ruserbox openssh -- --ignored --skip zellij_keeps_live_pa
 RUSERBOX_ZELLIJ=/path/to/zellij cargo test --locked -p ruserbox zellij_keeps_live_pane -- --ignored --nocapture
 RUSERBOX_GLSLC=/path/to/glslc RUSERBOX_SPIRV_VAL=/path/to/spirv-val \
   xvfb-run -a -s '-screen 0 640x480x24' cargo test --locked -p ruserbox \
-  --features sdf-validation present_readback_and_resize -- --ignored --nocapture
+  --features sdf-validation present_ -- --ignored --nocapture --test-threads=1
+RUSERBOX_GLSLC=… RUSERBOX_SPIRV_VAL=… RUSERBOX_ZELLIJ=/path/to/zellij \
+  xvfb-run -a -s '-screen 0 640x480x24' cargo test --locked -p ruserbox \
+  --features sdf-validation openssh_terminal_output zellij_keeps_live_pane -- --ignored --nocapture
+cargo test --release --locked -p ruserbox-terminal --test throughput -- --ignored --nocapture
+RUSERBOX_GLSLC=… RUSERBOX_SPIRV_VAL=… cargo test --release --locked -p ruserbox \
+  --features sdf-validation measure_full_screen_layout -- --ignored --nocapture
 RUSERBOX_FOOT_ARCHIVE=/path/to/foot_1.28.0.orig.tar.xz \
   cargo test --locked -p ruserbox-terminal --test foot_parser -- --ignored --nocapture
 cargo test --locked -p server_box_monitor
@@ -30,6 +36,14 @@ The foot parser oracle uses foot 1.28.0, commit
 is `17621ad2e38a83688202117599857212a65434ae0562752a38167537a6c35cbd`.
 The Conduit design reference is `9cd2ff9174e4ee8e9f0679d1da6aa4aa0edcf742`.
 [foot](https://codeberg.org/dnkl/foot) · [Conduit](https://github.com/gwitko/Conduit/tree/9cd2ff9174e4ee8e9f0679d1da6aa4aa0edcf742)
+
+The `present_` pair runs the same presentation, SDF, terminal and egui
+fixture with and without `VK_EXT_swapchain_maintenance1` presentation fences.
+`openssh_terminal_output_reaches_the_vulkan_renderer` takes the grid of a
+live SSH session and checks the presented pixels; with `sdf-validation` and a
+`DISPLAY`, the Zellij test also renders the reattached pane. Host Vulkan runs
+use lavapipe (`VK_ICD_FILENAMES=…/lvp_icd.json`): software rendering, not
+device evidence.
 
 OpenSSH tests need sshd's privilege-separation directory (`/run/sshd`); a
 fresh container may lack it.

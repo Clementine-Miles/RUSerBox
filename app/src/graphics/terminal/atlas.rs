@@ -85,6 +85,11 @@ impl Slots {
         self.pending.clear();
     }
 
+    #[cfg(test)]
+    pub fn resident_count(&self) -> usize {
+        self.resident.iter().filter(|entry| entry.is_some()).count()
+    }
+
     pub fn get(&mut self, glyph: Glyph) -> Option<Entry> {
         let &location = self.by_glyph.get(&glyph)?;
         let entry = self.resident[location.index].as_mut()?;

@@ -106,7 +106,10 @@ struct HistoryRow {
 #[derive(Clone)]
 pub struct Screen {
     dimensions: Dimensions,
+    /// Physical storage. Logical row `r` lives at physical row `rows[r]`,
+    /// so scrolling permutes row indices instead of moving every cell.
     cells: Vec<Cell>,
+    rows: Vec<usize>,
     wraps: Vec<Option<usize>>,
     cursor: Cursor,
     wrap_pending: bool,
@@ -120,6 +123,7 @@ impl Screen {
         Self {
             dimensions,
             cells: vec![Cell::blank(Color::Default); dimensions.rows * dimensions.columns],
+            rows: (0..dimensions.rows).collect(),
             wraps: vec![None; dimensions.rows],
             cursor: Cursor::default(),
             wrap_pending: false,
@@ -141,8 +145,19 @@ impl Screen {
         if row >= self.dimensions.rows {
             return None;
         }
-        let start = row * self.dimensions.columns;
+        let start = self.rows[row] * self.dimensions.columns;
         Some(&self.cells[start..start + self.dimensions.columns])
+    }
+
+    fn row_mut(&mut self, row: usize) -> &mut [Cell] {
+        let columns = self.dimensions.columns;
+        &mut self.cells[self.rows[row] * columns..][..columns]
+    }
+
+    /// Storage position of a logical row-major cell index.
+    fn physical(&self, index: usize) -> usize {
+        let columns = self.dimensions.columns;
+        self.rows[index / columns] * columns + index % columns
     }
 
     pub fn scrollback_rows(&self) -> usize {
@@ -259,16 +274,28 @@ impl Screen {
         if range.is_empty() {
             return;
         }
-        if self.cells[range.start].width == 0 {
+        if self.cells[self.physical(range.start)].width == 0 {
             range.start -= 1;
         }
-        if self.cells[range.end - 1].width == 2 {
+        if self.cells[self.physical(range.end - 1)].width == 2 {
             range.end += 1;
         }
-        self.damage
-            [range.start / self.dimensions.columns..=(range.end - 1) / self.dimensions.columns]
-            .fill(true);
-        self.cells[range].fill_with(|| Cell::blank(background));
+        let columns = self.dimensions.columns;
+        let (first, last) = (range.start / columns, (range.end - 1) / columns);
+        self.damage[first..=last].fill(true);
+        for row in first..=last {
+            let from = if row == first {
+                range.start % columns
+            } else {
+                0
+            };
+            let to = if row == last {
+                (range.end - 1) % columns + 1
+            } else {
+                columns
+            };
+            self.row_mut(row)[from..to].fill_with(|| Cell::blank(background));
+        }
     }
 
     pub(crate) fn write(
@@ -300,7 +327,7 @@ impl Screen {
         insert: bool,
     ) -> bool {
         let index = self.index(at);
-        let cell = &self.cells[index];
+        let cell = &self.cells[self.physical(index)];
         if ch.is_ascii() && cell.text.is_ascii() {
             return false;
         }
@@ -326,6 +353,7 @@ impl Screen {
         });
         let previous_width = usize::from(cell.width);
         if width == previous_width {
+            let index = self.physical(index);
             self.cells[index].text.push(ch);
             self.damage[at.row] = true;
         } else {
@@ -381,6 +409,8 @@ impl Screen {
         }
         self.clear_cells(index..index + width, rendition.background);
         self.wraps[self.cursor.row] = None;
+        // A placed cell and its continuation share one row.
+        let index = self.physical(index);
         self.cells[index] = Cell {
             text,
             width: width as u8,

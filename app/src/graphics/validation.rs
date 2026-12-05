@@ -71,6 +71,47 @@ unsafe extern "system" fn message(
     vk::FALSE
 }
 
+/// Counts validation warnings and errors for the instance's lifetime.
+struct Messages {
+    debug: ext::debug_utils::Instance,
+    messenger: vk::DebugUtilsMessengerEXT,
+    issues: Box<AtomicUsize>,
+}
+
+impl Messages {
+    fn new(owner: &InstanceOwner) -> Self {
+        let issues = Box::new(AtomicUsize::new(0));
+        let debug = ext::debug_utils::Instance::new(&owner.entry, &owner.instance);
+        let info = vk::DebugUtilsMessengerCreateInfoEXT::default()
+            .message_severity(
+                vk::DebugUtilsMessageSeverityFlagsEXT::WARNING
+                    | vk::DebugUtilsMessageSeverityFlagsEXT::ERROR,
+            )
+            .message_type(
+                vk::DebugUtilsMessageTypeFlagsEXT::GENERAL
+                    | vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION
+                    | vk::DebugUtilsMessageTypeFlagsEXT::PERFORMANCE,
+            )
+            .pfn_user_callback(Some(message))
+            .user_data((&raw const *issues).cast_mut().cast());
+        let messenger = unsafe { debug.create_debug_utils_messenger(&info, None) }.unwrap();
+        Self {
+            debug,
+            messenger,
+            issues,
+        }
+    }
+
+    /// Destroys the messenger and returns the count; call after the renderer is gone.
+    fn finish(self) -> usize {
+        unsafe {
+            self.debug
+                .destroy_debug_utils_messenger(self.messenger, None)
+        };
+        self.issues.load(Ordering::Relaxed)
+    }
+}
+
 struct TestWindow {
     x: xlib::Xlib,
     display: *mut xlib::Display,
@@ -183,21 +224,7 @@ fn present_readback_and_resize(present_fences: bool) {
     let window = TestWindow::new();
     let owner =
         InstanceOwner::with_present_fences(khr::xlib_surface::NAME, present_fences).unwrap();
-    let issues = AtomicUsize::new(0);
-    let debug = ext::debug_utils::Instance::new(&owner.entry, &owner.instance);
-    let info = vk::DebugUtilsMessengerCreateInfoEXT::default()
-        .message_severity(
-            vk::DebugUtilsMessageSeverityFlagsEXT::WARNING
-                | vk::DebugUtilsMessageSeverityFlagsEXT::ERROR,
-        )
-        .message_type(
-            vk::DebugUtilsMessageTypeFlagsEXT::GENERAL
-                | vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION
-                | vk::DebugUtilsMessageTypeFlagsEXT::PERFORMANCE,
-        )
-        .pfn_user_callback(Some(message))
-        .user_data((&raw const issues).cast_mut().cast());
-    let messenger = unsafe { debug.create_debug_utils_messenger(&info, None) }.unwrap();
+    let messages = Messages::new(&owner);
     let mut renderer = Renderer::new(window.surface(owner.clone()), size(80, 64), None).unwrap();
     eprintln!(
         "WSI device: {} (presentation fences: {})",
@@ -309,29 +336,17 @@ fn present_readback_and_resize(present_fences: bool) {
         terminal_overlay(&replacement, &mut renderer, extent);
     }
     drop(renderer);
-    unsafe {
-        debug.destroy_debug_utils_messenger(messenger, None);
-    }
-    assert_eq!(issues.load(Ordering::Relaxed), 0);
+    assert_eq!(messages.finish(), 0);
 }
 
 #[cfg(feature = "sdf-validation")]
 fn terminal_overlay(window: &TestWindow, renderer: &mut Renderer, extent: vk::Extent2D) {
-    use crate::graphics::{
-        gui::GuiTextures,
-        terminal::{TerminalView, TerminalViewport},
-    };
-    use crate::{
-        services::terminal::snapshot,
-        theme::{Brightness, Theme},
-    };
-    use egui::{Color32, RawInput, Rect, pos2, vec2};
+    use crate::graphics::gui::GuiTextures;
+    use crate::services::terminal::snapshot;
     use ruserbox_terminal::{Dimensions, Terminal};
 
     let ctx = egui::Context::default();
     let mut textures = GuiTextures::default();
-    let viewport = TerminalViewport::new([4, 4], [52, 40], 1.0, Default::default());
-    let palette = Theme::default().resolve(Brightness::Dark);
     let mut terminal = Terminal::new(Dimensions::new(2, 5).unwrap());
     terminal.feed(
         b"\x1b[?25l\x1b[48;2;255;0;0m \x1b[0m\x1b[38;2;0;255;0mO",
@@ -341,75 +356,189 @@ fn terminal_overlay(window: &TestWindow, renderer: &mut Renderer, extent: vk::Ex
         if revision == 1 {
             terminal.feed(b"\x1b[2;1H\x1b[38;2;255;255;0mB", |_| {});
         }
-        let view = TerminalView {
-            grid: Arc::new(snapshot(&terminal, revision)),
-            viewport,
-            palette,
-            selection: None,
-            search: None,
-        };
-        assert!(!renderer.terminal_ready(&view));
-        renderer.prepare_terminal(view).unwrap();
-        let output = ctx.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(
-                    pos2(0.0, 0.0),
-                    vec2(extent.width as f32, extent.height as f32),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                ui.painter().rect_filled(
-                    Rect::from_min_max(pos2(6.0, 7.0), pos2(11.0, 12.0)),
-                    0.0,
-                    Color32::BLUE,
-                );
-            },
+        draw_terminal_and_check(
+            window,
+            renderer,
+            extent,
+            Arc::new(snapshot(&terminal, revision)),
+            revision != 0,
+            &ctx,
+            &mut textures,
         );
-        let frame = textures.frame(&ctx, output).unwrap();
-        if !renderer.gui_ready(&frame.textures) {
-            renderer.upload_gui(&frame.textures).unwrap();
-        }
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            assert!(Instant::now() < deadline);
-            match renderer.draw_gui(palette.surfaces, &frame, true).unwrap() {
-                Outcome::Presented => break,
-                Outcome::Busy => thread::sleep(Duration::from_millis(1)),
-                Outcome::Reconfigure => renderer.resize(extent).unwrap(),
-                Outcome::ZeroExtent => panic!("terminal viewport is empty"),
-            }
-        }
-        loop {
-            let green = (14..24)
-                .flat_map(|x| (5..24).map(move |y| (x, y)))
-                .filter(|&(x, y)| window.pixel(x, y) == 0x00ff00)
-                .count();
-            let yellow = if revision == 0 {
-                true
-            } else {
-                (4..14)
-                    .flat_map(|x| (26..44).map(move |y| (x, y)))
-                    .any(|(x, y)| window.pixel(x, y) == 0xffff00)
-            };
-            if green >= 4
-                && yellow
-                && window.pixel(5, 16) == 0xff0000
-                && window.pixel(8, 9) == 0x0000ff
-            {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "terminal SGR cells, GPU glyphs or overlay are incorrect (green={green}, yellow={yellow})"
-            );
-            thread::sleep(Duration::from_millis(2));
-        }
-        assert!(!renderer.terminal_needs_redraw());
     }
     eprintln!(
         "direct terminal quads verified SGR backgrounds, MSDF glyph colors, atlas updates and egui overlay order"
     );
+}
+
+/// Draws the grid with a blue egui square on top and waits for: a red SGR
+/// background in cell (0, 0), GPU-generated green glyph pixels in cell
+/// (0, 1), optionally a yellow glyph in cell (1, 0), and the overlay.
+#[cfg(feature = "sdf-validation")]
+fn draw_terminal_and_check(
+    window: &TestWindow,
+    renderer: &mut Renderer,
+    extent: vk::Extent2D,
+    grid: Arc<crate::services::terminal::Snapshot>,
+    second_row: bool,
+    ctx: &egui::Context,
+    textures: &mut super::gui::GuiTextures,
+) {
+    use crate::graphics::terminal::{TerminalView, TerminalViewport};
+    use crate::theme::{Brightness, Theme};
+    use egui::{Color32, RawInput, Rect, pos2, vec2};
+
+    let palette = Theme::default().resolve(Brightness::Dark);
+    let view = TerminalView {
+        grid,
+        viewport: TerminalViewport::new([4, 4], [52, 40], 1.0, Default::default()),
+        palette,
+        selection: None,
+        search: None,
+    };
+    assert!(!renderer.terminal_ready(&view));
+    renderer.prepare_terminal(view).unwrap();
+    let output = ctx.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                pos2(0.0, 0.0),
+                vec2(extent.width as f32, extent.height as f32),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            ui.painter().rect_filled(
+                Rect::from_min_max(pos2(6.0, 7.0), pos2(11.0, 12.0)),
+                0.0,
+                Color32::BLUE,
+            );
+        },
+    );
+    let frame = textures.frame(ctx, output).unwrap();
+    if !renderer.gui_ready(&frame.textures) {
+        renderer.upload_gui(&frame.textures).unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < deadline);
+        match renderer.draw_gui(palette.surfaces, &frame, true).unwrap() {
+            Outcome::Presented => break,
+            Outcome::Busy => thread::sleep(Duration::from_millis(1)),
+            Outcome::Reconfigure => renderer.resize(extent).unwrap(),
+            Outcome::ZeroExtent => panic!("terminal viewport is empty"),
+        }
+    }
+    loop {
+        let green = (14..24)
+            .flat_map(|x| (5..24).map(move |y| (x, y)))
+            .filter(|&(x, y)| window.pixel(x, y) == 0x00ff00)
+            .count();
+        let yellow = !second_row
+            || (4..14)
+                .flat_map(|x| (26..44).map(move |y| (x, y)))
+                .any(|(x, y)| window.pixel(x, y) == 0xffff00);
+        if green >= 4 && yellow && window.pixel(5, 16) == 0xff0000 && window.pixel(8, 9) == 0x0000ff
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "terminal SGR cells, GPU glyphs or overlay are incorrect (green={green}, yellow={yellow})"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!renderer.terminal_needs_redraw());
+}
+
+/// Renders a snapshot taken from a live remote terminal session (see
+/// `openssh_terminal_output_reaches_the_vulkan_renderer`) through the
+/// production terminal path in a fresh window under synchronization validation.
+#[cfg(feature = "sdf-validation")]
+pub(crate) fn render_remote_snapshot(grid: Arc<crate::services::terminal::Snapshot>) {
+    let window = TestWindow::new();
+    let owner = InstanceOwner::new(khr::xlib_surface::NAME).unwrap();
+    let messages = Messages::new(&owner);
+    let extent = size(80, 64);
+    let mut renderer = Renderer::new(window.surface(owner.clone()), extent, None).unwrap();
+    let ctx = egui::Context::default();
+    let mut textures = super::gui::GuiTextures::default();
+    draw_terminal_and_check(
+        &window,
+        &mut renderer,
+        extent,
+        grid,
+        true,
+        &ctx,
+        &mut textures,
+    );
+    drop(renderer);
+    assert_eq!(messages.finish(), 0);
+}
+
+/// Renders an arbitrary remote snapshot until every visible glyph is
+/// resident and returns how many sampled pixels differ from the canvas.
+#[cfg(feature = "sdf-validation")]
+pub(crate) fn render_snapshot_ink(grid: Arc<crate::services::terminal::Snapshot>) -> usize {
+    use crate::graphics::terminal::{TerminalView, TerminalViewport};
+    use crate::theme::{Brightness, Theme};
+
+    let window = TestWindow::new();
+    let extent = size(400, 300);
+    unsafe {
+        (window.x.XResizeWindow)(window.display, window.id, extent.width, extent.height);
+        (window.x.XSync)(window.display, 0);
+    }
+    let owner = InstanceOwner::new(khr::xlib_surface::NAME).unwrap();
+    let messages = Messages::new(&owner);
+    let mut renderer = Renderer::new(window.surface(owner.clone()), extent, None).unwrap();
+    let ctx = egui::Context::default();
+    let mut textures = super::gui::GuiTextures::default();
+    let palette = Theme::default().resolve(Brightness::Dark);
+    let view = TerminalView {
+        grid,
+        viewport: TerminalViewport::new([0, 0], [400, 300], 1.0, Default::default()),
+        palette,
+        selection: None,
+        search: None,
+    };
+    let output = ctx.run_ui(egui::RawInput::default(), |_| {});
+    let frame = textures.frame(&ctx, output).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut frames = 0;
+    loop {
+        assert!(Instant::now() < deadline, "glyphs did not become resident");
+        if !renderer.terminal_ready(&view) {
+            renderer.prepare_terminal(view.clone()).unwrap();
+        }
+        if !renderer.gui_ready(&frame.textures) {
+            renderer.upload_gui(&frame.textures).unwrap();
+        }
+        match renderer.draw_gui(palette.surfaces, &frame, true).unwrap() {
+            Outcome::Presented => {
+                frames += 1;
+                if !renderer.terminal_needs_redraw() {
+                    break;
+                }
+            }
+            Outcome::Busy => thread::sleep(Duration::from_millis(1)),
+            Outcome::Reconfigure => renderer.resize(extent).unwrap(),
+            Outcome::ZeroExtent => panic!("terminal viewport is empty"),
+        }
+    }
+    let [r, g, b] = palette.surfaces.canvas;
+    let canvas = u64::from(u32::from_be_bytes([0, r, g, b]));
+    thread::sleep(Duration::from_millis(50));
+    let ink = (0..300)
+        .step_by(2)
+        .flat_map(|y| (0..400).step_by(2).map(move |x| (x, y)))
+        .filter(|&(x, y)| window.pixel(x, y) != canvas)
+        .count();
+    eprintln!(
+        "remote snapshot rendered in {frames} frames; {ink} sampled pixels differ from the canvas"
+    );
+    drop(renderer);
+    assert_eq!(messages.finish(), 0);
+    ink
 }
 
 #[cfg(feature = "sdf-validation")]

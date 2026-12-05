@@ -335,4 +335,70 @@ mod tests {
             }
         }
     }
+
+    /// Prints CPU costs of a full screen: shaping, outline preparation and
+    /// atlas residency. Run with `--release --ignored --nocapture`.
+    #[test]
+    #[ignore = "measurement; prints numbers instead of asserting thresholds"]
+    fn measure_full_screen_layout() {
+        use std::time::Instant;
+        let dimensions = Dimensions::new(24, 80).unwrap();
+        let mut terminal = Terminal::new(dimensions);
+        let line: String = (0x21u8..0x7f)
+            .map(char::from)
+            .chain("─│┌┐└┘├┤".chars())
+            .collect();
+        for row in 0..24 {
+            let start = (row * 7) % line.chars().count();
+            let text: String = line.chars().cycle().skip(start).take(80).collect();
+            terminal.feed(
+                format!("\x1b[{};1H\x1b[3{}m{text}", row + 1, row % 8).as_bytes(),
+                |_| {},
+            );
+        }
+        let viewport = TerminalViewport::new([0, 0], [80 * 13, 24 * 28], 1.4, Default::default());
+        let view = TerminalView {
+            grid: Arc::new(snapshot(&terminal, 0)),
+            viewport,
+            palette: Theme::default().resolve(Brightness::Dark),
+            selection: None,
+            search: None,
+        };
+        let started = Instant::now();
+        let mut cache = Cache::new().unwrap();
+        let created = started.elapsed();
+        let mut frames = 0;
+        let mut generated = 0;
+        let mut edges = 0;
+        let mut cold = std::time::Duration::ZERO;
+        loop {
+            let t = Instant::now();
+            let scene = cache.layout(&view);
+            cold += t.elapsed();
+            frames += 1;
+            generated += scene.updates.len();
+            edges += scene.edges.len();
+            cache.commit();
+            if !scene.remaining {
+                break;
+            }
+        }
+        let runs = 50;
+        let t = Instant::now();
+        let mut quads = 0;
+        for _ in 0..runs {
+            let scene = cache.layout(&view);
+            assert!(scene.updates.is_empty());
+            quads = scene.quads.len();
+            cache.commit();
+        }
+        let warm = t.elapsed() / runs;
+        let resident = cache.slots.resident_count();
+        eprintln!(
+            "80x24 screen: cache creation {created:?}; {generated} glyphs generated over {frames} layouts \
+             ({edges} line edges, {cold:?} total CPU, {:?}/glyph); warm layout {warm:?} \
+             ({quads} quads, 100% atlas hits); atlas {resident}/{SLOTS} tiles",
+            cold / generated.max(1) as u32
+        );
+    }
 }
