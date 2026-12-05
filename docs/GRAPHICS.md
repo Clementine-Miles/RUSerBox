@@ -2,6 +2,8 @@
 
 The development APK draws the selected terminal grid and egui chrome in the same Vulkan 1.3 dynamic-rendering scope. It acquires the swapchain image before drawing and clips terminal instances to the egui viewport. Touch interaction selects the theme family, mode, accent and supported contrast. System mode follows `uiMode`, with dark for unspecified brightness. Rendering pauses with the Activity.
 
+The NativeActivity uses edge-to-edge presentation and derives the safe viewport from system bars, display cutouts and visible IME insets. It uses an inset update only for the measured window extent. Android system-bar icon contrast follows the active Gruvbox palette. While Android is handling Back for the IME, it keeps priority. In-app Back returns to the previous view and keeps remote terminal tabs attached.
+
 The instance enables the platform surface extensions. Adapter selection checks the physical device version, dynamic rendering, swapchain support, surface usage, formats, FIFO and queue support after surface creation. It prefers a combined graphics/compute/present family. A split graphics and presentation pair uses concurrent image sharing. The format chooser supports RGBA8 and BGRA8 with the nonlinear sRGB color space. It converts display colors to linear values when clearing an sRGB attachment.
 
 Each of two frame slots owns a command pool, command buffer, acquisition

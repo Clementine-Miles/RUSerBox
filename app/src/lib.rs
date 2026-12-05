@@ -20,6 +20,8 @@ mod platform {
     pub mod keystore;
     #[cfg(any(target_os = "android", all(test, unix)))]
     pub mod saf;
+    #[cfg(target_os = "android")]
+    pub mod system_ui;
     pub mod window;
 }
 

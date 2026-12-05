@@ -14,6 +14,7 @@ import java.util.Arrays;
 public final class NativeClientActivity extends NativeActivity {
     private final SafDocuments documents = new SafDocuments(this);
     private final AppLockPrompt appLockPrompt = new AppLockPrompt(this);
+    private final NativeSystemUi systemUi = new NativeSystemUi(this);
     private NativeInput input;
     private boolean resumed;
 
@@ -34,6 +35,14 @@ public final class NativeClientActivity extends NativeActivity {
 
     public void cancelAppUnlock(long id) {
         appLockPrompt.cancel(id);
+    }
+
+    public void bindNativeSystemUi(long id) {
+        systemUi.bind(id);
+    }
+
+    public void updateNativeSystemUi(long id, boolean lightBackground, boolean interceptBack) {
+        systemUi.update(id, lightBackground, interceptBack);
     }
 
     public void setNativeContentProtected(boolean protect) {
@@ -130,6 +139,7 @@ public final class NativeClientActivity extends NativeActivity {
         }
         documents.destroy();
         appLockPrompt.destroy();
+        systemUi.destroy();
         super.onDestroy();
     }
 

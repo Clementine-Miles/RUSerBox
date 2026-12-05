@@ -25,6 +25,7 @@ use crate::{
 };
 
 mod machines;
+mod navigation;
 mod review;
 
 use review::{GridArea, Inspector};

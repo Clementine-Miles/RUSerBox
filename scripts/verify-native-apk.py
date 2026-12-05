@@ -61,7 +61,7 @@ def verify(apk):
         dex = Path(temp) / "classes.dex"
         dex.write_bytes(archive.read("classes.dex"))
         dex_dump = output(build_tools / "dexdump", dex)
-        classes = ["NativeClientActivity", "ClientKeystore", "AppLockPrompt"]
+        classes = ["NativeClientActivity", "ClientKeystore", "AppLockPrompt", "NativeSystemUi"]
         if has_saf:
             classes.append("SafDocuments")
         if has_editor:
@@ -88,6 +88,8 @@ def verify(apk):
                     "ANativeActivity_onCreate",
                     "android_main",
                     "Java_tech_lolli_toolbox_AppLockPrompt_deliver",
+                    "Java_tech_lolli_toolbox_NativeSystemUi_publishInsets",
+                    "Java_tech_lolli_toolbox_NativeSystemUi_publishBack",
                 ]
                 if has_saf:
                     required.append("Java_tech_lolli_toolbox_SafDocuments_deliver")

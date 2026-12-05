@@ -14,7 +14,10 @@ use crate::{
         gui::{GuiFrame, GuiTextures, MAX_TEXTURE_SIDE},
         terminal::TerminalView,
     },
-    platform::ime::android::{Editor, copy_clipboard, read_clipboard},
+    platform::{
+        ime::android::{Editor, copy_clipboard, read_clipboard},
+        system_ui::SystemUi,
+    },
     services::{
         client::{Client, FileSource},
         terminal::font::{FontProfile, TerminalFont},
@@ -62,6 +65,7 @@ pub(crate) struct AppUi {
     monitor: MonitorUi,
     keyboard: keyboard::Keyboard,
     editor: Editor,
+    system: Option<SystemUi>,
     app_lock: lock::Lock,
     edit_target: Option<EditorTarget>,
     selection: [usize; 2],
@@ -105,6 +109,7 @@ impl AppUi {
             monitor,
             keyboard: keyboard::Keyboard::default(),
             editor: Editor::default(),
+            system: SystemUi::new(app).ok(),
             app_lock: lock::Lock::default(),
             edit_target: None,
             selection: [0; 2],
@@ -141,6 +146,10 @@ impl AppUi {
     }
 
     pub fn refresh(&mut self, app: &AndroidApp, visible: bool) -> bool {
+        let platform = self.system.as_mut().map(SystemUi::poll).unwrap_or_default();
+        if visible && platform.back && self.focused {
+            self.handle_back(app);
+        }
         let was_blocked = self.app_lock.blocks(&self.workspace.client);
         let edited = self.drain_editor();
         let mut updated = self
@@ -151,6 +160,7 @@ impl AppUi {
             .app_lock
             .refresh(app, &mut self.workspace.client, visible);
         let blocked = self.app_lock.blocks(&self.workspace.client);
+        updated |= platform.insets_changed || platform.back;
         if blocked != was_blocked {
             self.workspace.client.observe(
                 visible
@@ -320,9 +330,12 @@ impl AppUi {
         if self.app_lock.blocks(&self.workspace.client) {
             return self.keyboard.event(app, event, false, &mut self.workspace);
         }
-        if self.pane.is_some() && event.key_code() == Keycode::Back {
+        if event.key_code() == Keycode::Back {
+            if self.system.is_some() || !self.intercepts_back() {
+                return false;
+            }
             if event.action() == KeyAction::Down {
-                self.close_pane(app);
+                self.handle_back(app);
             }
             return true;
         }
@@ -356,6 +369,29 @@ impl AppUi {
         }
         self.keyboard
             .event(app, event, terminal, &mut self.workspace)
+    }
+
+    fn intercepts_back(&self) -> bool {
+        !self.app_lock.blocks(&self.workspace.client)
+            && (self.workspace.client.prompt.is_some()
+                || self.pane.is_some()
+                || self.edit_target.is_some()
+                || self.workspace.handles_back())
+    }
+
+    fn handle_back(&mut self, app: &AndroidApp) {
+        if !self.intercepts_back() {
+            return;
+        }
+        if self.workspace.client.prompt.is_some() {
+            self.workspace.client.decide(false);
+        } else if self.edit_target.is_some() {
+            self.hide_editor(app);
+        } else if self.pane.is_some() {
+            self.close_pane(app);
+        } else if self.workspace.navigate_back(&self.context) {
+            self.invalidate();
+        }
     }
 
     fn close_pane(&mut self, app: &AndroidApp) {
@@ -398,7 +434,17 @@ impl AppUi {
                 pos2(rect.right as f32, rect.bottom as f32),
             )
             .intersect(whole);
-            let visible = if native.is_positive() { native } else { whole };
+            let visible = self
+                .system
+                .as_ref()
+                .and_then(|system| system.safe_rect([extent.width, extent.height]))
+                .map(|[left, top, right, bottom]| {
+                    Rect::from_min_max(
+                        pos2(left as f32, top as f32),
+                        pos2(right as f32, bottom as f32),
+                    )
+                })
+                .unwrap_or(if native.is_positive() { native } else { whole });
             let screen = Rect::from_min_max(visible.min / scale, visible.max / scale);
             let brightness = match app.config().ui_mode_night() {
                 UiModeNight::No => Brightness::Light,
@@ -555,6 +601,10 @@ impl AppUi {
                     .observe(self.pane.is_none() && self.workspace.page == Page::Workspace);
             }
             self.sync_editor(app);
+            let intercept_back = self.intercepts_back();
+            if let Some(system) = &mut self.system {
+                let _ = system.update(app, palette.brightness == Brightness::Light, intercept_back);
+            }
             self.next_repaint = if self.theme != previous {
                 Some(now)
             } else {
