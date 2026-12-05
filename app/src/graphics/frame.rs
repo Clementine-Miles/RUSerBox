@@ -121,6 +121,8 @@ pub struct Renderer {
     surface: Surface,
     frame: usize,
     poisoned: bool,
+    /// Presents enqueued without a presentation fence since the last drain.
+    unfenced_presents: bool,
 }
 
 impl Renderer {
@@ -160,6 +162,7 @@ impl Renderer {
             surface,
             frame: 0,
             poisoned: false,
+            unfenced_presents: false,
         };
         Ok(renderer)
     }
@@ -207,6 +210,14 @@ impl Renderer {
     fn release_swapchain(&mut self) -> std::result::Result<(), vk::Result> {
         if self.chain.is_some() {
             self.drain()?;
+            if self.unfenced_presents {
+                // Without swapchain_maintenance1 no fence reports that a
+                // presentation consumed its wait semaphore. Waiting for the
+                // present queue at retirement (never per frame) is the
+                // remaining portable guarantee before destroying them.
+                unsafe { self.ctx.device.queue_wait_idle(self.ctx.present)? };
+                self.unfenced_presents = false;
+            }
             self.chain = None;
         }
         Ok(())
@@ -461,27 +472,39 @@ impl Renderer {
             }
             self.frame = next_slot;
             let fences = [frame.present_fence];
-            dev.reset_fences(&fences)?;
             let mut release = vk::SwapchainPresentFenceInfoEXT::default().fences(&fences);
             let chains = [chain.handle];
             let indices = [index];
-            let present = vk::PresentInfoKHR::default()
+            let mut present = vk::PresentInfoKHR::default()
                 .wait_semaphores(&signal)
                 .swapchains(&chains)
-                .image_indices(&indices)
-                .push_next(&mut release);
+                .image_indices(&indices);
+            if self.ctx.present_fences {
+                dev.reset_fences(&fences)?;
+                present = present.push_next(&mut release);
+            }
             let result = chain.api.queue_present(self.ctx.present, &present);
             // WSI still enqueues these rejected presentation requests and their waits.
-            frame.present_pending = matches!(
+            let enqueued = matches!(
                 result,
                 Ok(_) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::ERROR_SURFACE_LOST_KHR)
             );
-            if frame.present_pending {
+            frame.present_pending = enqueued && self.ctx.present_fences;
+            if enqueued {
+                self.unfenced_presents |= !self.ctx.present_fences;
                 frame.acquired = None;
                 self.poisoned = false;
             }
+            let suboptimal = match result {
+                Ok(true) => true,
+                Ok(false) => suboptimal,
+                Err(_) => false,
+            };
+            if result.is_ok() && suboptimal && chain.suboptimal_is_transform_only(&self.surface)? {
+                return Ok(Outcome::Presented);
+            }
             match result {
-                Ok(false) if !suboptimal => Ok(Outcome::Presented),
+                Ok(_) if !suboptimal => Ok(Outcome::Presented),
                 Ok(_) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => Ok(Outcome::Reconfigure),
                 Err(err) => Err(err.into()),
             }

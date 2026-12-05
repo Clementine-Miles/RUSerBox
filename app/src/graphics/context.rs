@@ -19,12 +19,25 @@ pub struct InstanceOwner {
 }
 
 impl InstanceOwner {
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn new(platform: &CStr) -> Result<Arc<Self>> {
+        Self::with_present_fences(platform, true)
+    }
+
+    /// `present_fences: false` leaves the swapchain-maintenance extensions
+    /// disabled even where available, which tests the fallback that Android
+    /// 13 drivers without `VK_EXT_swapchain_maintenance1` take.
+    pub fn with_present_fences(platform: &CStr, present_fences: bool) -> Result<Arc<Self>> {
         let entry = unsafe { Entry::load()? };
         let version =
             unsafe { entry.try_enumerate_instance_version()? }.unwrap_or(vk::API_VERSION_1_0);
         if version < vk::API_VERSION_1_3 {
-            return Err("Vulkan loader requires version 1.3".into());
+            return Err(format!(
+                "the Vulkan loader reports instance version {}.{}; RUSerBox requires Vulkan 1.3",
+                vk::api_version_major(version),
+                vk::api_version_minor(version)
+            )
+            .into());
         }
         let required = [khr::surface::NAME, platform];
         let available = unsafe { entry.enumerate_instance_extension_properties(None)? };
@@ -35,7 +48,7 @@ impl InstanceOwner {
         }
         let mut names = required.map(CStr::as_ptr).to_vec();
         let mut present_extensions = Vec::new();
-        if has_extension(&available, khr::get_surface_capabilities2::NAME) {
+        if present_fences && has_extension(&available, khr::get_surface_capabilities2::NAME) {
             names.push(khr::get_surface_capabilities2::NAME.as_ptr());
             // The EXT structs have the same ABI and structure types as the promoted KHR aliases.
             for (surface, swapchain) in [
@@ -86,6 +99,10 @@ pub struct Context {
     pub graphics: vk::Queue,
     pub present: vk::Queue,
     pub name: String,
+    /// `VK_*_swapchain_maintenance1` is enabled: presentation signals a fence.
+    /// Without it, a present semaphore is reused only after its image is
+    /// reacquired, and a retired swapchain waits for the present queue.
+    pub present_fences: bool,
     #[cfg(any(
         target_os = "android",
         all(test, target_os = "linux", feature = "sdf-validation")
@@ -110,18 +127,31 @@ impl Context {
 
     pub fn new(surface: &Surface) -> Result<Arc<Self>> {
         let instance = &surface.owner.instance;
-        let mut probe_only = None;
+        // Every rejected adapter is named in the error with its first missing requirement.
+        let mut rejected = Vec::new();
         for physical in unsafe { instance.enumerate_physical_devices()? } {
             let props = unsafe { instance.get_physical_device_properties(physical) };
+            let label = props
+                .device_name_as_c_str()
+                .map_or_else(|_| "unnamed adapter".into(), |n| n.to_string_lossy());
             if props.api_version < vk::API_VERSION_1_3 {
+                rejected.push(format!(
+                    "{label}: device Vulkan {}.{} < 1.3",
+                    vk::api_version_major(props.api_version),
+                    vk::api_version_minor(props.api_version)
+                ));
                 continue;
             }
             let mut dynamic = vk::PhysicalDeviceDynamicRenderingFeatures::default();
             let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut dynamic);
             unsafe { instance.get_physical_device_features2(physical, &mut features) };
             let exts = unsafe { instance.enumerate_device_extension_properties(physical)? };
-            if dynamic.dynamic_rendering == vk::FALSE || !has_extension(&exts, khr::swapchain::NAME)
-            {
+            if dynamic.dynamic_rendering == vk::FALSE {
+                rejected.push(format!("{label}: dynamicRendering unsupported"));
+                continue;
+            }
+            if !has_extension(&exts, khr::swapchain::NAME) {
+                rejected.push(format!("{label}: VK_KHR_swapchain missing"));
                 continue;
             }
             let mut graphics = None;
@@ -156,28 +186,31 @@ impl Context {
                 }
             }
             let (Some(g), Some(p)) = (graphics, present) else {
+                rejected.push(format!(
+                    "{label}: no graphics+compute queue family or no presentation support"
+                ));
                 continue;
             };
             if surface.settings(physical)?.is_none() {
+                rejected.push(format!(
+                    "{label}: surface lacks color-attachment usage, FIFO or an 8-bit sRGB-nonlinear format"
+                ));
                 continue;
             }
             let name = props.device_name_as_c_str()?.to_string_lossy().into_owned();
-            let Some(present_extension) = surface
+            let present_extension = surface
                 .owner
                 .present_extensions
                 .iter()
-                .find(|ext| has_extension(&exts, ext))
-            else {
-                probe_only = Some(name);
-                continue;
-            };
+                .copied()
+                .find(|ext| has_extension(&exts, ext));
             let mut maintenance = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default();
-            let mut supported = vk::PhysicalDeviceFeatures2::default().push_next(&mut maintenance);
-            unsafe { instance.get_physical_device_features2(physical, &mut supported) };
-            if maintenance.swapchain_maintenance1 == vk::FALSE {
-                probe_only = Some(name);
-                continue;
+            if present_extension.is_some() {
+                let mut supported =
+                    vk::PhysicalDeviceFeatures2::default().push_next(&mut maintenance);
+                unsafe { instance.get_physical_device_features2(physical, &mut supported) };
             }
+            let present_fences = maintenance.swapchain_maintenance1 == vk::TRUE;
             let families = [g, p];
             let priorities = [1.0];
             let queues: Vec<_> = families[..if g == p { 1 } else { 2 }]
@@ -188,14 +221,17 @@ impl Context {
                         .queue_priorities(&priorities)
                 })
                 .collect();
-            let names = [khr::swapchain::NAME.as_ptr(), present_extension.as_ptr()];
+            let mut names = vec![khr::swapchain::NAME.as_ptr()];
             let mut dynamic =
                 vk::PhysicalDeviceDynamicRenderingFeatures::default().dynamic_rendering(true);
-            let info = vk::DeviceCreateInfo::default()
+            let mut info = vk::DeviceCreateInfo::default()
                 .queue_create_infos(&queues)
-                .enabled_extension_names(&names)
-                .push_next(&mut dynamic)
-                .push_next(&mut maintenance);
+                .push_next(&mut dynamic);
+            if let (true, Some(extension)) = (present_fences, present_extension) {
+                names.push(extension.as_ptr());
+                info = info.push_next(&mut maintenance);
+            }
+            let info = info.enabled_extension_names(&names);
             let device = unsafe { instance.create_device(physical, &info, None)? };
             let graphics = unsafe { device.get_device_queue(g, 0) };
             let present = unsafe { device.get_device_queue(p, 0) };
@@ -207,6 +243,7 @@ impl Context {
                 graphics,
                 present,
                 name,
+                present_fences,
                 #[cfg(any(
                     target_os = "android",
                     all(test, target_os = "linux", feature = "sdf-validation")
@@ -236,10 +273,14 @@ impl Context {
             };
             return Ok(Arc::new(context));
         }
-        if let Some(name) = probe_only {
-            return Err(format!("Vulkan 1.3 surface ready on {name}; this development renderer requires swapchain presentation fences").into());
+        if rejected.is_empty() {
+            rejected.push("no Vulkan physical device".into());
         }
-        Err("no compatible Vulkan 1.3 device, presentation queues or FIFO color format".into())
+        Err(format!(
+            "this device cannot run RUSerBox's Vulkan 1.3 renderer ({})",
+            rejected.join("; ")
+        )
+        .into())
     }
 
     #[cfg(any(

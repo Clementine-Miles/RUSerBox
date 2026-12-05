@@ -27,9 +27,11 @@ egui-ash-renderer 0.13.0 uses the same `gpu-allocator` instance and records once
 
 ## Presentation completion
 
-The development rendering path negotiates `VK_EXT_swapchain_maintenance1` or its KHR alias, the corresponding surface extensions and the actual `swapchainMaintenance1` feature. These extensions attach an ordinary fence to presentation. They use the legacy synchronization path. On a device satisfying the original probe but lacking these fences, the app reports the adapter and the missing capability before creating a swapchain.
+Where the driver offers `VK_EXT_swapchain_maintenance1` (or the KHR alias), its surface extensions and the `swapchainMaintenance1` feature, presentation signals an ordinary fence and each frame slot waits for it before reuse. This is optional. Android 13 (the minimum SDK) and drivers without the extension take the fallback path: each swapchain image's present-wait semaphore is signalled again only after that image has been reacquired (acquisition waits on a fence), and retiring a swapchain after unfenced presents waits for the present queue once (`vkQueueWaitIdle`) before destroying its semaphores. No per-frame idle wait is used. Both paths run the same host test under Khronos synchronization validation. [Khronos swapchain semaphore reuse](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html)
 
-Release support for devices without the extension remains open. Core Vulkan 1.3 and `VK_KHR_swapchain` provide per-image semaphore reuse after reacquisition. Final teardown still requires proof that presentation has consumed those semaphores, because no subsequent acquire may occur. Queue and device idle waits offer insufficient guarantees. [Khronos swapchain semaphore reuse](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html) · [Recorded tests](TESTING.md#recorded-results)
+The swapchain uses the `IDENTITY` pre-transform when supported and draws in window orientation; the compositor applies display rotation. While the display is rotated Android reports `VK_SUBOPTIMAL_KHR` for that mismatch; the renderer queries the surface once per swapchain and keeps presenting when the extent still matches, and rebuilds otherwise. Pre-rotating every pipeline (terminal and egui) is not implemented; it would save compositor work but needs a device measurement first.
+
+An adapter that cannot run the renderer is reported by name with its first missing requirement (device version below 1.3, no `dynamicRendering`, no `VK_KHR_swapchain`, no graphics+compute or presenting queue, or no FIFO/sRGB-nonlinear 8-bit format). There is no OpenGL ES fallback.
 
 ## Font and compute tests
 

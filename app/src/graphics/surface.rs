@@ -113,6 +113,9 @@ pub struct Swapchain {
     pub present_ready: Vec<vk::Semaphore>,
     pub size: vk::Extent2D,
     pub format: vk::Format,
+    pub transform: vk::SurfaceTransformFlagsKHR,
+    /// SUBOPTIMAL was traced to a transform mismatch alone (see `Renderer`).
+    pub transform_only_suboptimal: std::cell::Cell<bool>,
 }
 
 impl Swapchain {
@@ -136,6 +139,18 @@ impl Swapchain {
         .into_iter()
         .find(|mode| caps.supported_composite_alpha.contains(*mode))
         .ok_or("unsupported composite alpha")?;
+        // Draw in window orientation and let the compositor rotate. Passing
+        // `current_transform` would require every pipeline, egui included,
+        // to pre-rotate its output; Android then reports SUBOPTIMAL while the
+        // display is rotated, which `Renderer` accepts when the size is right.
+        let transform = if caps
+            .supported_transforms
+            .contains(vk::SurfaceTransformFlagsKHR::IDENTITY)
+        {
+            vk::SurfaceTransformFlagsKHR::IDENTITY
+        } else {
+            caps.current_transform
+        };
         let mut info = vk::SwapchainCreateInfoKHR::default()
             .surface(surface.handle)
             .min_image_count(count)
@@ -144,7 +159,7 @@ impl Swapchain {
             .image_extent(size)
             .image_array_layers(1)
             .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
-            .pre_transform(caps.current_transform)
+            .pre_transform(transform)
             .composite_alpha(alpha)
             .present_mode(vk::PresentModeKHR::FIFO)
             .clipped(true);
@@ -164,6 +179,8 @@ impl Swapchain {
             present_ready: Vec::new(),
             size,
             format: format.format,
+            transform,
+            transform_only_suboptimal: std::cell::Cell::new(false),
         };
         chain.images = unsafe { chain.api.get_swapchain_images(handle)? };
         for image in &chain.images {
@@ -183,6 +200,25 @@ impl Swapchain {
             });
         }
         Ok(Some(chain))
+    }
+}
+
+impl Swapchain {
+    /// True when SUBOPTIMAL only reflects a display rotation that the
+    /// compositor applies: the surface still has this swapchain's extent.
+    pub(super) fn suboptimal_is_transform_only(&self, surface: &Surface) -> Result<bool> {
+        if self.transform_only_suboptimal.get() {
+            return Ok(true);
+        }
+        let caps = unsafe {
+            surface
+                .api
+                .get_physical_device_surface_capabilities(self.ctx.physical, surface.handle)?
+        };
+        let only =
+            caps.current_transform != self.transform && extent(&caps, self.size) == Some(self.size);
+        self.transform_only_suboptimal.set(only);
+        Ok(only)
     }
 }
 

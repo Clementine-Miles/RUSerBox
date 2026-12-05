@@ -34,7 +34,7 @@ def verify(apk):
     aapt = build_tools / "aapt2"
     badging = output(aapt, "dump", "badging", apk)
     package = re.search(r"^package: name='tech\.lolli\.toolbox' versionCode='(\d+)'", badging, re.M)
-    require(package and int(package[1]) > 192503, "Unexpected ID or non-increasing baseline versionCode")
+    require(package and int(package[1]) > 193214, "Unexpected ID or versionCode not above the Stage I release (193214)")
     require("native-code: 'arm64-v8a'" in badging, "Expected arm64-v8a")
     require("launchable-activity: name='tech.lolli.toolbox.NativeClientActivity'" in badging, "Unexpected launcher")
     for permission in [

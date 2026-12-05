@@ -163,12 +163,26 @@ fn present_color(
 #[test]
 #[ignore = "requires an unobscured 24-bit X11 test display, Vulkan 1.3 and Khronos validation layers"]
 fn present_readback_and_resize_with_sync_validation() {
+    present_readback_and_resize(true);
+}
+
+/// The path of Android 13 drivers without `VK_EXT_swapchain_maintenance1`:
+/// present semaphores are reused per image and retired swapchains wait for
+/// the present queue. Synchronization validation must stay silent.
+#[test]
+#[ignore = "requires an unobscured 24-bit X11 test display, Vulkan 1.3 and Khronos validation layers"]
+fn present_without_presentation_fences_with_sync_validation() {
+    present_readback_and_resize(false);
+}
+
+fn present_readback_and_resize(present_fences: bool) {
     use crate::theme::{Brightness, Surfaces, Theme};
 
     let dark = Theme::default().resolve(Brightness::Dark).surfaces;
     let light = Theme::default().resolve(Brightness::Light).surfaces;
     let window = TestWindow::new();
-    let owner = InstanceOwner::new(khr::xlib_surface::NAME).unwrap();
+    let owner =
+        InstanceOwner::with_present_fences(khr::xlib_surface::NAME, present_fences).unwrap();
     let issues = AtomicUsize::new(0);
     let debug = ext::debug_utils::Instance::new(&owner.entry, &owner.instance);
     let info = vk::DebugUtilsMessengerCreateInfoEXT::default()
@@ -185,7 +199,13 @@ fn present_readback_and_resize_with_sync_validation() {
         .user_data((&raw const issues).cast_mut().cast());
     let messenger = unsafe { debug.create_debug_utils_messenger(&info, None) }.unwrap();
     let mut renderer = Renderer::new(window.surface(owner.clone()), size(80, 64), None).unwrap();
-    eprintln!("WSI device: {}", renderer.ctx.name);
+    eprintln!(
+        "WSI device: {} (presentation fences: {})",
+        renderer.ctx.name, renderer.ctx.present_fences
+    );
+    if !present_fences {
+        assert!(!renderer.ctx.present_fences);
+    }
     for (round, (w, h)) in [(80, 64), (120, 72), (192, 96)].into_iter().enumerate() {
         if round > 0 {
             unsafe {
