@@ -1,7 +1,9 @@
 use std::os::unix::fs::PermissionsExt;
 
-use sbm_parser::service::{ServiceAction, ServiceManagerType, ServiceState};
-use sbm_virt::model::{GuestState, PowerAction};
+use sbm_parser::{
+    libvirt::{GuestState, PowerAction},
+    service::{ServiceAction, ServiceManagerType, ServiceScope, ServiceState},
+};
 
 use super::*;
 use crate::services::{
@@ -20,20 +22,32 @@ async fn openssh_server_admin_reads_status_lists_services_and_guests_and_runs_co
     let f = OpenSsh::new().await;
     f.certificate("127.0.0.1", "-1h:+1h", true, &[]);
     let dir = f.keys.path();
-    // A fake OpenRC on PATH: detection and listing need only these commands.
+    // A fake Dinit user instance: `dinitctl` on PATH, a control socket where
+    // detection looks for one, and service descriptions in the user catalog
+    // with a boot service whose `waits-for.d` makes enable/disable available.
     let bin = dir.join("bin");
     fs::create_dir(&bin).unwrap();
-    let log = dir.join("rc-service.log");
+    let runtime = dir.join("runtime");
+    fs::create_dir(&runtime).unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(runtime.join("dinitctl")).unwrap();
+    let catalog = dir.join("config/dinit.d");
+    fs::create_dir_all(catalog.join("boot.d")).unwrap();
+    fs::write(catalog.join("boot"), "type = internal\nwaits-for.d = boot.d\n").unwrap();
+    fs::write(catalog.join("fixture-web"), "type = process\ncommand = /bin/true\n").unwrap();
+    fs::write(catalog.join("fixture-db"), "type = process\ncommand = /bin/true\n").unwrap();
+    std::os::unix::fs::symlink("../fixture-web", catalog.join("boot.d/fixture-web")).unwrap();
+    let log = dir.join("dinitctl.log");
     executable(
-        &bin.join("rc-status"),
-        "printf ' fixture-web  [  started  ]\\n fixture-db [ stopped ]\\n'",
-    );
-    executable(&bin.join("rc-update"), "printf ' fixture-web | default\\n'");
-    executable(
-        &bin.join("rc-service"),
+        &bin.join("dinitctl"),
         &format!(
-            "printf '%s\\n' \"$*\" >> {}\n[ \"$1\" = fixture-db ] && {{ echo 'fixture-db: failed to start' >&2; exit 3; }}\nexit 0",
-            sbm_parser::script::shell_quote_unix(log.to_str().unwrap())
+            r#"case "$1 $2" in
+  "-s list") echo 'dinitctl: connecting to socket /run/dinitctl: No such file or directory' >&2; exit 1 ;;
+  "-u list") printf '[[+]     ] boot\n[{{+}}     ] fixture-web (pid: 4242)\n' ;;
+  *) printf '%s\n' "$*" >> {log}
+     [ "$3" = fixture-db ] && {{ echo 'dinitctl: service fixture-db failed to start' >&2; exit 1; }}
+     exit 0 ;;
+esac"#,
+            log = sbm_parser::script::shell_quote_unix(log.to_str().unwrap())
         ),
     );
     // A fake virsh answering the overview script's five calls for one guest.
@@ -57,8 +71,10 @@ esac"#,
     fs::write(
         &script,
         format!(
-            "PATH={}:$PATH; export PATH\nexec sh -c \"$SSH_ORIGINAL_COMMAND\"\n",
-            sbm_parser::script::shell_quote_unix(bin.to_str().unwrap())
+            "PATH={}:$PATH XDG_RUNTIME_DIR={} XDG_CONFIG_HOME={}; export PATH XDG_RUNTIME_DIR XDG_CONFIG_HOME\nexec sh -c \"$SSH_ORIGINAL_COMMAND\"\n",
+            sbm_parser::script::shell_quote_unix(bin.to_str().unwrap()),
+            sbm_parser::script::shell_quote_unix(runtime.to_str().unwrap()),
+            sbm_parser::script::shell_quote_unix(dir.join("config").to_str().unwrap()),
         ),
     )
     .unwrap();
@@ -81,17 +97,20 @@ esac"#,
     };
     let peer = f.serve();
 
-    let Ok(Outcome::Status(status)) = run(Request::Status).await else {
-        panic!("status reading failed");
+    let status = match run(Request::Status).await {
+        Ok(Outcome::Status(status)) => status,
+        other => panic!("status reading failed: {other:?}"),
     };
     assert!(status.cores > 0);
     assert!(status.memory.is_some_and(|(used, total)| used <= total));
     assert!(status.cpu_percent_since_boot().is_some());
 
-    let Ok(Outcome::Services(services)) = run(Request::Services).await else {
+    let Ok(Outcome::Services(services)) = run(Request::Services(None)).await else {
         panic!("service listing failed");
     };
-    assert_eq!(services.manager, ServiceManagerType::Openrc);
+    assert_eq!(services.manager.kind, ServiceManagerType::Dinit);
+    // The system daemon is not running: a notice, not a failure.
+    assert!(services.listing.notice.is_some());
     let unit = |name: &str| {
         services
             .listing
@@ -102,6 +121,7 @@ esac"#,
             .unwrap()
     };
     let web = unit("fixture-web");
+    assert_eq!(web.scope, ServiceScope::User);
     assert_eq!(web.state, ServiceState::Running);
     assert_eq!(
         web.actions,
@@ -111,12 +131,14 @@ esac"#,
             ServiceAction::Disable
         ]
     );
+    // Described but not loaded: stopped, and not registered at boot.
     let db = unit("fixture-db");
     assert_eq!(db.state, ServiceState::Stopped);
+    assert!(db.actions.contains(&ServiceAction::Enable));
 
     // An action the unit does not offer never reaches the server.
     let refused = run(Request::ServiceAction(
-        ServiceManagerType::Openrc,
+        ServiceManagerType::Dinit,
         Box::new(web.clone()),
         ServiceAction::Start,
     ))
@@ -125,7 +147,7 @@ esac"#,
     assert!(!log.exists());
 
     let done = run(Request::ServiceAction(
-        ServiceManagerType::Openrc,
+        ServiceManagerType::Dinit,
         Box::new(web),
         ServiceAction::Restart,
     ))
@@ -138,17 +160,17 @@ esac"#,
         ))
     );
     let failed = run(Request::ServiceAction(
-        ServiceManagerType::Openrc,
+        ServiceManagerType::Dinit,
         Box::new(db),
         ServiceAction::Start,
     ))
     .await
     .unwrap_err();
-    assert!(failed.contains("status 3") && failed.contains("failed to start"));
-    // Each confirmed action ran exactly once, all on one connection.
+    assert!(failed.contains("status 1") && failed.contains("failed to start"));
+    // Each confirmed action ran exactly once, unwrapped (user scope).
     assert_eq!(
         fs::read_to_string(&log).unwrap(),
-        "fixture-web restart\nfixture-db start\n"
+        "-u restart fixture-web\n-u start fixture-db\n"
     );
 
     let Ok(Outcome::Guests(guests)) = run(Request::Guests).await else {

@@ -6,8 +6,10 @@
 
 use ruserbox_ssh::{ConnectionPolicy, ConnectionRoute, ExecError, Login};
 
-use sbm_parser::service::{ServiceAction, ServiceManagerType, ServiceUnit};
-use sbm_virt::model::{Guest, PowerAction};
+use sbm_parser::{
+    libvirt::{Guest, PowerAction},
+    service::{DetectedManager, ServiceAction, ServiceManagerType, ServiceUnit},
+};
 
 use super::{
     admin::{self, Services, StatusSummary},
@@ -21,7 +23,8 @@ pub enum Request {
     /// Explicit, user-confirmed termination of one named session.
     ZellijTerminate(Binary, String),
     Status,
-    Services,
+    /// The service listing, of the given manager when the machine offers it.
+    Services(Option<DetectedManager>),
     /// Explicit, user-confirmed action on one service unit.
     ServiceAction(ServiceManagerType, Box<ServiceUnit>, ServiceAction),
     Guests,
@@ -86,9 +89,9 @@ pub async fn run(
                 .map_err(exec_error)?;
             admin::parse_status_output(&output).map(|summary| Outcome::Status(Box::new(summary)))
         }
-        Request::Services => pool
+        Request::Services(preferred) => pool
             .execute_batch(login, route, policy, async |batch| {
-                admin::list_services(batch).await
+                admin::list_services(batch, preferred.as_ref()).await
             })
             .await
             .map_err(exec_error)?

@@ -16,7 +16,6 @@ ruserbox-ssh = { path = "../crates/ssh" }
 ruserbox-storage = { path = "../crates/storage" }
 ruserbox-terminal = { path = "../crates/terminal" }
 sbm_parser = { path = "../crates/sbm_parser" }
-sbm_virt = { path = "../crates/sbm_virt" }
 tokio = { version = "1", features = ["macros", "sync", "time"] }
 
 [target.'cfg(target_os = "android")'.dependencies]

@@ -23,6 +23,6 @@ This policy covers the repository's Android app, Linux Monitor service and share
 
 Out of scope:
 
-- vulnerabilities in the servers you manage, or in third-party software the app talks to (OpenSSH, Docker, libvirt, Proxmox VE, a BMC);
+- vulnerabilities in the servers you manage, or in third-party software the app talks to (OpenSSH, libvirt, the service managers);
 - dependencies with a published advisory that do not affect RUSerBox. Report those upstream; Dependabot tracks them here;
 - attacks that need an already unlocked device or an already compromised server account.

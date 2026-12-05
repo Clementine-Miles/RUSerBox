@@ -11,11 +11,9 @@ regex = "1.10"
 roxmltree = "0.21"
 # Custom commands travel base64-encoded (script::install_custom_cmds_script)
 base64 = "0.23"
-# The monitor agent's release versions (monitor_agent)
-semver = "1.0"
 
 [dev-dependencies]
 # .env loading for the opt-in SSH e2e test (tests/ssh_e2e.rs)
 dotenvy = "0.15"
-# Throwaway directories for the shell tests (tests/files_compat.rs)
+# Throwaway roots for the container-detection tests (tests/libvirt_compat.rs)
 tempfile = "3.27.0"

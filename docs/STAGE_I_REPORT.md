@@ -132,3 +132,116 @@ ANDROID_HOME=… JAVA_HOME=… CARGO_PROFILE_DEV_DEBUG=0 scripts/build-native-ap
 RUSERBOX_GLSLC=$NDK/shader-tools/linux-x86_64/glslc ANDROID_NDK_HOME=$NDK \
   cargo ndk -t arm64-v8a --platform 33 build --locked --release --manifest-path app/Cargo.toml --lib
 ```
+
+## 2. Phase II: backend pruning and service management
+
+### Removed
+
+| Removed | What it was |
+| --- | --- |
+| `crates/sbm_redfish` | Redfish/BMC HTTPS client (reqwest, x509-cert); no UI used it |
+| `crates/sbm_virt` | libvirt command layer and the Proxmox VE HTTP client; the app used only the guest overview and power actions |
+| `sbm_parser` modules `bench`, `container`, `container_backup`, `cron`, `exec_session`, `files`, `iperf`, `monitor_agent`, `shares`, `snippet`, `users`, `firewall` | Generators/parsers with no caller in the native app |
+| procd backend, `journalctl`/`logread` log parsing, unit status/definition/log command helpers | procd is out of scope; the app never ran the log helpers |
+| 146 Proxmox/BMC/Redfish/procd strings in each of the 17 `assets/locales` catalogs | Source catalogs only; nothing reads or packages them |
+| `semver` dependency of `sbm_parser`, `sbm_virt` dependency of the app | No longer used |
+
+The diff removes 84,742 lines and adds 2,514. Windows remains only as an
+inert `SystemType` value that is never sent a command, so a stored profile
+keeps its meaning; the client already refused to connect to such profiles.
+
+### Service management (`sbm_parser::service`)
+
+One model for every backend: `ServiceUnit` (identity = scope + full name,
+display name, normalized `ServiceState`, startup registration, the s6/s6-rc
+control location, offered `ServiceAction`s), `ServiceListing` (units, a
+notice when part of the listing is unavailable, the manager's detail), and
+`ServiceLoadError` for a listing that failed.
+
+- **Detection is capability-based** (`DETECT_SCRIPT`): systemd needs
+  `/run/systemd/system`; OpenRC its runtime directory; Dinit a control
+  socket (system, or the account's own); s6 a scan directory holding the
+  `.s6-svscan` control directory, found from a running `s6-svscan`'s working
+  directory or the usual locations; s6-rc a live directory with
+  `servicedirs`. Every usable manager is reported. The default follows PID 1,
+  then the order systemd, Dinit, s6-rc, OpenRC, s6; the page offers the
+  others and keeps the person's choice (`Request::Services(Some(manager))`).
+  runit and launchd are named as unsupported.
+- **Dinit**: system (`dinitctl -s`) and user (`dinitctl -u`) scopes, listed
+  from `dinitctl list` merged with the service-description directories (only
+  loaded services appear in `list`; templates are skipped). A user daemon
+  that is absent is a notice. Enable/disable is offered only when the `boot`
+  service declares `waits-for.d`, which `dinitctl enable` edits.
+- **s6**: per scan directory, `s6-svstat -o up,wantedup,normallyup,pid,
+  exitcode,signal`; wanted-up-but-down after an exit or signal is failed.
+  Start/stop/restart only (`s6-svc -u|-d|-r`, restart only when running).
+- **s6-rc**: longruns and oneshots of the live database minus internal
+  `s6rc-*` services; start/stop by `s6-rc -u|-d change`; restart only for a
+  running longrun (`s6-svc -r` on its live service directory) because
+  `-d change` would also stop dependents.
+- **systemd, OpenRC**: unchanged parsers. OpenRC's disable was wrong at
+  baseline: `rc-update --all delete` exits non-zero for every runlevel that
+  does not hold the service, so a successful disable was reported as a
+  failure. It now deletes from each runlevel that holds it. The real OpenRC
+  test found this.
+- **Privilege**: `needs_root` per unit; user-scope systemd and Dinit units
+  are never wrapped. Root actions use `as_root` (`sudo -n`, never a prompt);
+  listings that only root can read on some machines use `prefer_root`, which
+  falls back to the account. Actions run once; the app never repeats one
+  whose outcome is unknown (`ExecError::Unconfirmed`).
+
+### libvirt (`sbm_parser::libvirt`)
+
+Rewritten from the parts of `sbm_virt` the app used: explicit connection URI
+(the app uses `qemu:///system`, over the existing SSH connection), one
+overview round trip (version, `list --uuid --name`, autostart and persistent
+sets, `domstats --raw`), UUID identity, integer `virDomainState`/reason
+mapping (crashed and pmsuspended handled), offered power actions per state,
+a destroy-then-start plan for a crashed guest, and classified errors
+(`NotInstalled`, `PermissionDenied`, `ConnectFailed`, `DomainNotFound`,
+`InvalidState`, `Command`, `Malformed`). Every `virsh` call's section ends
+with its exit status, so a failed call is never read as an empty list.
+Domain arguments are quoted and passed with `--domain`.
+
+The container check in `probe_script` now takes a filesystem root: tests
+point it at a temporary directory, so the result no longer depends on
+`/.dockerenv` or `/run/systemd/container` of the machine running the tests.
+The baseline failure `probe_finds_pve_and_containers` is gone with the code
+it tested; `container_detection_reads_only_the_given_root` covers the
+replacement.
+
+### Verification
+
+| Check | Result |
+| --- | --- |
+| `tini -s -- cargo test --locked --workspace --no-fail-fast` | 464 passed, 0 failed, 35 ignored |
+| `cargo clippy --locked --workspace --all-targets` | clean |
+| `scripts/build-native-apk.sh check` (Android clippy) | clean, 45 s incremental |
+| `init_backends` (real Dinit 0.19 system+user, s6 2.13, s6-rc 0.5, OpenRC; Alpine 3.22 root via chroot) | 3 passed |
+| `libvirt_driver` (real virsh/libvirt 10.0.0, test driver) | 3 passed |
+| OpenSSH integration (`openssh` ignored tests, real sshd) | 18 passed; the Zellij test was not run (no Zellij binary) |
+
+The admin OpenSSH test now drives a Dinit user instance (fake `dinitctl`
+behind a real control socket) and a fake `virsh` through real sshd: listing,
+refusal of an action not offered, a confirmed restart, a reported failure,
+and the guest power plan.
+
+Not verified: systemd service actions on a real systemd machine (no systemd
+PID 1 here; the systemd parsers are tested on captured output), libvirt
+against a real `qemu:///system` daemon, and anything on a device.
+
+### Dependencies after Phase II (`scripts/measure-deps.sh`)
+
+| Measure | Baseline | Phase II |
+| --- | --- | --- |
+| Workspace members | 12 | 10 |
+| `Cargo.lock` packages | 474 | 429 |
+| Workspace normal+build closure (host) | 351 | 309 |
+| Android app normal closure | 381 | 340 |
+| Android app normal+build closure | 389 | 349 |
+| Monitor normal closure | 105 | 104 |
+| Android feature-closure lines | 1,767 | 1,580 |
+| Android closure contains reqwest / x509-cert / tokio-tungstenite / sbm_redfish / sbm_virt | yes | no |
+
+`hyper`, `webpki-roots` and `rustls` remain in the Android closure for the
+Monitor client.

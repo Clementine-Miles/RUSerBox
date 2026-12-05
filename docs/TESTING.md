@@ -18,6 +18,9 @@ RUSERBOX_GLSLC=/path/to/glslc RUSERBOX_SPIRV_VAL=/path/to/spirv-val \
 RUSERBOX_FOOT_ARCHIVE=/path/to/foot_1.28.0.orig.tar.xz \
   cargo test --locked -p ruserbox-terminal --test foot_parser -- --ignored --nocapture
 cargo test --locked -p server_box_monitor
+cargo test --locked -p sbm_parser --test libvirt_driver -- --ignored
+sudo RUSERBOX_INIT_ROOT=/path/to/alpine-root \
+  cargo test --locked -p sbm_parser --test init_backends -- --ignored --test-threads=1
 scripts/build-native-apk.sh check
 scripts/build-native-apk.sh debug
 ```
@@ -28,8 +31,37 @@ is `17621ad2e38a83688202117599857212a65434ae0562752a38167537a6c35cbd`.
 The Conduit design reference is `9cd2ff9174e4ee8e9f0679d1da6aa4aa0edcf742`.
 [foot](https://codeberg.org/dnkl/foot) · [Conduit](https://github.com/gwitko/Conduit/tree/9cd2ff9174e4ee8e9f0679d1da6aa4aa0edcf742)
 
+OpenSSH tests need sshd's privilege-separation directory (`/run/sshd`); a
+fresh container may lack it.
+
+### Service managers and libvirt against the real programs
+
+`libvirt_driver` runs the generated `virsh` scripts against libvirt's
+built-in test driver (`test:///…/tests/fixtures/libvirt/node.xml`): real
+libvirt API code, an in-memory hypervisor, no daemon. Each `virsh` process
+starts from the file, so actions are checked by their own exit status and
+classified error. It needs `virsh` (libvirt-clients).
+
+`init_backends` runs Dinit (system and user daemons), s6, s6-rc and OpenRC in
+a Linux root through `chroot` and drives them only with the generated
+detection, listing and action commands. It needs root. An Alpine root with
+the managers installed is enough:
+
+```sh
+apk.static -X https://dl-cdn.alpinelinux.org/alpine/v3.22/main \
+  -U --initdb --keys-dir /path/to/alpine-keys -p /path/to/alpine-root \
+  add alpine-base dinit s6 s6-rc openrc
+```
+
+The tests create services named `rbx-*` and remove them and their daemons on
+exit. `/proc` is not mounted in the root, so detection there falls back to
+the fixed scan-directory list, as it would on a machine whose `/proc` hides
+other users' processes.
+
 ## Recorded results
 
+- Stage I: see [STAGE_I_REPORT.md](STAGE_I_REPORT.md) for the baseline and
+  each phase's results.
 - The V10 completion head (`163d76b` plus its report) passed 1,514 workspace
   tests with 36 ignored by default. `sbm_virt`'s
   `probe_finds_pve_and_containers` fails only where `/run/systemd/container`

@@ -13,15 +13,11 @@ use sbm_parser::{
     ServerStatus, SystemType,
     output::CommandOutput,
     script::{parse_script_output, shell_quote_unix, status_program, sudo_password_rejected},
+    libvirt::{self, Guest, PowerAction, VirtError},
     service::{
-        self, ServiceAction, ServiceListing, ServiceManagerType, ServiceUnit, listing_commands,
-        parse_listing, parse_probe,
+        self, DetectedManager, ServiceAction, ServiceListing, ServiceManagerType, ServiceUnit,
+        listing_commands, parse_listing, parse_probe,
     },
-};
-
-use sbm_virt::{
-    libvirt::{self, VirtError, host as virt_host},
-    model::{Guest, PowerAction},
 };
 
 use super::connections::Batch;
@@ -136,13 +132,22 @@ pub fn parse_status_output(output: &ExecOutput) -> Result<StatusSummary, String>
 /// A machine's services as its manager reports them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Services {
-    pub manager: ServiceManagerType,
+    /// The manager this listing came from.
+    pub manager: DetectedManager,
+    /// Every manager the machine offers; more than one lets the person choose.
+    pub available: Vec<DetectedManager>,
     pub description: String,
     pub listing: ServiceListing,
 }
 
-/// Detect the service manager, then read its listing, on one connection.
-pub async fn list_services(batch: &Batch) -> Result<Result<Services, String>, ExecError> {
+const SUPPORTED: &str = "systemd, OpenRC, Dinit, s6 or s6-rc";
+
+/// Detect the service managers, then read the listing of `preferred` when
+/// the machine offers it, else of the default one, on one connection.
+pub async fn list_services(
+    batch: &Batch,
+    preferred: Option<&DetectedManager>,
+) -> Result<Result<Services, String>, ExecError> {
     let detect = batch
         .execute(&format!(
             "sh -c {}",
@@ -150,24 +155,36 @@ pub async fn list_services(batch: &Batch) -> Result<Result<Services, String>, Ex
         ))
         .await?;
     let probe = parse_probe(&String::from_utf8_lossy(&detect.stdout));
-    let Some(manager) = probe.manager_type else {
-        let found = probe.description();
-        return Ok(Err(if found.is_empty() {
-            "No supported service manager was found (systemd, OpenRC or procd)".into()
-        } else {
-            format!("{found} is not a supported service manager (systemd, OpenRC or procd)")
-        }));
+    let manager = match preferred.filter(|wanted| probe.available.contains(wanted)) {
+        Some(wanted) => wanted.clone(),
+        None => match probe.select(None) {
+            Some(found) => found.clone(),
+            None => {
+                return Ok(Err(if probe.unsupported.is_empty() {
+                    format!("No supported service manager was found ({SUPPORTED})")
+                } else {
+                    format!(
+                        "{} is not a supported service manager ({SUPPORTED})",
+                        probe.unsupported.join(", ")
+                    )
+                }));
+            }
+        },
     };
     let mut outputs = HashMap::new();
-    for (name, command) in listing_commands(manager) {
-        let Some(command) = command else { continue };
+    for (name, command) in listing_commands(&manager) {
         let output = batch.execute(&command).await?;
         outputs.insert(name.to_owned(), command_output(output));
     }
-    Ok(parse_listing(manager, &outputs)
+    let description = match &manager.location {
+        Some(location) => format!("{} at {location}", probe.description()),
+        None => probe.description(),
+    };
+    Ok(parse_listing(&manager, &outputs)
         .map(|listing| Services {
             manager,
-            description: probe.description(),
+            available: probe.available.clone(),
+            description,
             listing,
         })
         .map_err(|error| format!("Could not read the service list: {error}")))
@@ -180,21 +197,22 @@ pub fn action_command(
     unit: &ServiceUnit,
     action: ServiceAction,
 ) -> Result<String, String> {
-    if !unit.actions.contains(&action) {
-        return Err(format!(
+    let refused = || {
+        format!(
             "{} is not offered for {} in its current state",
             action.as_str(),
             unit.full_name
-        ));
+        )
+    };
+    if !unit.actions.contains(&action) {
+        return Err(refused());
     }
-    let command = manager.command_for(unit, action);
-    if !manager.needs_root(unit) {
-        return Ok(command);
-    }
-    let quoted = shell_quote_unix(&command);
-    let program =
-        format!("if [ \"$(id -u)\" = 0 ]; then sh -c {quoted}; else sudo -n sh -c {quoted}; fi");
-    Ok(format!("sh -c {}", shell_quote_unix(&program)))
+    let command = manager.command_for(unit, action).ok_or_else(refused)?;
+    Ok(if manager.needs_root(unit) {
+        service::as_root(&command)
+    } else {
+        command
+    })
 }
 
 pub fn action_result(output: &ExecOutput) -> Result<(), String> {
@@ -218,21 +236,22 @@ pub fn action_result(output: &ExecOutput) -> Result<(), String> {
 
 /// The libvirt guests this account can manage (`qemu:///system`).
 pub fn guests_command() -> String {
-    format!("sh -c {}", shell_quote_unix(&libvirt::overview_script()))
+    format!(
+        "sh -c {}",
+        shell_quote_unix(&libvirt::overview_script(libvirt::SYSTEM_URI))
+    )
 }
 
 pub fn parse_guests(output: &ExecOutput) -> Result<Vec<Guest>, String> {
-    let overview = libvirt::parse_overview(&String::from_utf8_lossy(&output.stdout))
-        .map_err(|error| virt_message(&error))?;
-    let mut guests: Vec<Guest> = overview.domains.iter().map(virt_host::guest_of).collect();
-    guests.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(guests)
+    libvirt::parse_overview(&String::from_utf8_lossy(&output.stdout))
+        .map(|overview| libvirt::guests(&overview))
+        .map_err(|error| virt_message(&error))
 }
 
 /// The `virsh` scripts for one confirmed power action, in order. A crashed
 /// guest is destroyed before it starts.
 pub fn power_scripts(guest: &Guest, action: PowerAction) -> Result<Vec<(bool, String)>, String> {
-    let plan = virt_host::power_plan(guest, action).ok_or_else(|| {
+    let plan = libvirt::power_plan(guest, action).ok_or_else(|| {
         format!(
             "{action:?} is not offered for {} in its current state",
             guest.name
@@ -245,7 +264,7 @@ pub fn power_scripts(guest: &Guest, action: PowerAction) -> Result<Vec<(bool, St
         .map(|(index, step)| {
             // Only a preparatory destroy may find the guest already gone.
             let tolerate_stopped = index < last;
-            let script = libvirt::action_script(step, &guest.id);
+            let script = libvirt::action_script(libvirt::SYSTEM_URI, step, &guest.id);
             (
                 tolerate_stopped,
                 format!("sh -c {}", shell_quote_unix(&script)),
@@ -341,17 +360,12 @@ mod tests {
         let mut guest = Guest {
             id: "8f1c-uuid".into(),
             name: "web".into(),
-            kind: sbm_virt::model::GuestKind::Qemu,
-            state: sbm_virt::model::GuestState::Stopped,
+            state: libvirt::GuestState::Stopped,
             state_reason: Some("crashed".into()),
-            vmid: None,
-            node: None,
             vcpu: None,
             mem_bytes: None,
-            uptime: None,
-            tags: Vec::new(),
-            template: false,
-            autostart: None,
+            autostart: false,
+            persistent: true,
             actions: [PowerAction::Start, PowerAction::ForceStop].into(),
         };
         let scripts = power_scripts(&guest, PowerAction::Start).unwrap();
