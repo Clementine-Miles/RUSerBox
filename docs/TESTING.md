@@ -30,6 +30,12 @@ The Conduit design reference is `9cd2ff9174e4ee8e9f0679d1da6aa4aa0edcf742`.
 
 ## Recorded results
 
+- The V10 completion head (`163d76b` plus its report) passed 1,514 workspace
+  tests with 36 ignored by default. `sbm_virt`'s
+  `probe_finds_pve_and_containers` fails only where `/run/systemd/container`
+  exists, as in Docker build containers. Workspace and Android `arm64-v8a`
+  clippy were clean, and 18 OpenSSH tests passed. No device run was made. See
+  [V10_COMPLETION_REPORT.md](V10_COMPLETION_REPORT.md).
 - The integrated native checkpoint `723b2d81` passed 1,485 workspace tests,
   with 34 ignored by default. Separate runs passed the OpenSSH, foot and Linux
   Vulkan checks. The Vulkan run checked rendered pixels and presentation
