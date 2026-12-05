@@ -13,6 +13,8 @@ mod platform {
     pub mod display;
     #[cfg(target_os = "android")]
     pub mod fonts;
+    #[cfg(target_os = "android")]
+    pub mod foreground;
     pub mod ime;
     #[cfg(target_os = "android")]
     pub mod jni_activity;

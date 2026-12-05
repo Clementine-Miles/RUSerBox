@@ -3,13 +3,10 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use ruserbox_ssh::{
-    ConnectionFactory, ConnectionPolicy, ConnectionRoute, Login, PtyRequest, PtySize, SessionSlot,
+    CancellationToken, ConnectionFactory, ConnectionPolicy, ConnectionRoute, Login, PtyRequest,
+    PtySize, SessionSlot,
 };
-use tokio::{
-    runtime::Handle,
-    sync::{oneshot, watch},
-    task::JoinHandle,
-};
+use tokio::{runtime::Handle, sync::watch, task::JoinHandle};
 
 use super::{
     terminal::{TerminalControl, TerminalTask},
@@ -83,17 +80,17 @@ pub enum TabState {
 }
 
 struct Tab {
-    stop: Option<oneshot::Sender<()>>,
+    stop: CancellationToken,
+    #[cfg(target_os = "android")]
+    finished: CancellationToken,
     connection: watch::Receiver<ruserbox_ssh::State>,
     state: watch::Receiver<TabState>,
     task: JoinHandle<()>,
 }
 
 impl Tab {
-    fn disconnect(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
+    fn disconnect(&self) {
+        self.stop.cancel();
     }
 }
 
@@ -137,18 +134,27 @@ impl Workspace {
             .checked_add(1)
             .expect("workspace IDs exhausted");
 
-        let (disconnect, stop) = oneshot::channel();
+        let stop = CancellationToken::new();
+        let disconnect = stop.clone();
+        #[cfg(target_os = "android")]
+        let finished = CancellationToken::new();
+        #[cfg(target_os = "android")]
+        let completion = finished.clone().drop_guard();
         let (publish, state) = watch::channel(TabState::Opening);
         let slot = SessionSlot::default();
         let connection = slot.subscribe();
         let factory = self.factory.clone();
-        let task = self
-            .runtime
-            .spawn(run_tab(factory, slot, request, stop, publish));
+        let task = self.runtime.spawn(async move {
+            #[cfg(target_os = "android")]
+            let _completion = completion;
+            run_tab(factory, slot, request, stop, publish).await;
+        });
         self.tabs.insert(
             id,
             Tab {
-                stop: Some(disconnect),
+                stop: disconnect,
+                #[cfg(target_os = "android")]
+                finished,
                 connection,
                 state,
                 task,
@@ -182,6 +188,21 @@ impl Workspace {
         self.tabs.get(&id).map(|tab| tab.state.clone())
     }
 
+    #[cfg(target_os = "android")]
+    pub(super) fn background_tokens(
+        &self,
+        id: TabId,
+    ) -> Option<(CancellationToken, CancellationToken)> {
+        let tab = self.tabs.get(&id)?;
+        let state = tab.state.borrow();
+        let TabState::Terminal(control) = &*state else {
+            return None;
+        };
+        (control.subscribe().borrow().phase == super::terminal::Phase::Connected
+            && !tab.stop.is_cancelled())
+        .then(|| (tab.stop.clone(), tab.finished.clone()))
+    }
+
     /// Read the visible tab only. Inactive terminals keep consuming ordered output.
     pub fn focused_terminal(&self) -> Option<Arc<TerminalControl>> {
         let tab = self.tabs.get(&self.focused?)?;
@@ -193,7 +214,7 @@ impl Workspace {
 
     /// Closes SSH while keeping the local tab and its final snapshot.
     pub fn disconnect(&mut self, id: TabId) -> bool {
-        let Some(tab) = self.tabs.get_mut(&id) else {
+        let Some(tab) = self.tabs.get(&id) else {
             return false;
         };
         tab.disconnect();
@@ -203,7 +224,7 @@ impl Workspace {
     /// Removes the local tab and detaches its connection. The remote Zellij
     /// session is owned by the server and can subsequently be attached again.
     pub fn close(&mut self, id: TabId) -> bool {
-        let Some(mut tab) = self.tabs.remove(&id) else {
+        let Some(tab) = self.tabs.remove(&id) else {
             return false;
         };
         tab.disconnect();
@@ -222,16 +243,24 @@ impl Workspace {
     }
 }
 
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        for tab in self.tabs.values() {
+            tab.disconnect();
+        }
+    }
+}
+
 async fn run_tab(
     factory: Arc<ConnectionFactory>,
     slot: SessionSlot,
     request: OpenTab,
-    mut stop: oneshot::Receiver<()>,
+    stop: CancellationToken,
     publish: watch::Sender<TabState>,
 ) {
     let opened = tokio::select! {
         biased;
-        _ = &mut stop => {
+        () = stop.cancelled() => {
             publish.send_replace(TabState::Cancelled);
             return;
         }
@@ -240,11 +269,7 @@ async fn run_tab(
     match opened {
         Ok((task, control)) => {
             publish.send_replace(TabState::Terminal(Arc::new(control)));
-            let _ = task
-                .run_until_disconnect(async {
-                    let _ = stop.await;
-                })
-                .await;
+            let _ = task.run_until_disconnect(stop.cancelled()).await;
         }
         Err(error) => {
             publish.send_replace(TabState::Failed(error));

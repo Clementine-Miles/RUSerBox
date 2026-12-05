@@ -45,6 +45,14 @@ public final class NativeClientActivity extends NativeActivity {
         systemUi.update(id, lightBackground, interceptBack);
     }
 
+    public void startNativeForeground(long id, int kind) {
+        runOnUiThread(() -> RemoteOperationsService.request(this, id, kind, resumed));
+    }
+
+    public static void retireNativeForeground(long id) {
+        RemoteOperationsService.release(id);
+    }
+
     public void setNativeContentProtected(boolean protect) {
         runOnUiThread(() -> {
             if (isDestroyed()) {

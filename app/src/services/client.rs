@@ -21,6 +21,7 @@ use crate::theme::Theme;
 
 mod backup;
 mod files;
+mod foreground;
 mod lifecycle;
 mod storage;
 
@@ -73,6 +74,7 @@ pub(crate) struct Client {
     restored_theme: Option<Theme>,
     workspace: Option<Workspace>,
     tabs: BTreeMap<TabId, Tab>,
+    background_terminal: Option<foreground::BackgroundTerminal>,
     viewport: Option<PtySize>,
     observer: Option<Focus>,
     pub key_modifiers: KeyModifiers,
@@ -165,6 +167,7 @@ impl Client {
             restored_theme: None,
             workspace: None,
             tabs: BTreeMap::new(),
+            background_terminal: None,
             observer: None,
             key_modifiers: KeyModifiers::default(),
             observing: false,

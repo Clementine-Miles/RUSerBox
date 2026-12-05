@@ -18,7 +18,10 @@ use tokio::{
 
 use crate::{
     DocumentPicker, SafError,
-    platform::saf::{DocumentIo, valid_filename},
+    platform::{
+        foreground::{self, Kind, Lease, Status},
+        saf::{DocumentIo, valid_filename},
+    },
 };
 
 const MAX_PATH_BYTES: usize = 4096;
@@ -102,13 +105,20 @@ enum Operation {
 struct Request {
     operation: Operation,
     cancel: CancellationToken,
+    transfer_finished: Option<CancellationToken>,
+}
+
+struct Pending {
+    cancel: CancellationToken,
+    transfer_finished: Option<CancellationToken>,
 }
 
 pub(crate) struct FileWorkspace {
     state: watch::Receiver<View>,
     requests: mpsc::Sender<Request>,
     shutdown: CancellationToken,
-    pending: Option<CancellationToken>,
+    pending: Option<Pending>,
+    background: Option<Lease>,
     worker: Option<JoinHandle<()>>,
     sender_closed: bool,
 }
@@ -169,12 +179,14 @@ impl FileWorkspace {
             requests,
             shutdown,
             pending: None,
+            background: None,
             worker,
             sender_closed: false,
         }
     }
 
     pub(crate) fn refresh(&mut self) -> bool {
+        let background = self.background.as_mut().is_some_and(Lease::changed);
         // The last publication can be unread when the sender exits.
         match self.state.has_changed() {
             Ok(true) => {
@@ -189,7 +201,7 @@ impl FileWorkspace {
                 self.pending = None;
                 true
             }
-            _ => false,
+            _ => background,
         }
     }
 
@@ -212,11 +224,63 @@ impl FileWorkspace {
     }
 
     pub(crate) fn cancel(&self) {
-        if let Some(token) = &self.pending {
-            token.cancel();
+        if let Some(pending) = &self.pending {
+            pending.cancel.cancel();
         } else {
             self.shutdown.cancel();
         }
+    }
+
+    pub(crate) fn can_background_transfer(&self) -> bool {
+        // A background service cannot launch a SAF picker. Only transfer
+        // phases with an already granted document descriptor are eligible.
+        matches!(
+            self.state.borrow().phase,
+            Phase::Uploading | Phase::SaveDocument
+        ) && self.pending.as_ref().is_some_and(|pending| {
+            !pending.cancel.is_cancelled() && pending.transfer_finished.is_some()
+        })
+    }
+
+    pub(crate) fn start_background_transfer(
+        &mut self,
+        app: &AndroidApp,
+        runtime: &Handle,
+    ) -> Result<(), foreground::Error> {
+        if !self.can_background_transfer() {
+            return Err(foreground::Error::OperationEnded);
+        }
+        if self
+            .background
+            .as_ref()
+            .is_some_and(|lease| !lease.status().finished())
+        {
+            return Err(foreground::Error::Busy);
+        }
+        self.background = None;
+        let pending = self
+            .pending
+            .as_ref()
+            .ok_or(foreground::Error::OperationEnded)?;
+        let finished = pending
+            .transfer_finished
+            .clone()
+            .ok_or(foreground::Error::OperationEnded)?;
+        let waker = app.create_waker();
+        let lease = Lease::start(
+            app,
+            runtime,
+            Kind::Transfer,
+            pending.cancel.clone(),
+            finished,
+            move || waker.wake(),
+        )?;
+        self.background = Some(lease);
+        Ok(())
+    }
+
+    pub(crate) fn background_transfer_status(&self) -> Option<Status> {
+        self.background.as_ref().map(Lease::status)
     }
 
     pub(crate) fn reload(&mut self, path: &[u8]) {
@@ -320,15 +384,23 @@ impl FileWorkspace {
     fn enqueue(&mut self, operation: Operation) -> bool {
         if self.ready() {
             let cancel = self.shutdown.child_token();
+            let transfer_finished =
+                matches!(operation, Operation::Upload(_) | Operation::Download { .. })
+                    .then(CancellationToken::new);
             if self
                 .requests
                 .try_send(Request {
                     operation,
                     cancel: cancel.clone(),
+                    transfer_finished: transfer_finished.clone(),
                 })
                 .is_ok()
             {
-                self.pending = Some(cancel);
+                self.background = None;
+                self.pending = Some(Pending {
+                    cancel,
+                    transfer_finished,
+                });
                 return true;
             }
         }
@@ -367,9 +439,15 @@ impl Browser {
                 _ = session.closed() => break,
                 request = requests.recv() => request,
             };
-            let Some(Request { operation, cancel }) = request else {
+            let Some(Request {
+                operation,
+                cancel,
+                transfer_finished,
+            }) = request
+            else {
                 break;
             };
+            let _retire_transfer = transfer_finished.map(CancellationToken::drop_guard);
             let outcome = match operation {
                 Operation::List(path) => {
                     self.list(&mut session, &path, &cancel).await.map(|()| None)

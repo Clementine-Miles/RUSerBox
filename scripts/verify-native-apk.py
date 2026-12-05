@@ -37,8 +37,13 @@ def verify(apk):
     require(package and int(package[1]) > 192503, "Unexpected ID or non-increasing baseline versionCode")
     require("native-code: 'arm64-v8a'" in badging, "Expected arm64-v8a")
     require("launchable-activity: name='tech.lolli.toolbox.NativeClientActivity'" in badging, "Unexpected launcher")
-    require("uses-permission: name='android.permission.USE_BIOMETRIC'" in badging, "Missing app-lock permission")
+    for permission in [
+        "USE_BIOMETRIC", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_SPECIAL_USE",
+        "FOREGROUND_SERVICE_DATA_SYNC", "POST_NOTIFICATIONS",
+    ]:
+        require(f"uses-permission: name='android.permission.{permission}'" in badging, f"Missing {permission} permission")
     manifest = output(aapt, "dump", "xmltree", "--file", "AndroidManifest.xml", apk)
+    require(".RemoteOperationsService" in manifest, "Missing remote-operation service")
     for field, value in [("minSdkVersion", pins["min_sdk"]), ("targetSdkVersion", pins["target_sdk"]), ("allowBackup", "false")]:
         require(re.search(rf"android:{field}\(0x[\da-f]+\)={value}$", manifest, re.M), f"Incorrect {field}")
     has_saf = int(package[1]) >= 193205
@@ -61,7 +66,9 @@ def verify(apk):
         dex = Path(temp) / "classes.dex"
         dex.write_bytes(archive.read("classes.dex"))
         dex_dump = output(build_tools / "dexdump", dex)
-        classes = ["NativeClientActivity", "ClientKeystore", "AppLockPrompt", "NativeSystemUi"]
+        classes = [
+            "NativeClientActivity", "ClientKeystore", "AppLockPrompt", "NativeSystemUi", "RemoteOperationsService",
+        ]
         if has_saf:
             classes.append("SafDocuments")
         if has_editor:
@@ -90,6 +97,8 @@ def verify(apk):
                     "Java_tech_lolli_toolbox_AppLockPrompt_deliver",
                     "Java_tech_lolli_toolbox_NativeSystemUi_publishInsets",
                     "Java_tech_lolli_toolbox_NativeSystemUi_publishBack",
+                    "Java_tech_lolli_toolbox_RemoteOperationsService_nativeLeaseExists",
+                    "Java_tech_lolli_toolbox_RemoteOperationsService_nativeEvent",
                 ]
                 if has_saf:
                     required.append("Java_tech_lolli_toolbox_SafDocuments_deliver")

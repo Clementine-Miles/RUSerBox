@@ -7,9 +7,12 @@ use egui::{Button, Context, Id, Label, ProgressBar, ScrollArea, Ui};
 use ruserbox_ssh::RemoteEntry;
 use tokio::runtime::Handle;
 
-use crate::services::{
-    client::PendingFiles,
-    files::{Directory, FileWorkspace, Phase, display_path},
+use crate::{
+    platform::foreground::Status as BackgroundStatus,
+    services::{
+        client::PendingFiles,
+        files::{Directory, FileWorkspace, Phase, display_path},
+    },
 };
 
 mod editor;
@@ -75,7 +78,14 @@ impl FilesPane {
                 ui.label("Preparing verified file connection…");
                 !ui.button("Cancel").clicked()
             }
-            Connection::Open(workspace) => show(ui, workspace, &mut self.editor, &mut self.error),
+            Connection::Open(workspace) => show(
+                ui,
+                workspace,
+                &mut self.editor,
+                &mut self.error,
+                app,
+                runtime,
+            ),
             Connection::Failed(error) => {
                 ui.colored_label(ui.visuals().error_fg_color, error.as_str());
                 !ui.button("Close files").clicked()
@@ -104,6 +114,8 @@ fn show(
     workspace: &mut FileWorkspace,
     editor: &mut Option<Editor>,
     error: &mut Option<String>,
+    app: &AndroidApp,
+    runtime: &Handle,
 ) -> bool {
     let view = workspace.snapshot();
     let ready = workspace.ready();
@@ -119,6 +131,21 @@ fn show(
         } else {
             ui.label(message);
         }
+    }
+    let background = workspace.background_transfer_status();
+    if background == Some(BackgroundStatus::Running) {
+        ui.label("Background transfer active");
+    } else if workspace.can_background_transfer()
+        && background != Some(BackgroundStatus::Starting)
+        && ui.button("Continue transfer in background").clicked()
+    {
+        *error = workspace
+            .start_background_transfer(app, runtime)
+            .err()
+            .map(|error| error.to_string());
+    }
+    if let Some(message) = background.and_then(BackgroundStatus::message) {
+        ui.label(message);
     }
     if let Some(error) = error.as_deref() {
         ui.colored_label(ui.visuals().error_fg_color, error);

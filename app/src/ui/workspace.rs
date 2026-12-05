@@ -9,7 +9,10 @@ use zeroize::Zeroizing;
 
 use crate::{
     graphics::terminal::{TerminalView, TerminalViewport},
-    platform::ime::android::{Event as EditEvent, read_clipboard},
+    platform::{
+        foreground::Status as BackgroundStatus,
+        ime::android::{Event as EditEvent, read_clipboard},
+    },
     services::workspace::TabId,
     services::{
         client::{Client, TerminalInput},
@@ -169,6 +172,21 @@ impl WorkspaceUi {
                 if let Some(selected) = selected {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(self.status());
+                        let background = self.client.background_terminal_status(selected);
+                        if background == Some(BackgroundStatus::Running) {
+                            ui.label("Background SSH active");
+                        } else if self.client.accepts_input()
+                            && background != Some(BackgroundStatus::Starting)
+                            && ui
+                                .button("Keep this SSH connection in background")
+                                .clicked()
+                            && let Err(error) = self.client.start_background_terminal(app, selected)
+                        {
+                            self.client.error = Some(error.to_string());
+                        }
+                        if let Some(message) = background.and_then(BackgroundStatus::message) {
+                            ui.label(message);
+                        }
                         if self.live_connection() && ui.button("Disconnect").clicked() {
                             disconnect = Some(selected);
                         }

@@ -16,6 +16,16 @@ The same connection factory starts a remote shell, PTY command, short exec or SF
 
 Short exec uses a fresh verified connection, separate stdout and stderr, a shared 256 KiB output limit and a confirmed exit status. The connection deadline covers command execution. Losing the connection or cancelling after submission can leave the outcome unknown. The factory never repeats a command.
 
+## Android background operations
+
+Use **Keep this SSH connection in background** for a connected tab, or **Continue transfer in background** while moving data through a granted Android document descriptor. Android notification permission and the Background remote operations channel must be enabled. After accepting the notification permission dialog, choose the operation again.
+
+The app permits one background operation at a time. Android 14 and later use the `specialUse` foreground service type for the selected SSH tab. Android 13 uses its untyped service contract. Document transfers use `dataSync`. The notification's **Stop** action disconnects that tab or cancels that transfer. The SSH tab remains available with its last screen, and an attached Zellij session remains on the remote server. The notification ends when the operation finishes. Android can also stop the operation when its service limit is reached, the app task is removed or the process ends.
+
+A download selects its Android destination when staging finishes. The background transfer option is available after the destination descriptor has been granted, or after an upload source descriptor has been granted.
+
+## Remote Zellij
+
 The Zellij service reuses the existing CLI command generators for discovery, listing, named creation and termination. An attach-only request checks the exact live name in its remote launcher before handing off to the CLI. A concurrent remote session change can still race the CLI's own name lookup. The Android connection form selects named attachment or creation and can set the remote working directory for creation. Dropping the terminal control closes the attachment. Explicit termination uses a separate verified command. Session associations still need persistence and recovery across process death.
 
 ## Remote files
