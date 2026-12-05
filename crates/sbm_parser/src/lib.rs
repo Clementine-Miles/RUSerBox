@@ -12,33 +12,22 @@
 //! - Units follow the data source: memory/disk in KiB (meminfo/df -k), network in bytes
 
 pub mod arm;
-pub mod bench;
 pub mod bsd;
 pub mod capabilities;
 pub mod commands;
 pub mod common;
-pub mod container;
-pub mod container_backup;
-pub mod exec_session;
-pub mod files;
-pub mod firewall;
-pub mod cron;
 pub mod gpu;
-pub mod iperf;
+pub mod libvirt;
 pub mod linux;
-pub mod monitor_agent;
 pub mod output;
 pub mod proc;
 pub mod script;
 pub mod service;
-pub mod shares;
 pub mod smart;
-pub mod snippet;
 pub mod storage;
 pub mod sudo;
 pub mod system;
 pub mod types;
-pub mod users;
 pub mod zellij;
 
 use std::collections::HashMap;

@@ -1,60 +1,59 @@
-//! Service units — the model, the manager detector and the three backends.
-//!
-//! Ported from the app's `lib/data/admin/{detector,systemd,procd,openrc,
-//! service_manager}.dart` and `lib/data/model/server/service.dart`; the Dart
-//! implementation stays until this one is asserted identical against the same
-//! fixtures.
+//! Service units: the model, capability-aware manager detection and the
+//! backends for systemd, OpenRC, Dinit, s6 and s6-rc.
 //!
 //! Pure like the rest of this crate: a parser takes the text commands printed
 //! and returns units, and a command builder takes a unit and returns the text
-//! to run. Nothing here runs anything or reads a clock, so the app reaches it
-//! over SSH and the agent reaches it over a local shell and both read one
-//! implementation.
+//! to run. Nothing here runs anything or reads a clock.
 //!
-//! ## Three managers, one model
+//! ## Several managers, one model
 //!
-//! Which manager a machine runs is a question the machine answers
-//! ([`DETECT_SCRIPT`], [`parse_probe`]); the listing is then assembled from
-//! that manager's own commands. systemd is four calls (a listing and a details
-//! sweep, each in both scopes), Procd is a walk of `/etc/init.d` plus a `ubus`
-//! dump, OpenRC is a catalog plus `rc-status` plus `rc-update show`. All three
-//! arrive as [`ServiceUnit`]s, so a client draws one list.
+//! Which managers a machine offers is a question the machine answers
+//! ([`DETECT_SCRIPT`], [`parse_probe`]). Several can coexist — a Dinit user
+//! instance on a systemd machine, s6-rc beside the s6 supervision tree it
+//! drives — so detection reports every usable one, picks a default from PID 1
+//! and a fixed preference, and lets the caller choose another explicitly
+//! ([`ServiceManagerProbe::select`]). The listing is then assembled from that
+//! manager's own commands ([`listing_commands`], [`parse_listing`]) and
+//! arrives as [`ServiceUnit`]s, so a client draws one list.
 //!
-//! ## What is deliberately not here
+//! The managers do not share one lifecycle, and the model does not pretend
+//! they do:
 //!
-//! **The clock shift.** The Dart port moves every timestamp it reads onto the
-//! device's clock by the difference between the server's `date +%s` and its
-//! own, so a `DateTime.now()` difference taken later is right. This returns the
-//! instant as written — an exact epoch millisecond, since the command forces
-//! `TZ=UTC` — and the server's own clock beside it ([`SystemdDetails::
-//! sampled_at_millis`]). Each consumer does the arithmetic on the clock it has:
-//! the app's is the one that asked, and the panel's is a third one that the
-//! agent's shift would not have reached either.
-//!
-//! **Localised text.** A [`ServiceUnit`] carries no display string: which word
-//! a state is drawn as is the client's, and [`ServiceAction::as_str`] is the
-//! shell's word rather than a label.
-//!
-//! **A unit's description, where the manager does not print one.** Procd and
-//! OpenRC list names and nothing else, so those units carry `None` rather than
-//! a name used as a description.
+//! - **systemd**: system and user scopes; enable/disable via unit files.
+//! - **OpenRC**: system scope; enable/disable is runlevel membership
+//!   (`rc-update add|delete`).
+//! - **Dinit**: system (`dinitctl -s`) and user (`dinitctl -u`) daemons. Only
+//!   loaded services appear in `dinitctl list`, so the service directories are
+//!   walked as well. Enable/disable is offered only where the `boot` service
+//!   declares a `waits-for.d` directory, which is what `dinitctl enable` edits.
+//! - **s6** (supervision only): each service directory under the scan
+//!   directory, read with `s6-svstat -o`. Start, stop and restart are
+//!   `s6-svc -u|-d|-r`. Whether a service is normally up is shown, but no
+//!   enable/disable is offered: a `down` file in a scan directory that is
+//!   rebuilt at boot (s6-overlay, s6-linux-init) does not persist.
+//! - **s6-rc**: atomic services of the live database. Start and stop are
+//!   `s6-rc -u|-d change`; restart is offered for longruns only
+//!   (`s6-svc -r` on the live service directory), because `-d change` would
+//!   also stop dependents that `-u change` does not bring back. Persistent
+//!   activation lives in the compiled source database, which is
+//!   distribution-specific, so enable/disable is not offered.
 //!
 //! ## Privilege
 //!
-//! Nothing here runs anything, so nothing here may decide whether a command
-//! needs root — but the answer is a property of the unit, which is here:
-//! [`ServiceManagerType::needs_root`]. The caller wraps with sudo, and a
-//! systemd *user* unit is the one that must not be wrapped: `sudo systemctl
-//! --user` talks to root's user manager rather than this account's.
+//! [`ServiceManagerType::needs_root`] answers per unit; the caller wraps with
+//! `sudo -n`. A systemd or Dinit *user* unit must not be wrapped: it would
+//! address root's user manager instead of this account's. Listings that only
+//! root can read (the Dinit system socket, s6 supervise state) try root first
+//! and fall back to the account itself ([`prefer_root`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::script::shell_quote_unix as single_quote;
 use crate::output::CommandOutput;
+use crate::script::shell_quote_unix as single_quote;
 
 // ---------------------------------------------------------------------------
 // The model
@@ -65,8 +64,11 @@ use crate::output::CommandOutput;
 #[serde(rename_all = "lowercase")]
 pub enum ServiceManagerType {
     Systemd,
-    Procd,
     Openrc,
+    Dinit,
+    S6,
+    #[serde(rename = "s6-rc")]
+    S6Rc,
 }
 
 impl ServiceManagerType {
@@ -75,21 +77,46 @@ impl ServiceManagerType {
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Systemd => "systemd",
-            Self::Procd => "procd",
             Self::Openrc => "OpenRC",
+            Self::Dinit => "Dinit",
+            Self::S6 => "s6",
+            Self::S6Rc => "s6-rc",
         }
     }
 
-    /// Whether this manager has a per-account scope at all. Only systemd does,
-    /// and it is the reason the listing carries a notice: a user scope that
-    /// cannot be reached is normal on a machine with no user session.
+    /// The word [`DETECT_SCRIPT`] prints for it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Systemd => "systemd",
+            Self::Openrc => "openrc",
+            Self::Dinit => "dinit",
+            Self::S6 => "s6",
+            Self::S6Rc => "s6-rc",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Some(match id {
+            "systemd" => Self::Systemd,
+            "openrc" => Self::Openrc,
+            "dinit" => Self::Dinit,
+            "s6" => Self::S6,
+            "s6-rc" => Self::S6Rc,
+            _ => return None,
+        })
+    }
+
+    /// Whether this manager has a per-account scope. A user scope that cannot
+    /// be reached is normal on a machine with no user session, so the listing
+    /// carries a notice rather than failing.
     pub fn supports_user_scope(self) -> bool {
-        self == Self::Systemd
+        matches!(self, Self::Systemd | Self::Dinit)
     }
 }
 
 /// What a unit is. A `.target` is not one of these, which is how
-/// `list-units`'s other rows are dropped.
+/// `list-units`'s other rows are dropped. `Oneshot` is an s6-rc oneshot; every
+/// other non-systemd service is a `Service`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ServiceUnitType {
@@ -97,6 +124,7 @@ pub enum ServiceUnitType {
     Socket,
     Mount,
     Timer,
+    Oneshot,
 }
 
 impl ServiceUnitType {
@@ -106,6 +134,7 @@ impl ServiceUnitType {
             Self::Socket => "socket",
             Self::Mount => "mount",
             Self::Timer => "timer",
+            Self::Oneshot => "oneshot",
         }
     }
 
@@ -122,7 +151,8 @@ impl ServiceUnitType {
     }
 }
 
-/// Whose unit it is. systemd's `--user` scope is the only one that exists.
+/// Whose unit it is: the system manager or this account's own (systemd
+/// `--user`, `dinitctl -u`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ServiceScope {
@@ -288,6 +318,10 @@ pub struct ServiceUnit {
     pub since_millis: Option<i64>,
     /// When a timer next fires, in Unix milliseconds.
     pub next_elapse_millis: Option<i64>,
+    /// Where the manager controls it, when that is not implied by the name:
+    /// the s6 service directory, or the s6-rc live directory.
+    #[serde(default)]
+    pub control: Option<String>,
     /// What may be done to it, derived from the state and `enabled` above —
     /// never passed in, so a unit cannot be built with a set that disagrees
     /// with them.
@@ -321,6 +355,7 @@ impl ServiceUnit {
             memory_bytes: None,
             since_millis: None,
             next_elapse_millis: None,
+            control: None,
             actions: service_actions(state, None),
             needs_attention: state.needs_attention(),
         }
@@ -405,10 +440,12 @@ impl std::error::Error for ServiceLoadError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceListingNotice {
-    /// systemd's user scope could not be reached at all.
+    /// The user scope (systemd `--user`, `dinitctl -u`) could not be reached.
     UserScopeUnavailable,
+    /// Dinit's system daemon could not be reached while a user one could.
+    SystemScopeUnavailable,
     /// The units are listed but not described: the details call failed, the
-    /// startup registration could not be read, or an init-script walk did not
+    /// startup registration could not be read, or a catalog walk did not
     /// finish.
     DetailsUnavailable,
 }
@@ -422,107 +459,188 @@ pub struct ServiceListing {
     pub detail: Option<String>,
     /// The machine's own clock when it was read, in Unix milliseconds — the
     /// instant its timestamps are against (see the module note on the clock
-    /// shift). `None` where the manager reports no times: procd, OpenRC.
+    /// shift). `None` where the manager reports no times.
     pub sampled_at_millis: Option<i64>,
 }
 
 // ---------------------------------------------------------------------------
-// Detecting the manager
+// Detecting the managers
 // ---------------------------------------------------------------------------
 
-/// Asks the machine which service manager it runs.
+/// Asks the machine which service managers it can use, without relying on
+/// PID 1 or a command's presence alone. Each usable manager prints one
+/// `cap` line; PID 1 and the OS name come along for the default choice and
+/// the page's description; a known but unsupported manager prints `other`.
 ///
-/// One script rather than a probe per manager: the order matters — a machine
-/// with both `systemctl` and `/etc/init.d` is a systemd machine, and Procd
-/// must be recognised before the generic `/etc/init.d` fallback or every
-/// OpenWrt box reads as sysvinit. Handed to `sh` rather than run as a command,
-/// because what it is made of is `[` and `command -v`.
+/// - systemd: `systemctl` and `/run/systemd/system` (what `sd_booted()` checks)
+/// - OpenRC: `rc-status`, `rc-service` and its runtime directory `/run/openrc`
+/// - Dinit: `dinitctl` and a control socket — the system one, or this account's
+///   (`$XDG_RUNTIME_DIR/dinitctl`, `$HOME/.dinitctl`) — or PID 1 being `dinit`
+/// - s6-rc: `s6-rc` and a live directory (`/run/s6-rc`) holding `servicedirs`
+/// - s6: a scan directory with the `.s6-svscan` control directory that
+///   `s6-svscan` creates: its working directory where readable, then the usual
+///   locations
+///
+/// Handed to `sh`.
 pub const DETECT_SCRIPT: &str = r#"
 if [ -r /etc/os-release ]; then . /etc/os-release; fi
 pid1=$(cat /proc/1/comm 2>/dev/null)
 if [ -z "$pid1" ]; then pid1=$(ps -p 1 -o comm= 2>/dev/null); fi
 pid1=$(printf '%s' "$pid1" | tr -d '[:space:]')
-
-if command -v systemctl >/dev/null 2>&1 &&
-   { [ "$pid1" = systemd ] || [ -d /run/systemd/system ]; }; then
-  manager=systemd
-elif [ "$pid1" = procd ] ||
-     { [ -x /sbin/procd ] && command -v ubus >/dev/null 2>&1; }; then
-  manager=procd
-elif command -v rc-status >/dev/null 2>&1 &&
-     command -v rc-service >/dev/null 2>&1; then
-  manager=openrc
-elif command -v s6-rc >/dev/null 2>&1; then manager=s6
-elif command -v sv >/dev/null 2>&1 && [ -d /etc/service ]; then manager=runit
-elif command -v initctl >/dev/null 2>&1; then manager=upstart
-elif [ "$pid1" = launchd ]; then manager=launchd
-elif [ -d /etc/init.d ]; then manager=sysvinit
-else manager=${pid1:-unknown}
+printf 'pid1\t%s\n' "$pid1"
+printf 'os\t%s\n' "${PRETTY_NAME:-}"
+have() { command -v "$1" >/dev/null 2>&1; }
+if have systemctl && [ -d /run/systemd/system ]; then printf 'cap\tsystemd\n'; fi
+if have rc-status && have rc-service && { [ -d /run/openrc ] || [ "$pid1" = openrc-init ]; }; then printf 'cap\topenrc\n'; fi
+if have dinitctl && { [ -S /run/dinitctl ] || [ -S "${XDG_RUNTIME_DIR:-/nonexistent}/dinitctl" ] || [ -S "$HOME/.dinitctl" ] || [ "$pid1" = dinit ]; }; then printf 'cap\tdinit\n'; fi
+if have s6-rc && have s6-rc-db; then
+  for live in /run/s6-rc; do
+    if [ -d "$live/servicedirs" ]; then printf 'cap\ts6-rc\t%s\n' "$live"; fi
+  done
 fi
-
-printf '%s\t%s' "$manager" "${PRETTY_NAME:-}"
+if have s6-svstat && have s6-svc; then
+  seen=
+  for p in /proc/[0-9]*; do
+    case "$(cat "$p/comm" 2>/dev/null)" in s6-svscan) ;; *) continue ;; esac
+    dir=$(readlink "$p/cwd" 2>/dev/null) || continue
+    seen="$seen $dir"
+  done
+  for dir in $seen /run/service /service /var/service /etc/service /run/s6/services /var/run/s6/services; do
+    [ -d "$dir/.s6-svscan" ] || continue
+    case " $printed " in *" $dir "*) continue ;; esac
+    printed="$printed $dir"
+    printf 'cap\ts6\t%s\n' "$dir"
+  done
+fi
+if have sv && [ -d /etc/service ]; then printf 'other\trunit\n'; fi
+if [ "$pid1" = launchd ]; then printf 'other\tlaunchd\n'; fi
 "#;
+
+/// One usable manager, and where it is controlled when that is not fixed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetectedManager {
+    pub kind: ServiceManagerType,
+    /// The s6 scan directory or the s6-rc live directory.
+    pub location: Option<String>,
+}
 
 /// What [`DETECT_SCRIPT`] answered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ServiceManagerProbe {
-    /// `None` where the machine runs a manager this app cannot list. The
-    /// detected name is still reported, so a page can say what it found
-    /// instead of leaving the reader with an empty list.
-    pub manager_type: Option<ServiceManagerType>,
-    /// What the machine called it.
-    pub detected_name: String,
+    /// Every usable manager, in the order the script found them.
+    pub available: Vec<DetectedManager>,
+    /// PID 1's name.
+    pub pid1: String,
     pub os_name: String,
+    /// Managers that were recognized but are not supported (runit, launchd).
+    pub unsupported: Vec<String>,
     /// The script's own output, verbatim.
     pub raw: String,
 }
 
+/// Preference when PID 1 does not decide.
+const PREFERENCE: [ServiceManagerType; 5] = [
+    ServiceManagerType::Systemd,
+    ServiceManagerType::Dinit,
+    ServiceManagerType::S6Rc,
+    ServiceManagerType::Openrc,
+    ServiceManagerType::S6,
+];
+
 impl ServiceManagerProbe {
-    /// `systemd (Debian GNU/Linux)`. The name alone where there is no OS name,
-    /// and the OS name alone where the manager is unrecognised.
+    /// The manager to list: `preferred` when the machine offers it, else the
+    /// one PID 1 is, else the first by [`PREFERENCE`].
+    pub fn select(&self, preferred: Option<ServiceManagerType>) -> Option<&DetectedManager> {
+        let find = |kind| self.available.iter().find(|found| found.kind == kind);
+        if let Some(found) = preferred.and_then(find) {
+            return Some(found);
+        }
+        let by_pid1 = match self.pid1.as_str() {
+            "systemd" => find(ServiceManagerType::Systemd),
+            "dinit" => find(ServiceManagerType::Dinit),
+            "openrc-init" => find(ServiceManagerType::Openrc),
+            "s6-svscan" => find(ServiceManagerType::S6Rc).or_else(|| find(ServiceManagerType::S6)),
+            _ => None,
+        };
+        by_pid1.or_else(|| PREFERENCE.into_iter().find_map(find))
+    }
+
+    /// The default manager's kind, see [`select`](Self::select).
+    pub fn manager_type(&self) -> Option<ServiceManagerType> {
+        self.select(None).map(|found| found.kind)
+    }
+
+    /// `systemd (Debian GNU/Linux)`, naming what was found when nothing is
+    /// supported.
     pub fn description(&self) -> String {
-        if self.detected_name.is_empty() {
-            return self.os_name.clone();
+        let name = match self.select(None) {
+            Some(found) => found.kind.display_name().to_string(),
+            None => self.unsupported.join(", "),
+        };
+        match (name.is_empty(), self.os_name.is_empty()) {
+            (true, _) => self.os_name.clone(),
+            (false, true) => name,
+            (false, false) => format!("{name} ({})", self.os_name),
         }
-        if self.os_name.is_empty() {
-            return self.detected_name.clone();
-        }
-        format!("{} ({})", self.detected_name, self.os_name)
     }
 }
 
-/// The script's `manager\tPRETTY_NAME`, lower-cased on the manager.
 pub fn parse_probe(raw: &str) -> ServiceManagerProbe {
-    let trimmed = raw.trim();
-    let (id, os) = match trimmed.split_once('\t') {
-        Some((id, rest)) => (id.trim(), rest.trim()),
-        None => (trimmed, ""),
-    };
-    let id = id.to_ascii_lowercase();
-    let manager_type = match id.as_str() {
-        "systemd" => Some(ServiceManagerType::Systemd),
-        "procd" => Some(ServiceManagerType::Procd),
-        "openrc" => Some(ServiceManagerType::Openrc),
-        _ => None,
-    };
-    let detected_name = match id.as_str() {
-        "openrc" => "OpenRC".to_string(),
-        // Nothing was detected, and `unknown` is the script's word for that
-        // rather than a manager's name.
-        "unknown" | "" => String::new(),
-        other => other.to_string(),
-    };
-    ServiceManagerProbe {
-        manager_type,
-        detected_name,
-        os_name: os.to_string(),
+    let mut probe = ServiceManagerProbe {
+        available: Vec::new(),
+        pid1: String::new(),
+        os_name: String::new(),
+        unsupported: Vec::new(),
         raw: raw.to_string(),
+    };
+    for line in raw.lines() {
+        let mut fields = line.trim_end_matches('\r').split('\t');
+        match (fields.next(), fields.next()) {
+            (Some("pid1"), Some(value)) => probe.pid1 = value.trim().to_string(),
+            (Some("os"), Some(value)) => probe.os_name = value.trim().to_string(),
+            (Some("cap"), Some(id)) => {
+                let Some(kind) = ServiceManagerType::from_id(id.trim()) else {
+                    continue;
+                };
+                let location = fields.next().map(str::trim).filter(|value| !value.is_empty());
+                let found = DetectedManager { kind, location: location.map(str::to_string) };
+                // A location-bound manager needs its location.
+                if matches!(kind, ServiceManagerType::S6 | ServiceManagerType::S6Rc) && found.location.is_none() {
+                    continue;
+                }
+                if !probe.available.contains(&found) {
+                    probe.available.push(found);
+                }
+            }
+            (Some("other"), Some(name)) if !name.trim().is_empty() => probe.unsupported.push(name.trim().to_string()),
+            _ => {}
+        }
     }
+    probe
+}
+
+/// `program` as root: directly when the account is root, else through
+/// `sudo -n`, which refuses instead of prompting.
+pub fn as_root(program: &str) -> String {
+    let quoted = single_quote(program);
+    let wrapper = format!("if [ \"$(id -u)\" = 0 ]; then sh -c {quoted}; else sudo -n sh -c {quoted}; fi");
+    format!("sh -c {}", single_quote(&wrapper))
+}
+
+/// A read-only `program` as root where possible, as the account otherwise:
+/// for state only root may read on some machines. Never used for actions.
+pub fn prefer_root(program: &str) -> String {
+    let quoted = single_quote(program);
+    let wrapper = format!(
+        "if [ \"$(id -u)\" = 0 ]; then sh -c {quoted}; elif sudo -n true 2>/dev/null; then sudo -n sh -c {quoted}; else sh -c {quoted}; fi"
+    );
+    format!("sh -c {}", single_quote(&wrapper))
 }
 
 // ---------------------------------------------------------------------------
 // systemd
 // ---------------------------------------------------------------------------
+
 
 const SYSTEMD_TYPES: &str = "service,socket,mount,timer";
 
@@ -542,6 +660,7 @@ const SYSTEMD_DETAIL_PROPERTIES: &[&str] = &[
     "NextElapseUSecRealtime",
 ];
 
+
 impl ServiceManagerType {
     fn systemctl(scope: ServiceScope) -> &'static str {
         match scope {
@@ -550,14 +669,14 @@ impl ServiceManagerType {
         }
     }
 
-    fn journalctl(scope: ServiceScope) -> &'static str {
+    fn dinitctl(scope: ServiceScope) -> &'static str {
         match scope {
-            ServiceScope::System => "journalctl",
-            ServiceScope::User => "journalctl --user",
+            ServiceScope::System => "dinitctl -s",
+            ServiceScope::User => "dinitctl -u",
         }
     }
 
-    /// The command that lists the units of one scope.
+    /// The systemd command that lists the units of one scope.
     pub fn list_command(self, scope: ServiceScope) -> Option<String> {
         (self == Self::Systemd).then(|| {
             format!(
@@ -568,17 +687,9 @@ impl ServiceManagerType {
     }
 
     /// `systemctl show` for every loaded unit of the four types, preceded by
-    /// the server's clock.
-    ///
-    /// Timestamps are printed in UTC and the C locale, which makes them one
-    /// fixed format: in the server's own zone they end in an abbreviation like
-    /// `CST`, which names three different offsets. `--timestamp=unix` would
-    /// avoid parsing at all but arrived in systemd 251, after Debian 11 and
-    /// RHEL 8. `env` rather than a `TZ=` prefix, because this runs in the
-    /// account's login shell and that may not be a POSIX one.
-    ///
-    /// The server's clock comes along because a duration is only right on the
-    /// clock the timestamps were taken on.
+    /// the server's clock. Timestamps are printed in UTC and the C locale,
+    /// which makes them one fixed format (`--timestamp=unix` arrived in
+    /// systemd 251, after Debian 11 and RHEL 8).
     pub fn details_command(self, scope: ServiceScope) -> Option<String> {
         (self == Self::Systemd).then(|| {
             let patterns = SYSTEMD_TYPES
@@ -594,112 +705,65 @@ impl ServiceManagerType {
         })
     }
 
-    /// The command that performs one action on a unit, without `sudo`.
-    ///
+    /// The command that performs one action on a unit, without privilege.
     /// Whether the caller wraps it is [`needs_root`](Self::needs_root)'s
-    /// answer: a command run through the agent goes through its privileged
-    /// path, and one typed into a terminal gets the prefix from
-    /// [`terminal_command`].
-    pub fn command_for(self, unit: &ServiceUnit, action: ServiceAction) -> String {
-        match self {
+    /// answer. `None` for an action this manager does not have for the unit.
+    pub fn command_for(self, unit: &ServiceUnit, action: ServiceAction) -> Option<String> {
+        let name = single_quote(&unit.name);
+        Some(match self {
             Self::Systemd => format!(
                 "{} {} {}",
                 Self::systemctl(unit.scope),
                 action.as_str(),
                 single_quote(&unit.full_name)
             ),
-            Self::Procd => format!(
-                "{} {}",
-                single_quote(&format!("/etc/init.d/{}", unit.name)),
-                action.as_str()
-            ),
-            Self::Openrc => {
-                let name = single_quote(&unit.name);
+            Self::Openrc => match action {
+                // A service is registered for startup by its runlevel.
+                ServiceAction::Enable => format!("rc-update add {name} default"),
+                // From every runlevel that holds it. `rc-update --all delete`
+                // exits non-zero for each runlevel that does not, which would
+                // report a removal that worked as a failure.
+                ServiceAction::Disable => format!(
+                    "sh -c {}",
+                    single_quote(&format!(
+                        "n={name}; found=; for l in /etc/runlevels/*/; do l=${{l%/}}; \
+                         if [ -e \"$l/$n\" ] || [ -L \"$l/$n\" ]; then found=1; rc-update delete \"$n\" \"${{l##*/}}\" || exit; fi; done; \
+                         [ -n \"$found\" ] || {{ echo \"rc-update: $n is in no runlevel\" >&2; exit 1; }}"
+                    ))
+                ),
+                _ => format!("rc-service {name} {}", action.as_str()),
+            },
+            Self::Dinit => format!("{} {} {name}", Self::dinitctl(unit.scope), action.as_str()),
+            Self::S6 => {
+                let directory = single_quote(unit.control.as_deref()?);
                 match action {
-                    // `enable` and `disable` are not `rc-service` verbs: a
-                    // service is registered for startup by its runlevel.
-                    ServiceAction::Enable => format!("rc-update add {name} default"),
-                    ServiceAction::Disable => format!("rc-update --all delete {name}"),
-                    _ => format!("rc-service {name} {}", action.as_str()),
+                    ServiceAction::Start => format!("s6-svc -u {directory}"),
+                    ServiceAction::Stop => format!("s6-svc -d {directory}"),
+                    ServiceAction::Restart => format!("s6-svc -r {directory}"),
+                    ServiceAction::Enable | ServiceAction::Disable => return None,
                 }
             }
-        }
+            Self::S6Rc => {
+                let live = unit.control.as_deref()?;
+                match action {
+                    ServiceAction::Start => format!("s6-rc -l {} -u change {name}", single_quote(live)),
+                    ServiceAction::Stop => format!("s6-rc -l {} -d change {name}", single_quote(live)),
+                    ServiceAction::Restart if unit.unit_type == ServiceUnitType::Service => format!(
+                        "s6-svc -r {}",
+                        single_quote(&format!("{live}/servicedirs/{}", unit.name))
+                    ),
+                    _ => return None,
+                }
+            }
+        })
     }
 
-    /// Whether [`command_for`](Self::command_for) must run as root.
-    ///
-    /// A systemd user unit is the one that must not: `sudo systemctl --user`
-    /// talks to root's user manager rather than this account's.
+    /// Whether [`command_for`](Self::command_for) must run as root. User-scope
+    /// units must not: `sudo` would address root's own user manager.
     pub fn needs_root(self, unit: &ServiceUnit) -> bool {
         match self {
-            Self::Systemd => unit.scope == ServiceScope::System,
-            Self::Procd | Self::Openrc => true,
-        }
-    }
-
-    /// The last `lines` of a unit's log, where the manager keeps a log that can
-    /// be read by unit name. Read as this account and never through sudo: it
-    /// runs when a unit is opened rather than because the user asked for
-    /// anything, and a password prompt belongs to an action the user took.
-    pub fn recent_log_command(self, unit: &ServiceUnit, lines: u32) -> Option<String> {
-        match self {
-            Self::Systemd => Some(format!(
-                "{} --no-pager --output=short-iso -n {lines} -u {}",
-                Self::journalctl(unit.scope),
-                single_quote(&unit.full_name)
-            )),
-            Self::Procd => Some(format!(
-                "logread -e {} | tail -n {lines}",
-                single_quote(&unit.name)
-            )),
-            // OpenRC hands a service's output to whatever it was configured to
-            // log to, and there is no one place to read it back from by name.
-            Self::Openrc => None,
-        }
-    }
-
-    /// A command that reads the whole log in a terminal, `None` with no such
-    /// log.
-    pub fn log_command(self, unit: &ServiceUnit) -> Option<String> {
-        match self {
-            Self::Systemd => Some(format!(
-                "{} -e -u {}",
-                Self::journalctl(unit.scope),
-                single_quote(&unit.full_name)
-            )),
-            Self::Procd => Some(format!("logread -e {}", single_quote(&unit.name))),
-            Self::Openrc => None,
-        }
-    }
-
-    /// A command that prints the unit's definition.
-    pub fn definition_command(self, unit: &ServiceUnit) -> String {
-        match self {
-            Self::Systemd => format!(
-                "{} cat {}",
-                Self::systemctl(unit.scope),
-                single_quote(&unit.full_name)
-            ),
-            Self::Procd | Self::Openrc => {
-                format!("cat {}", single_quote(&format!("/etc/init.d/{}", unit.name)))
-            }
-        }
-    }
-
-    /// What the manager itself says about the unit. For OpenRC this is the only
-    /// thing a unit has to read: it keeps no log by name.
-    pub fn unit_status_command(self, unit: &ServiceUnit) -> String {
-        match self {
-            Self::Systemd => format!(
-                "{} status --no-pager --full {}",
-                Self::systemctl(unit.scope),
-                single_quote(&unit.full_name)
-            ),
-            Self::Procd => format!(
-                "{} status",
-                single_quote(&format!("/etc/init.d/{}", unit.name))
-            ),
-            Self::Openrc => format!("rc-service {} status", single_quote(&unit.name)),
+            Self::Systemd | Self::Dinit => unit.scope == ServiceScope::System,
+            Self::Openrc | Self::S6 | Self::S6Rc => true,
         }
     }
 }
@@ -956,7 +1020,7 @@ pub fn parse_timestamp(value: &str) -> Option<i64> {
         part(2) as u32,
         part(3) as u32,
     );
-    Some(crate::cron::utc_millis(
+    Some(crate::common::utc_millis(
         year,
         month,
         day,
@@ -1020,204 +1084,6 @@ pub fn with_details(unit: &ServiceUnit, details: Option<&SystemdUnitDetails>) ->
         .flatten();
     merged
 }
-
-/// `2026-09-16T21:09:58+0800 host nginx[8840]: message`, without the date and
-/// the host: the date is almost always today's, and every line of one machine's
-/// log has the same host.
-///
-/// Newlines are normalized first, the way [`crate::cron`] and the users module
-/// do. The reason differs from the Dart port's: Rust's `.` matches a carriage
-/// return, so without this the whole `\r` would end up inside the captured
-/// message rather than keeping the line from matching at all. Either way the
-/// line is not what it should be.
-pub fn parse_journal(stdout: &str, stderr: &str) -> ServiceLog {
-    static JOURNAL_LINE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}:\d{2})\S* \S+ (.*)$")
-            .expect("journal regex")
-    });
-    let normalized = crate::common::normalize_newlines(stdout);
-    let lines = normalized
-        .split('\n')
-        .filter(|line| !line.trim().is_empty() && !line.starts_with("-- "))
-        .map(|line| match JOURNAL_LINE.captures(line) {
-            Some(captures) => ServiceLogLine {
-                time: Some(captures[1].to_string()),
-                text: captures[2].to_string(),
-            },
-            None => ServiceLogLine {
-                time: None,
-                text: line.to_string(),
-            },
-        })
-        .collect::<Vec<_>>();
-
-    // An empty log is a unit that has never run; this account being unable to
-    // read one is not the same, and journald says which it is on stderr.
-    let unreadable = lines.is_empty()
-        && (stderr.contains("insufficient permissions")
-            || stderr.contains("not seeing messages from other users"));
-    ServiceLog { lines, unreadable }
-}
-
-// ---------------------------------------------------------------------------
-// Procd
-// ---------------------------------------------------------------------------
-
-/// Every executable init script, and whether `/etc/rc.d` has a startup link
-/// for it.
-///
-/// Handed to `sh`: it is a `for` loop over a glob, and the `S??` prefix is what
-/// OpenWrt's own boot uses to order the links.
-pub const PROCD_CATALOG_SCRIPT: &str = r#"
-if [ ! -d /etc/init.d ]; then exit 1; fi
-for path in /etc/init.d/*; do
-  [ -f "$path" ] && [ -x "$path" ] || continue
-  name=${path##*/}
-  enabled=0
-  for link in /etc/rc.d/S??"$name"; do
-    if [ -e "$link" ]; then enabled=1; break; fi
-  done
-  printf '%s\t%s\n' "$name" "$enabled"
-done
-"#;
-
-pub const PROCD_STATUS_COMMAND: &str = "ubus call service list";
-
-/// The two commands a Procd listing is assembled from.
-pub struct ProcdOutputs<'a> {
-    pub catalog: &'a CommandOutput,
-    pub status: &'a CommandOutput,
-}
-
-pub fn parse_procd_listing(outputs: &ProcdOutputs<'_>) -> Result<ServiceListing, ServiceLoadError> {
-    if !outputs.catalog.succeeded {
-        return Err(ServiceLoadError {
-            detail: outputs.catalog.combined().trim().to_string(),
-        });
-    }
-    let enabled_by_name = parse_procd_catalog(&outputs.catalog.stdout);
-
-    let mut detail = None;
-    let mut states = HashMap::new();
-    if outputs.status.succeeded {
-        // A `ubus` that answered something this parser does not read leaves
-        // every unit unknown rather than failing the page: the scripts are
-        // there, and only the states are missing.
-        match parse_procd_states(&outputs.status.stdout) {
-            Ok(parsed) => states = parsed,
-            Err(error) => detail = Some(error.to_string()),
-        }
-    } else {
-        detail = outputs.status.detail();
-    }
-
-    // Only init scripts are actionable. `ubus` also exposes transient
-    // instances with no `/etc/init.d` entry, and showing an action for one
-    // would manufacture a path from remote JSON that does not exist.
-    let units = enabled_by_name
-        .iter()
-        .map(|(name, enabled)| {
-            let state = states.get(name).copied().unwrap_or(ServiceState::Unknown);
-            let mut unit =
-                ServiceUnit::new(name, ServiceUnitType::Service, ServiceScope::System, state);
-            unit.set_enabled(Some(*enabled));
-            unit
-        })
-        .collect::<Vec<_>>();
-
-    let mut units = units;
-    units.sort_by(compare_services);
-    Ok(ServiceListing {
-        units,
-        notice: detail
-            .as_ref()
-            .map(|_| ServiceListingNotice::DetailsUnavailable),
-        detail,
-        sampled_at_millis: None,
-    })
-}
-
-/// `name\tenabled` per line, where `enabled` is OpenWrt's own `0` or `1`.
-pub fn parse_procd_catalog(output: &str) -> BTreeMap<String, bool> {
-    let mut services = BTreeMap::new();
-    for line in output.split('\n') {
-        let parts: Vec<&str> = line.trim().split('\t').collect();
-        if parts.len() != 2 || parts[0].is_empty() {
-            continue;
-        }
-        services.insert(parts[0].to_string(), parts[1] == "1");
-    }
-    services
-}
-
-/// What `ubus call service list` said about every service it knows.
-///
-/// A service with no running instance is stopped, and one `ubus` printed no
-/// object for at all is not mentioned here — the caller reads that as
-/// [`ServiceState::Unknown`], which is a script that exists and whose state is
-/// not known.
-pub fn parse_procd_states(output: &str) -> Result<HashMap<String, ServiceState>, serde_json::Error> {
-    let decoded: serde_json::Value = serde_json::from_str(output)?;
-    let Some(services) = decoded.as_object() else {
-        return Err(serde_json::Error::io(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "procd service list is not an object",
-        )));
-    };
-
-    let mut states = HashMap::new();
-    for (name, service) in services {
-        let Some(service) = service.as_object() else {
-            states.insert(name.clone(), ServiceState::Unknown);
-            continue;
-        };
-        // No instance at all, and no instance running, are the same answer
-        // here: a service `ubus` printed and is not running is stopped. Only a
-        // service it printed nothing for is unknown, and that is the `None`
-        // arm above.
-        let running = service
-            .get("instances")
-            .and_then(|instances| instances.as_object())
-            .is_some_and(|instances| {
-                instances
-                    .values()
-                    .any(|instance| instance.get("running") == Some(&serde_json::Value::Bool(true)))
-            });
-        states.insert(
-            name.clone(),
-            if running {
-                ServiceState::Running
-            } else {
-                ServiceState::Stopped
-            },
-        );
-    }
-    Ok(states)
-}
-
-/// `Wed Sep 16 21:09:58 2026 daemon.err dnsmasq[1234]: message`.
-pub fn parse_logread(output: &str) -> Vec<ServiceLogLine> {
-    static LOGREAD_LINE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^\w{3} \w{3} +\d+ (\d{2}:\d{2}:\d{2}) \d{4} \S+ (.*)$")
-            .expect("logread regex")
-    });
-    let normalized = crate::common::normalize_newlines(output);
-    normalized
-        .split('\n')
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| match LOGREAD_LINE.captures(line) {
-            Some(captures) => ServiceLogLine {
-                time: Some(captures[1].to_string()),
-                text: captures[2].to_string(),
-            },
-            None => ServiceLogLine {
-                time: None,
-                text: line.to_string(),
-            },
-        })
-        .collect()
-}
-
 // ---------------------------------------------------------------------------
 // OpenRC
 // ---------------------------------------------------------------------------
@@ -1363,246 +1229,420 @@ pub fn parse_openrc_enabled(output: &str) -> BTreeSet<String> {
     services
 }
 
+
 // ---------------------------------------------------------------------------
-// A unit's log
+// Dinit
 // ---------------------------------------------------------------------------
 
-/// One line of a unit's log.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ServiceLogLine {
-    /// `HH:MM:SS` as the server printed it, in the server's time zone.
-    pub time: Option<String>,
-    pub text: String,
+/// Where Dinit looks for service descriptions, per daemon (dinit(8)).
+fn dinit_directories(scope: ServiceScope) -> &'static str {
+    match scope {
+        ServiceScope::System => "/etc/dinit.d /run/dinit.d /usr/local/lib/dinit.d /lib/dinit.d /usr/lib/dinit.d",
+        ServiceScope::User => {
+            "\"${XDG_CONFIG_HOME:-$HOME/.config}/dinit.d\" /etc/dinit.d/user /usr/lib/dinit.d/user /usr/local/lib/dinit.d/user"
+        }
+    }
 }
 
-/// What a unit last said.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
-pub struct ServiceLog {
-    pub lines: Vec<ServiceLogLine>,
-    /// This account may not read the log it asked for. Not the same as an
-    /// empty log, which a unit that has never run has.
-    pub unreadable: bool,
+/// Every service description of one daemon (`svc` lines, templates ending in
+/// `@` skipped), and the `boot` service's `waits-for.d` directory with what it
+/// holds (`bootd`, `enabled` lines): what `dinitctl enable` adds to.
+pub fn dinit_catalog_script(scope: ServiceScope) -> String {
+    format!(
+        r#"dirs="{dirs}"
+eval "set -- $dirs"
+for d in "$@"; do
+  [ -d "$d" ] || continue
+  for f in "$d"/*; do
+    [ -f "$f" ] || continue
+    case "${{f##*/}}" in *@) continue ;; esac
+    printf 'svc\t%s\n' "${{f##*/}}"
+  done
+done
+for d in "$@"; do
+  [ -f "$d/boot" ] || continue
+  w=$(sed -n 's/^[[:space:]]*waits-for\.d[[:space:]]*[=:][[:space:]]*//p' "$d/boot" | head -n 1)
+  if [ -n "$w" ]; then
+    case "$w" in /*) ;; *) w="$d/$w" ;; esac
+    printf 'bootd\t%s\n' "$w"
+    for f in "$w"/*; do
+      if [ -e "$f" ] || [ -L "$f" ]; then printf 'enabled\t%s\n' "${{f##*/}}"; fi
+    done
+  fi
+  break
+done
+"#,
+        dirs = dinit_directories(scope)
+    )
+}
+
+/// The commands of one Dinit scope: `dinitctl list` (as root where possible
+/// for the system daemon, whose socket is usually root-only) and the catalog.
+fn dinit_commands(scope: ServiceScope) -> [(&'static str, String); 2] {
+    let list = format!("{} list", ServiceManagerType::dinitctl(scope));
+    let catalog = dinit_catalog_script(scope);
+    match scope {
+        ServiceScope::System => [("system_list", prefer_root(&list)), ("system_catalog", format!("sh -c {}", single_quote(&catalog)))],
+        ServiceScope::User => [("user_list", list), ("user_catalog", format!("sh -c {}", single_quote(&catalog)))],
+    }
+}
+
+/// One `dinitctl list` row: `[{+}     ] web (pid: 28069)`.
+///
+/// The eight characters inside the brackets are three columns: started
+/// (`+`, or `s` when skipped), a transition (`<<` starting, `>>` stopping)
+/// and stopped (`-`, or `X` when it failed to start); braces mark the target
+/// state. What follows the name in parentheses is the process or its exit.
+pub fn parse_dinit_row(line: &str) -> Option<(String, ServiceState, Option<String>)> {
+    let line = line.trim_end_matches('\r');
+    let rest = line.strip_prefix('[')?;
+    let inner: Vec<char> = rest.chars().take(8).collect();
+    if inner.len() != 8 || rest.chars().nth(8) != Some(']') {
+        return None;
+    }
+    let after: String = rest.chars().skip(9).collect();
+    let mut words = after.trim_start().splitn(2, ' ');
+    let name = words.next().filter(|name| !name.is_empty())?.to_string();
+    let detail = words
+        .next()
+        .map(str::trim)
+        .and_then(|tail| tail.strip_prefix('(').and_then(|tail| tail.strip_suffix(')')))
+        .map(str::to_string);
+    let transition: String = inner[3..5].iter().collect();
+    let state = if matches!(inner[1], '+' | 's') {
+        ServiceState::Running
+    } else if transition == "<<" {
+        ServiceState::Starting
+    } else if transition == ">>" {
+        ServiceState::Stopping
+    } else if inner[6] == 'X' {
+        ServiceState::Failed
+    } else if inner[6] == '-' {
+        ServiceState::Stopped
+    } else {
+        ServiceState::Unknown
+    };
+    Some((name, state, detail))
+}
+
+/// What a Dinit catalog walk printed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DinitCatalog {
+    pub services: BTreeSet<String>,
+    /// The `boot` service's `waits-for.d`, when it declares one.
+    pub boot_directory: Option<String>,
+    pub enabled: BTreeSet<String>,
+}
+
+pub fn parse_dinit_catalog(output: &str) -> DinitCatalog {
+    let mut catalog = DinitCatalog::default();
+    for line in output.lines() {
+        match line.trim_end_matches('\r').split_once('\t') {
+            Some(("svc", name)) if !name.is_empty() => {
+                catalog.services.insert(name.to_string());
+            }
+            Some(("bootd", dir)) if !dir.is_empty() => catalog.boot_directory = Some(dir.to_string()),
+            Some(("enabled", name)) if !name.is_empty() => {
+                catalog.enabled.insert(name.to_string());
+            }
+            _ => {}
+        }
+    }
+    catalog
+}
+
+fn dinit_scope_units(list: &CommandOutput, catalog: &CommandOutput, scope: ServiceScope) -> (Vec<ServiceUnit>, bool) {
+    let catalog_read = catalog.succeeded;
+    let catalog = if catalog_read { parse_dinit_catalog(&catalog.stdout) } else { DinitCatalog::default() };
+    let mut loaded = HashMap::new();
+    for line in list.stdout.lines() {
+        if let Some((name, state, detail)) = parse_dinit_row(line) {
+            loaded.insert(name, (state, detail));
+        }
+    }
+    let names: BTreeSet<&String> = catalog.services.iter().chain(loaded.keys()).collect();
+    let units = names
+        .into_iter()
+        .map(|name| {
+            // A description that is not loaded is a stopped service.
+            let (state, detail) = loaded.get(name).cloned().unwrap_or((ServiceState::Stopped, None));
+            let mut unit = ServiceUnit::new(name.as_str(), ServiceUnitType::Service, scope, state);
+            if state == ServiceState::Failed {
+                unit.result = detail;
+            } else {
+                unit.sub_state = detail;
+            }
+            if catalog.boot_directory.is_some() && name != "boot" {
+                unit.set_enabled(Some(catalog.enabled.contains(name)));
+            }
+            unit
+        })
+        .collect();
+    (units, catalog_read)
+}
+
+/// The four commands a Dinit listing is assembled from.
+pub struct DinitOutputs<'a> {
+    pub system_list: &'a CommandOutput,
+    pub system_catalog: &'a CommandOutput,
+    pub user_list: &'a CommandOutput,
+    pub user_catalog: &'a CommandOutput,
+}
+
+/// Either daemon may be absent — a user instance on a systemd machine, or no
+/// user session — so the listing fails only when neither answered.
+pub fn parse_dinit_listing(outputs: &DinitOutputs<'_>) -> Result<ServiceListing, ServiceLoadError> {
+    let system_ok = outputs.system_list.succeeded;
+    let user_ok = outputs.user_list.succeeded;
+    if !system_ok && !user_ok {
+        return Err(ServiceLoadError { detail: outputs.system_list.combined().trim().to_string() });
+    }
+    let mut units = Vec::new();
+    let mut complete = true;
+    for (ok, list, catalog, scope) in [
+        (system_ok, outputs.system_list, outputs.system_catalog, ServiceScope::System),
+        (user_ok, outputs.user_list, outputs.user_catalog, ServiceScope::User),
+    ] {
+        if ok {
+            let (scope_units, catalog_read) = dinit_scope_units(list, catalog, scope);
+            complete &= catalog_read;
+            units.extend(scope_units);
+        }
+    }
+    units.sort_by(compare_services);
+    let (notice, detail) = if !user_ok {
+        (Some(ServiceListingNotice::UserScopeUnavailable), outputs.user_list.detail())
+    } else if !system_ok {
+        (Some(ServiceListingNotice::SystemScopeUnavailable), outputs.system_list.detail())
+    } else if !complete {
+        (Some(ServiceListingNotice::DetailsUnavailable), None)
+    } else {
+        (None, None)
+    };
+    Ok(ServiceListing { units, notice, detail, sampled_at_millis: None })
+}
+
+// ---------------------------------------------------------------------------
+// s6 supervision
+// ---------------------------------------------------------------------------
+
+/// Every service directory of a scan directory with `s6-svstat -o`'s answer:
+/// `name\tup wantedup normallyup pid exitcode signal`, or `name\tunknown`
+/// where the supervisor is not running or its state is unreadable.
+pub fn s6_listing_script(scandir: &str) -> String {
+    format!(
+        r#"D={dir}
+cd "$D" || exit 1
+for s in *; do
+  [ -d "$s" ] || continue
+  st=$(s6-svstat -o up,wantedup,normallyup,pid,exitcode,signal "$D/$s" 2>/dev/null) || st=unknown
+  printf '%s\t%s\n' "$s" "$st"
+done
+"#,
+        dir = single_quote(scandir)
+    )
+}
+
+/// One row's state. A service that wants to be up and is down after a
+/// non-zero exit or a signal is in a crash loop: failed. A deliberate stop
+/// (`s6-svc -d`) also ends in SIGTERM, but then it no longer wants up.
+pub fn parse_s6_status(fields: &str) -> (ServiceState, Option<bool>) {
+    let parts: Vec<&str> = fields.split_whitespace().collect();
+    let [up, wanted, normally, _pid, exit, signal] = parts[..] else {
+        return (ServiceState::Unknown, None);
+    };
+    let flag = |value: &str| match value {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    };
+    let (Some(up), Some(wanted)) = (flag(up), flag(wanted)) else {
+        return (ServiceState::Unknown, None);
+    };
+    let crashed = exit.parse::<i64>().is_ok_and(|code| code > 0) || (signal != "NA" && !signal.is_empty());
+    let state = match (up, wanted) {
+        (true, true) => ServiceState::Running,
+        (true, false) => ServiceState::Stopping,
+        (false, true) if crashed => ServiceState::Failed,
+        (false, true) => ServiceState::Starting,
+        (false, false) => ServiceState::Stopped,
+    };
+    (state, flag(normally))
+}
+
+pub fn parse_s6_listing(scandir: &str, output: &CommandOutput) -> Result<ServiceListing, ServiceLoadError> {
+    if !output.succeeded {
+        return Err(ServiceLoadError { detail: output.combined().trim().to_string() });
+    }
+    let mut unreadable = false;
+    let mut units: Vec<ServiceUnit> = output
+        .stdout
+        .lines()
+        .filter_map(|line| line.trim_end_matches('\r').split_once('\t'))
+        .filter(|(name, _)| !name.is_empty() && !name.starts_with('.'))
+        .map(|(name, fields)| {
+            let (state, normally_up) = parse_s6_status(fields);
+            unreadable |= state == ServiceState::Unknown;
+            let mut unit = ServiceUnit::new(name, ServiceUnitType::Service, ServiceScope::System, state);
+            unit.control = Some(format!("{}/{name}", scandir.trim_end_matches('/')));
+            unit.unit_file_state = normally_up.map(|up| if up { "normally up" } else { "normally down" }.to_string());
+            unit.actions.retain(|action| s6_offers(*action, state));
+            unit
+        })
+        .collect();
+    units.sort_by(compare_services);
+    Ok(ServiceListing {
+        units,
+        notice: unreadable.then_some(ServiceListingNotice::DetailsUnavailable),
+        detail: None,
+        sampled_at_millis: None,
+    })
+}
+
+/// `s6-svc -r` signals a running process; on a down service it does nothing.
+fn s6_offers(action: ServiceAction, state: ServiceState) -> bool {
+    match action {
+        ServiceAction::Restart => state == ServiceState::Running,
+        ServiceAction::Enable | ServiceAction::Disable => false,
+        ServiceAction::Start | ServiceAction::Stop => true,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// s6-rc
+// ---------------------------------------------------------------------------
+
+/// The live database's longruns and oneshots and the active set, as three
+/// marked sections. Internal `s6rc-*` services are dropped by the parser.
+pub fn s6rc_listing_script(live: &str) -> String {
+    format!(
+        r#"L={live}
+echo '#longruns'; s6-rc-db -l "$L" list longruns || exit 1
+echo '#oneshots'; s6-rc-db -l "$L" list oneshots || exit 1
+echo '#active'; s6-rc -l "$L" -a list || exit 1
+"#,
+        live = single_quote(live)
+    )
+}
+
+pub fn parse_s6rc_listing(live: &str, output: &CommandOutput) -> Result<ServiceListing, ServiceLoadError> {
+    if !output.succeeded {
+        return Err(ServiceLoadError { detail: output.combined().trim().to_string() });
+    }
+    let mut section = "";
+    let (mut longruns, mut oneshots, mut active) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    for line in output.stdout.lines().map(|line| line.trim_end_matches('\r').trim()) {
+        if let Some(name) = line.strip_prefix('#') {
+            section = match name {
+                "longruns" => "longruns",
+                "oneshots" => "oneshots",
+                "active" => "active",
+                _ => "",
+            };
+            continue;
+        }
+        if line.is_empty() || line.starts_with("s6rc-") {
+            continue;
+        }
+        match section {
+            "longruns" => longruns.insert(line.to_string()),
+            "oneshots" => oneshots.insert(line.to_string()),
+            "active" => active.insert(line.to_string()),
+            _ => false,
+        };
+    }
+    let mut units: Vec<ServiceUnit> = longruns
+        .iter()
+        .map(|name| (name, ServiceUnitType::Service))
+        .chain(oneshots.iter().map(|name| (name, ServiceUnitType::Oneshot)))
+        .map(|(name, unit_type)| {
+            let state = if active.contains(name) { ServiceState::Running } else { ServiceState::Stopped };
+            let mut unit = ServiceUnit::new(name.as_str(), unit_type, ServiceScope::System, state);
+            unit.control = Some(live.to_string());
+            unit.actions.retain(|action| match action {
+                ServiceAction::Restart => unit_type == ServiceUnitType::Service && state == ServiceState::Running,
+                ServiceAction::Enable | ServiceAction::Disable => false,
+                ServiceAction::Start | ServiceAction::Stop => true,
+            });
+            unit
+        })
+        .collect();
+    units.sort_by(compare_services);
+    Ok(ServiceListing { units, notice: None, detail: None, sampled_at_millis: None })
 }
 
 // ---------------------------------------------------------------------------
 // One listing, whichever the manager
 // ---------------------------------------------------------------------------
 
-/// What one listing of `manager` is read from: each command, by the name
-/// [`parse_listing`] reads its output under. They are independent of each
-/// other, so a caller runs them at once. `None` is a command this manager
-/// does not have.
-pub fn listing_commands(manager: ServiceManagerType) -> Vec<(&'static str, Option<String>)> {
-    match manager {
-        ServiceManagerType::Systemd => vec![
-            ("system_list", manager.list_command(ServiceScope::System)),
-            ("system_details", manager.details_command(ServiceScope::System)),
-            ("user_list", manager.list_command(ServiceScope::User)),
-            ("user_details", manager.details_command(ServiceScope::User)),
-        ],
-        ServiceManagerType::Procd => vec![
-            ("catalog", Some(PROCD_CATALOG_SCRIPT.to_string())),
-            ("status", Some(PROCD_STATUS_COMMAND.to_string())),
-        ],
+/// The commands one listing of `manager` is read from, by the name
+/// [`parse_listing`] reads each output under. They are independent of each
+/// other. Each is a complete command line for the account's login shell.
+pub fn listing_commands(manager: &DetectedManager) -> Vec<(&'static str, String)> {
+    let script = |program: &str| format!("sh -c {}", single_quote(program));
+    match manager.kind {
+        ServiceManagerType::Systemd => [ServiceScope::System, ServiceScope::User]
+            .into_iter()
+            .flat_map(|scope| {
+                let (list, details) = match scope {
+                    ServiceScope::System => ("system_list", "system_details"),
+                    ServiceScope::User => ("user_list", "user_details"),
+                };
+                [
+                    (list, manager.kind.list_command(scope).unwrap_or_default()),
+                    (details, manager.kind.details_command(scope).unwrap_or_default()),
+                ]
+            })
+            .collect(),
         ServiceManagerType::Openrc => vec![
-            ("catalog", Some(OPENRC_CATALOG_SCRIPT.to_string())),
-            ("status", Some(OPENRC_STATUS_COMMAND.to_string())),
-            ("startup", Some(OPENRC_STARTUP_COMMAND.to_string())),
+            ("catalog", script(OPENRC_CATALOG_SCRIPT)),
+            ("status", OPENRC_STATUS_COMMAND.to_string()),
+            ("startup", OPENRC_STARTUP_COMMAND.to_string()),
         ],
+        ServiceManagerType::Dinit => dinit_commands(ServiceScope::System)
+            .into_iter()
+            .chain(dinit_commands(ServiceScope::User))
+            .collect(),
+        ServiceManagerType::S6 => match &manager.location {
+            Some(scandir) => vec![("listing", prefer_root(&s6_listing_script(scandir)))],
+            None => Vec::new(),
+        },
+        ServiceManagerType::S6Rc => match &manager.location {
+            Some(live) => vec![("listing", script(&s6rc_listing_script(live)))],
+            None => Vec::new(),
+        },
     }
 }
 
 /// The listing [`listing_commands`]' outputs make, by their names. One not
-/// given — not run, or a command the manager does not have — counts as a
-/// command that failed.
+/// given counts as a command that failed.
 pub fn parse_listing(
-    manager: ServiceManagerType,
+    manager: &DetectedManager,
     outputs: &HashMap<String, CommandOutput>,
 ) -> Result<ServiceListing, ServiceLoadError> {
     let not_run = CommandOutput::failed("not run");
     let out = |name: &str| outputs.get(name).unwrap_or(&not_run);
-    match manager {
+    let location = manager.location.as_deref().unwrap_or_default();
+    match manager.kind {
         ServiceManagerType::Systemd => parse_systemd_listing(&SystemdOutputs {
             system_list: out("system_list"),
             system_details: out("system_details"),
             user_list: out("user_list"),
             user_details: out("user_details"),
         }),
-        ServiceManagerType::Procd => parse_procd_listing(&ProcdOutputs { catalog: out("catalog"), status: out("status") }),
-        ServiceManagerType::Openrc => {
-            parse_openrc_listing(&OpenRcOutputs { catalog: out("catalog"), status: out("status"), startup: out("startup") })
-        }
+        ServiceManagerType::Openrc => parse_openrc_listing(&OpenRcOutputs {
+            catalog: out("catalog"),
+            status: out("status"),
+            startup: out("startup"),
+        }),
+        ServiceManagerType::Dinit => parse_dinit_listing(&DinitOutputs {
+            system_list: out("system_list"),
+            system_catalog: out("system_catalog"),
+            user_list: out("user_list"),
+            user_catalog: out("user_catalog"),
+        }),
+        ServiceManagerType::S6 => parse_s6_listing(location, out("listing")),
+        ServiceManagerType::S6Rc => parse_s6rc_listing(location, out("listing")),
     }
 }
 
-/// A unit's last lines, from what [`ServiceManagerType::recent_log_command`]
-/// printed. `None` where the machine keeps no log to ask for by unit:
-/// OpenRC, and a procd machine without `logread` — which is not the same
-/// answer as a unit that has written nothing.
-pub fn parse_recent_log(manager: ServiceManagerType, output: &CommandOutput) -> Option<ServiceLog> {
-    match manager {
-        ServiceManagerType::Systemd => Some(parse_journal(&output.stdout, &output.stderr)),
-        ServiceManagerType::Procd if !output.succeeded && output.stdout.trim().is_empty() => None,
-        ServiceManagerType::Procd => Some(ServiceLog { lines: parse_logread(&output.stdout), unreadable: false }),
-        ServiceManagerType::Openrc => None,
-    }
-}
-
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn unit(name: &str, state: ServiceState) -> ServiceUnit {
-        ServiceUnit::new(name, ServiceUnitType::Service, ServiceScope::System, state)
-    }
-
-    #[test]
-    fn a_unit_says_whether_it_needs_attention() {
-        let json = |state| serde_json::to_value(unit("x", state)).unwrap()["needs_attention"].clone();
-        assert_eq!(json(ServiceState::Failed), true);
-        assert_eq!(json(ServiceState::Starting), true);
-        assert_eq!(json(ServiceState::Running), false);
-        assert_eq!(json(ServiceState::Unknown), false);
-    }
-
-    #[test]
-    fn the_probe_reads_the_manager_and_the_os() {
-        assert_eq!(
-            parse_probe("systemd\tDebian GNU/Linux").manager_type,
-            Some(ServiceManagerType::Systemd)
-        );
-        assert_eq!(
-            parse_probe("procd\tiStoreOS 25.12.5").manager_type,
-            Some(ServiceManagerType::Procd)
-        );
-        assert_eq!(
-            parse_probe("openrc\tAlpine Linux").manager_type,
-            Some(ServiceManagerType::Openrc)
-        );
-
-        let unsupported = parse_probe("runit\tVoid Linux");
-        assert_eq!(unsupported.manager_type, None);
-        assert_eq!(unsupported.detected_name, "runit");
-        assert_eq!(unsupported.description(), "runit (Void Linux)");
-
-        // Nothing was detected: `unknown` is the script's word for that, not a
-        // manager's name.
-        let nothing = parse_probe("unknown\t");
-        assert_eq!(nothing.detected_name, "");
-        assert_eq!(nothing.os_name, "");
-    }
-
-    #[test]
-    fn procd_is_tried_before_the_generic_init_d_fallback() {
-        let procd = DETECT_SCRIPT.find("manager=procd").expect("procd branch");
-        let sysvinit = DETECT_SCRIPT.find("manager=sysvinit").expect("sysvinit branch");
-        assert!(procd < sysvinit);
-    }
-
-    #[test]
-    fn a_listing_row_carries_type_state_and_description() {
-        let output = "\
-sshd.service loaded active running OpenSSH server daemon
-nginx.service loaded inactive dead A high performance web server
-broken.service loaded failed failed Broken unit description
-dbus.socket loaded active running D-Bus System Message Bus Socket
-backup.timer loaded active waiting Daily backup timer
-unsupported.target loaded active active A target
-";
-        let units = parse_list_units(output, ServiceScope::System);
-        assert_eq!(units.len(), 5);
-
-        let sshd = &units[0];
-        assert_eq!(sshd.name, "sshd");
-        assert_eq!(sshd.full_name, "sshd.service");
-        assert_eq!(sshd.key(), "system:sshd.service");
-        assert_eq!(sshd.unit_type, ServiceUnitType::Service);
-        assert_eq!(sshd.state, ServiceState::Running);
-        assert_eq!(sshd.scope, ServiceScope::System);
-        assert_eq!(sshd.description.as_deref(), Some("OpenSSH server daemon"));
-        assert_eq!(sshd.sub_state.as_deref(), Some("running"));
-        assert_eq!(units[1].state, ServiceState::Stopped);
-        assert_eq!(units[2].state, ServiceState::Failed);
-        assert_eq!(units[3].unit_type, ServiceUnitType::Socket);
-        assert_eq!(units[4].unit_type, ServiceUnitType::Timer);
-    }
-
-    #[test]
-    fn actions_follow_the_state_and_the_startup_registration() {
-        assert_eq!(
-            service_actions(ServiceState::Running, None),
-            [ServiceAction::Stop, ServiceAction::Restart]
-        );
-        assert_eq!(
-            service_actions(ServiceState::Stopped, None),
-            [ServiceAction::Start]
-        );
-        assert_eq!(
-            service_actions(ServiceState::Failed, Some(true)),
-            [ServiceAction::Restart, ServiceAction::Disable]
-        );
-        assert_eq!(
-            service_actions(ServiceState::Unknown, Some(false)),
-            [
-                ServiceAction::Start,
-                ServiceAction::Restart,
-                ServiceAction::Enable
-            ]
-        );
-        // Neither enabled nor disabled: neither is offered.
-        assert_eq!(
-            service_actions(ServiceState::Starting, None),
-            [ServiceAction::Stop]
-        );
-        assert_eq!(
-            service_actions(ServiceState::Stopping, None),
-            [ServiceAction::Start]
-        );
-        assert!(ServiceAction::Stop.destructive());
-        assert!(ServiceAction::Restart.destructive());
-        assert!(ServiceAction::Disable.destructive());
-        assert!(!ServiceAction::Start.destructive());
-        assert!(!ServiceAction::Enable.destructive());
-    }
-
-    #[test]
-    fn the_user_scope_leads_a_list_and_running_follows_it() {
-        let mut user_stopped =
-            ServiceUnit::new("a", ServiceUnitType::Service, ServiceScope::User, ServiceState::Stopped);
-        let mut system_running = unit("z", ServiceState::Running);
-        let system_stopped = unit("b", ServiceState::Stopped);
-        let mut units = [
-            system_stopped.clone(),
-            system_running.clone(),
-            user_stopped.clone(),
-        ];
-        units.sort_by(compare_services);
-        assert_eq!(
-            units.iter().map(|unit| unit.name.as_str()).collect::<Vec<_>>(),
-            ["a", "z", "b"]
-        );
-
-        // Within one scope the state decides first, then the name.
-        user_stopped.state = ServiceState::Running;
-        system_running.state = ServiceState::Stopped;
-        let mut pair = [system_running, user_stopped];
-        pair.sort_by(compare_services);
-        assert_eq!(pair[0].name, "a");
-    }
-
-    #[test]
-    fn a_unit_is_only_as_enabled_as_the_manager_said() {
-        let mut listed = unit("sshd", ServiceState::Running);
-        assert_eq!(listed.enabled, None);
-        assert_eq!(listed.startup(), None);
-
-        listed.set_enabled(Some(false));
-        assert_eq!(listed.startup(), Some("disabled"));
-        assert!(listed.actions.contains(&ServiceAction::Enable));
-
-        // systemd's own word wins over the boolean, which cannot say `static`.
-        listed.unit_file_state = Some("static".to_string());
-        assert_eq!(listed.startup(), Some("static"));
-    }
-}

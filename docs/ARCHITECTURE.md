@@ -16,7 +16,7 @@ and independent Linux Monitor. [Building](BUILDING.md) · [Current evidence](TES
 | `crates/sync` | Hybrid-clock merge rules, encrypted segments and passphrase-protected backup envelopes |
 | `assets/locales` | TOML translation source catalogs |
 | `crates/protocol` | Monitor wire types, capability responses and version negotiation |
-| `crates/sbm_parser`, `crates/sbm_redfish`, `crates/sbm_virt` | Shared remote command generators, parsers and API clients |
+| `crates/sbm_parser` | Remote command generators and parsers: status, service managers (systemd, OpenRC, Dinit, s6, s6-rc), libvirt through `virsh` |
 | `crates/sbm_native` and `monitor` | Linux collection, authentication, metrics retention and HTTP service |
 
 Application services mediate SSH bytes and the terminal core. Graphics receives

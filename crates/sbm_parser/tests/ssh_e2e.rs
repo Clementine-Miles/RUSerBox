@@ -19,7 +19,7 @@
 
 use sbm_parser::commands;
 use sbm_parser::output::CommandOutput;
-use sbm_parser::{bench, container, cron, files, service, zellij};
+use sbm_parser::{service, zellij};
 use sbm_parser::script::{self, ScriptOptions, ShellFunc};
 use sbm_parser::SystemType;
 use std::io::{Read, Write};
@@ -641,27 +641,26 @@ fn ssh_e2e_unix_service_listing() {
         ssh_host().expect("SBM_E2E_SSH_HOST must be set in the environment or workspace-root .env");
     let probe = service::parse_probe(&ssh(&host, service::DETECT_SCRIPT, None).expect("run the detector"));
     let manager = probe
-        .manager_type
+        .select(None)
+        .cloned()
         .unwrap_or_else(|| panic!("no manager this build lists: {:?}", probe.description()));
 
-    let outputs: std::collections::HashMap<String, CommandOutput> = service::listing_commands(manager)
+    let outputs: std::collections::HashMap<String, CommandOutput> = service::listing_commands(&manager)
         .into_iter()
         .map(|(name, command)| {
-            let output = match command {
-                Some(command) => match run_ssh(&host, &command, None) {
-                    Ok(out) => CommandOutput {
-                        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-                        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-                        succeeded: out.status.success(),
-                    },
-                    Err(e) => CommandOutput::failed(e),
+            let output = match run_ssh(&host, &command, None) {
+                Ok(out) => CommandOutput {
+                    stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                    succeeded: out.status.success(),
                 },
-                None => CommandOutput::failed("no such command"),
+                Err(e) => CommandOutput::failed(e),
             };
             (name.to_string(), output)
         })
         .collect();
-    let listing = service::parse_listing(manager, &outputs).unwrap_or_else(|e| panic!("listing: {}", e.detail));
+    let listing = service::parse_listing(&manager, &outputs).unwrap_or_else(|e| panic!("listing: {}", e.detail));
+    let manager = manager.kind;
     assert!(!listing.units.is_empty(), "a machine with no units: {:?}", listing.notice);
     if manager == service::ServiceManagerType::Systemd {
         assert!(listing.sampled_at_millis.is_some(), "the machine's clock comes with the timestamps");
@@ -670,206 +669,12 @@ fn ssh_e2e_unix_service_listing() {
             "a systemd machine runs something"
         );
     }
-    // The commands for a unit are built from it, and its log reads.
-    let unit = &listing.units[0];
-    if let Some(command) = manager.recent_log_command(unit, 3) {
-        let out = run_ssh(&host, &command, None).expect("read a log");
-        let output = CommandOutput {
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-            succeeded: out.status.success(),
-        };
-        let _ = service::parse_recent_log(manager, &output);
-    }
-}
-
-/// The benchmark's install and poll on a real machine, as the app runs them
-/// (each command is its own `sh -c`, handed to the login shell), under a
-/// throwaway `HOME` so the account's own copy is not touched. Nothing is
-/// benchmarked.
-#[test]
-#[ignore = "requires SBM_E2E_SSH_HOST and a reachable SSH server"]
-fn ssh_e2e_unix_bench_install_and_poll() {
-    let host =
-        ssh_host().expect("SBM_E2E_SSH_HOST must be set in the environment or workspace-root .env");
-    const HOME: &str = "/tmp/server_box_e2e_bench";
-    let at_home = |command: &str| format!("env HOME={HOME} {command}");
-    let run = |command: &str, stdin: Option<&str>| {
-        let out = run_ssh(&host, &at_home(command), stdin).expect("ssh");
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    };
-    let _ = ssh(&host, &format!("rm -rf {HOME} && mkdir -p {HOME}"), None);
-
-    assert!(run(&bench::probe_command(), None).contains(bench::SCRIPT_MISSING));
-    let installed = run(&bench::install_entry(), Some("#!/bin/sh\nexit 0\n"));
-    assert!(installed.contains(bench::SCRIPT_INSTALLED), "{installed}");
-    assert!(run(&bench::probe_command(), None).contains(bench::SCRIPT_PRESENT));
-
-    // No run there: answered, and absent.
-    let poll = bench::BenchPollState::parse(&run(&bench::poll_command(&bench::run_dir("")), None));
-    assert!(poll.answered, "{poll:?}");
-    assert!(!poll.dir_exists, "{poll:?}");
-
-    let _ = ssh(&host, &format!("rm -rf {HOME}"), None);
-}
-
-/// The account's crontab, read as the app reads it, and written back by
-/// nobody: the check is that the document renders back to exactly what
-/// `crontab -l` printed, which is what a save would send.
-#[test]
-#[ignore = "requires SBM_E2E_SSH_HOST and a reachable SSH server"]
-fn ssh_e2e_unix_cron_listing() {
-    let host =
-        ssh_host().expect("SBM_E2E_SSH_HOST must be set in the environment or workspace-root .env");
-    let quoted = format!("sh -c '{}'", cron::LIST_SCRIPT.replace('\'', r"'\''"));
-    let out = run_ssh(&host, &quoted, None).expect("ssh");
-    let (stdout, stderr) = (
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    );
-    let catalog = match cron::read_listing(&stdout, &stderr, out.status.code(), out.status.success()) {
-        Ok(catalog) => catalog,
-        Err(failure) if failure.not_installed => {
-            eprintln!("skipped: crontab is not installed on {host}");
-            return;
-        }
-        Err(failure) => panic!("listing: {failure:?}"),
-    };
-    assert!(!catalog.user.is_empty());
-    assert!(catalog.clock.is_some(), "a date that knows %z: {stdout}");
-
-    let raw = ssh_stdout(&host, "crontab -l 2>/dev/null").replace("\r\n", "\n");
-    let expected = if raw.is_empty() || raw.ends_with('\n') { raw } else { format!("{raw}\n") };
-    assert_eq!(catalog.document.render(), expected);
-}
-
-/// Docker and Podman, each the host has, listed the way the app refreshes
-/// them: one batch, split on its marker, each part parsed. Read only, and
-/// skipped where neither runtime answers this account.
-#[test]
-#[ignore = "requires SBM_E2E_SSH_HOST and a reachable SSH server"]
-fn ssh_e2e_unix_container_listing() {
-    let host =
-        ssh_host().expect("SBM_E2E_SSH_HOST must be set in the environment or workspace-root .env");
-    use container::{ContainerCmd, ContainerType};
-    let separator = format!("{}_e2e_0", container::SEPARATOR_PREFIX);
-    let cmds = [ContainerCmd::Version, ContainerCmd::Ps, ContainerCmd::Stats];
-    let mut exercised = 0;
-    for ty in [ContainerType::Docker, ContainerType::Podman] {
-        let batch = ContainerCmd::exec_selected(&cmds, ty, &separator);
-        let command = container::build_runtime_command(&batch, ty, None, false);
-        let out = run_ssh(&host, &command, None).expect("ssh");
-        let (stdout, stderr) = (
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        );
-        let code = out.status.code().unwrap_or(-1);
-        // Skipped only where the runtime is absent, or refuses this account
-        // (the app's sudo path, which this test does not take). Any other
-        // failure is the runtime misbehaving, and fails the test.
-        let refused = stderr.to_lowercase().contains("permission denied");
-        if container::is_not_installed(ty, &stdout, &stderr, code) || refused {
-            eprintln!("{}: not usable here: {:?}", ty.name(), container::user_facing_output(&stderr, &stdout));
-            continue;
-        }
-        assert!(
-            out.status.success(),
-            "{} failed (exit {code}): {:?}",
-            ty.name(),
-            container::user_facing_output(&stderr, &stdout)
-        );
-        if ty == ContainerType::Docker && container::is_podman_emulation(&stderr) {
-            continue;
-        }
-        let segments = container::split_segments(&stdout, &separator);
-        assert_eq!(segments.len(), cmds.len(), "{stdout}");
-        assert!(container::parse_version(&segments[0]).is_some(), "{}", segments[0]);
-        let listed = match ty {
-            ContainerType::Docker => container::parse_docker_ps(&segments[1]),
-            ContainerType::Podman => container::parse_podman_ps(&segments[1]),
-        };
-        let rows = segments[1].lines().filter(|l| !l.trim().is_empty()).count();
-        assert_eq!(listed.len(), rows, "every row read: {}", segments[1]);
-
-        let images = ContainerCmd::Images.exec(ty);
-        let out = run_ssh(&host, &container::build_runtime_command(&images, ty, None, false), None).expect("ssh");
-        assert!(out.status.success());
-        let raw = String::from_utf8_lossy(&out.stdout).into_owned();
-        let parsed = container::parse_images(&raw, ty);
-        // Docker answers a line per image, Podman one array.
-        assert_eq!(parsed.is_empty(), raw.trim().is_empty() || raw.trim() == "[]", "{raw}");
-        eprintln!("{}: {} containers, {} images", ty.name(), listed.len(), parsed.len());
-        exercised += 1;
-    }
-    if exercised == 0 {
-        eprintln!("skipped: no container runtime answers on {host}");
-    }
-}
-
-/// The file browser's shell listing and stat on a real machine, as SCP runs
-/// them: the command handed to the login shell as it is. Read only.
-#[test]
-#[ignore = "requires SBM_E2E_SSH_HOST and a reachable SSH server"]
-fn ssh_e2e_unix_file_listing() {
-    let host =
-        ssh_host().expect("SBM_E2E_SSH_HOST must be set in the environment or workspace-root .env");
-    let out = run_ssh(&host, &files::list_command("/etc"), None).expect("ssh");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let entries = files::parse_records(&String::from_utf8_lossy(&out.stdout)).expect("a listing");
-    let hosts = entries.iter().find(|e| e.name == "hosts").expect("/etc/hosts listed");
-    assert_eq!(hosts.kind, files::FileKind::File);
-    assert!(hosts.size.is_some() && hosts.mode.is_some() && hosts.mtime.is_some());
-
-    let out = run_ssh(&host, &files::stat_command("/etc/hosts"), None).expect("ssh");
-    assert_eq!(files::parse_records(&String::from_utf8_lossy(&out.stdout)).unwrap()[0].name, "hosts");
-
-    // The commands with shell syntax of their own, through the login shell
-    // (fish on some test machines), in a throwaway directory.
-    // A directory of its own, made by `mktemp` so nothing already on the host
-    // is touched, and removed by the guard on every way out of the test.
-    let dir = ssh(&host, "mktemp -d /tmp/server_box_e2e.XXXXXX", None).expect("mktemp").trim().to_owned();
-    assert!(dir.starts_with("/tmp/server_box_e2e."), "{dir}");
-    struct Cleanup<'a>(&'a str, String);
-    impl Drop for Cleanup<'_> {
-        fn drop(&mut self) {
-            let _ = ssh(self.0, &format!("rm -rf -- '{}'", self.1), None);
+    // Every offered action has a command.
+    for unit in &listing.units {
+        for action in &unit.actions {
+            assert!(manager.command_for(unit, *action).is_some(), "{} {}", unit.full_name, action.as_str());
         }
     }
-    let _cleanup = Cleanup(&host, dir.clone());
-    let dir = dir.as_str();
-    // Absent for certain: the directory was empty when made.
-    let out = run_ssh(&host, &files::stat_command(&format!("{dir}/missing")), None).expect("ssh");
-    assert_eq!(out.status.code(), Some(files::STAT_ABSENT_EXIT));
-    ssh(&host, &format!("mkdir {dir}/d && echo x > {dir}/f"), None).expect("set up");
-    let rename = run_ssh(&host, &files::rename_command(&format!("{dir}/f"), &format!("{dir}/d")), None).expect("ssh");
-    assert!(!rename.status.success(), "a rename onto a directory is refused");
-    assert!(has_file(&host, &format!("{dir}/f")));
-    let renamed = run_ssh(&host, &files::rename_command(&format!("{dir}/f"), &format!("{dir}/g")), None).expect("ssh");
-    assert!(renamed.status.success(), "{}", String::from_utf8_lossy(&renamed.stderr));
-    for path in [format!("{dir}/g"), format!("{dir}/d")] {
-        let out = run_ssh(&host, &files::remove_command(&path, None, false, false), None).expect("ssh");
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        assert!(!has_file(&host, &path));
-    }
-
-    // The Agent's guest file tools, handed to `sh` as the local userland runs
-    // them: an atomic write that keeps the mode, and a capped read.
-    let target = format!("{dir}/run.sh");
-    let _ = ssh(&host, &format!("printf old > {target} && chmod 755 {target}"), None);
-    ssh(&host, &files::atomic_write_command(&target), Some("aGVsbG8gd29ybGQ=")).expect("write");
-    assert_eq!(ssh_stdout(&host, &format!("stat -c %a {target}")).trim(), "755");
-    // A new file takes the umask's mode, not mktemp's 0600.
-    let fresh = format!("{dir}/new.txt");
-    ssh(&host, &format!("umask 022; {}", files::atomic_write_command(&fresh)), Some("aGk=")).expect("write new");
-    assert_eq!(ssh_stdout(&host, &format!("stat -c %a {fresh}")).trim(), "644");
-    assert_eq!(ssh_stdout(&host, &format!("ls {dir}")).lines().filter(|l| l.starts_with("new.txt.")).count(), 0, "no staged copy left behind");
-    let read = ssh(&host, &files::capped_read_command(&target, 5), None).expect("read");
-    assert_eq!(files::parse_capped_read(&read, 5).unwrap(), (11, b"hello".to_vec()));
-    let root = ssh(&host, &files::stat_command("/"), None).expect("stat /");
-    assert_eq!(files::parse_records(&root).unwrap()[0].name, "/");
-
-    let home = files::parse_home(&ssh_stdout(&host, &files::home_command(ssh_stdout(&host, "id -un").trim())));
-    assert!(home.is_some_and(|h| h.starts_with('/')));
 }
 
 /// Zellij discovery on a real machine, when installed on the test host.

@@ -1,0 +1,25 @@
+<node>
+  <domain type='test' xmlns:test='http://libvirt.org/schemas/domain/test/1.0'>
+    <name>web</name>
+    <uuid>6f1a2b3c-4d5e-4f60-8172-839405a6b7c8</uuid>
+    <memory unit='MiB'>512</memory>
+    <vcpu>2</vcpu>
+    <os><type>hvm</type></os>
+  </domain>
+  <domain type='test' xmlns:test='http://libvirt.org/schemas/domain/test/1.0'>
+    <name>db</name>
+    <uuid>0b9e8d7c-6b5a-4c3d-9e2f-1a0b9c8d7e6f</uuid>
+    <memory unit='MiB'>1024</memory>
+    <vcpu>4</vcpu>
+    <os><type>hvm</type></os>
+    <test:runstate>5</test:runstate>
+  </domain>
+  <domain type='test' xmlns:test='http://libvirt.org/schemas/domain/test/1.0'>
+    <name>paused one</name>
+    <uuid>11111111-2222-4333-8444-555555555555</uuid>
+    <memory unit='MiB'>256</memory>
+    <vcpu>1</vcpu>
+    <os><type>hvm</type></os>
+    <test:runstate>3</test:runstate>
+  </domain>
+</node>

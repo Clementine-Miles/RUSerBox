@@ -50,15 +50,20 @@ The caller cancels an upload through its transfer token and awaits the outcome s
 
 ## Server administration
 
-The **Server** section of a saved machine runs the shared `sbm_parser` and `sbm_virt` generators over the connection pool and shows what their parsers return. Nothing is installed on the server.
+The **Server** section of a saved machine runs the shared `sbm_parser` generators over the connection pool and shows what their parsers return. Nothing is installed on the server.
 
 - **Read status** runs `sbm_parser::script::status_program` through `sh -c`: the built-in fast probes behind the usual header, without the user's custom commands. The page shows host, OS, uptime, CPU, memory, filesystems and addresses. CPU use is the change between two readings, or the average since boot for the first reading.
-- **List services** detects the service manager with `service::DETECT_SCRIPT`, then runs that manager's listing commands on the same connection (`ConnectionPool::execute_batch`). systemd, OpenRC and procd are listed; other managers are reported by name.
-- **List guests** runs `libvirt::overview_script` against `qemu:///system` as the login account. Proxmox VE's HTTP API is not used from Android.
+- **List services** detects the service managers with `service::DETECT_SCRIPT`, then runs one manager's listing commands on the same connection (`ConnectionPool::execute_batch`). Detection is by capability, not by PID 1 or a command on `PATH` alone: systemd needs `/run/systemd/system`, OpenRC its runtime directory, Dinit a control socket, s6 a scan directory with `.s6-svscan`, s6-rc a live directory. Every usable manager is reported; the default follows PID 1, then the order systemd, Dinit, s6-rc, OpenRC, s6. When several coexist (a Dinit user instance beside systemd, s6-rc over its s6 tree) the page offers the others and lists the one chosen. Unsupported managers (runit, launchd) are reported by name.
+  - systemd: system and user units; enable/disable through unit files.
+  - OpenRC: services and runlevel registration (`rc-update`).
+  - Dinit: the system daemon (`dinitctl -s`) and this account's user daemon (`dinitctl -u`). Services that are described but not loaded are listed as stopped. Enable/disable is offered only where the `boot` service declares `waits-for.d`.
+  - s6: the services of a scan directory (`s6-svstat -o`, `s6-svc -u|-d|-r`). A service that wants up but keeps exiting is failed. "Normally up/down" is shown; enable/disable is not offered, because a `down` file in a scan directory rebuilt at boot does not persist.
+  - s6-rc: atomic services of the live database (`s6-rc -u|-d change`); restart for longruns only (`s6-svc -r`), since `-d change` would also stop dependents. Persistent activation belongs to the compiled source database and is not offered.
+- **List guests** runs `libvirt::overview_script` against `qemu:///system` as the login account, over the existing SSH connection: one round trip with five `virsh` calls, each ending in its exit status so a failed call is not read as an empty list. Guests are identified by UUID; states come from `domstats --raw` integers. libvirt is the only virtualization backend.
 
 Service and guest actions are limited to what the shared rules (`service_actions`, `power_plan`) offer for the unit's or guest's current state, and each needs a confirmation dialog. Root service actions run directly as root or through `sudo -n`. A server that asks for a password refuses, and the app tells the person to use a terminal. An action whose outcome is unknown is reported as such and never repeated. A crashed guest's start runs `destroy` and then `start` on one connection, and stops at the first failing step. After an action, list again to see the new state.
 
-Redfish (`sbm_redfish`) needs its own HTTPS trust and credential model for BMCs. It is not wired into the Android client.
+Proxmox VE, Redfish/BMC, Windows administration and procd were removed in Stage I.
 
 ## Trust and authentication
 

@@ -352,3 +352,26 @@ mod uptime_tests {
         }
     }
 }
+
+/// Unix milliseconds of a UTC civil time (proleptic Gregorian calendar).
+pub(crate) fn utc_millis(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> i64 {
+    // Howard Hinnant's days_from_civil.
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m = i64::from(month);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    days * 86_400_000 + i64::from(hour) * 3_600_000 + i64::from(minute) * 60_000 + i64::from(second) * 1_000
+}
+
+#[cfg(test)]
+mod utc_tests {
+    #[test]
+    fn utc_millis_matches_known_instants() {
+        assert_eq!(super::utc_millis(1970, 1, 1, 0, 0, 0), 0);
+        assert_eq!(super::utc_millis(2026, 9, 16, 4, 4, 31), 1_789_531_471_000);
+        assert_eq!(super::utc_millis(2000, 2, 29, 12, 0, 0), 951_825_600_000);
+    }
+}

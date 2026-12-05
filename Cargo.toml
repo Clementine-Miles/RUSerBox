@@ -8,8 +8,6 @@ members = [
     "crates/protocol",
     "crates/sbm_native",
     "crates/sbm_parser",
-    "crates/sbm_redfish",
-    "crates/sbm_virt",
     "crates/ssh",
     "crates/storage",
     "crates/sync",
