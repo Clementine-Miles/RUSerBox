@@ -670,6 +670,24 @@ exec 2>/dev/null
     )
 }
 
+/// A self-contained program for one fast status round, run as
+/// `sh -c <program>` without installing anything on the remote.
+///
+/// It is the [`ShellFunc::Status`] body behind the usual header, without the
+/// user's custom commands: a one-shot reading from a client that did not
+/// install the script runs nothing but the built-in probes. Output parses
+/// with [`parse_script_output`].
+pub fn status_program(system: SystemType) -> String {
+    match system {
+        SystemType::Windows => String::new(),
+        SystemType::Linux | SystemType::Bsd => format!(
+            "{}{}\n:\n",
+            unix_header(""),
+            unix_command(ShellFunc::Status, &ScriptOptions::default())
+        ),
+    }
+}
+
 fn build_unix_script(opts: &ScriptOptions) -> String {
     let mut out = unix_header(&opts.build_number);
 

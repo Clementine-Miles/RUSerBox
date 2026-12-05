@@ -3,6 +3,7 @@ use std::sync::Arc;
 use ruserbox_ssh::{ConnectionFactory, Error, HostIdentity, HostKeyPrompts, KnownHosts, PinScope};
 use ruserbox_storage::{ClientStore, KnownHostEndpoint};
 
+pub mod admin;
 pub mod connections;
 pub mod remote;
 pub mod terminal;

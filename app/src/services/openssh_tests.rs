@@ -13,6 +13,7 @@ use ruserbox_storage::{ClientStore, KeyError, KeyProvider};
 use tokio::net::TcpListener;
 use zeroize::Zeroizing;
 
+mod admin;
 mod connections;
 mod forwarding;
 mod replace;

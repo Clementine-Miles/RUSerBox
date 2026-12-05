@@ -3055,6 +3055,7 @@ dependencies = [
  "rustix",
  "rustls",
  "sbm_parser",
+ "sbm_virt",
  "serde",
  "serde_json",
  "tempfile",

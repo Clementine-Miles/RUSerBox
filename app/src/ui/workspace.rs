@@ -33,6 +33,7 @@ mod forwarding;
 mod navigation;
 mod remote_zellij;
 mod review;
+mod server_admin;
 
 use review::{GridArea, Inspector};
 
@@ -53,6 +54,8 @@ pub(super) struct WorkspaceUi {
     delete_host: Option<SavedHost>,
     remote_sessions: Option<(String, Vec<String>)>,
     terminate_session: Option<(SavedHost, String)>,
+    server: server_admin::ServerView,
+    service_action: Option<server_admin::PendingAction>,
     viewport: Option<TerminalViewport>,
     keyboard_open: bool,
     pub preedit: String,
@@ -115,6 +118,8 @@ impl WorkspaceUi {
             delete_host: None,
             remote_sessions: None,
             terminate_session: None,
+            server: server_admin::ServerView::default(),
+            service_action: None,
             viewport: None,
             keyboard_open: false,
             preedit: String::new(),
@@ -546,6 +551,7 @@ impl WorkspaceUi {
             || self.forget_host.is_some()
             || self.delete_host.is_some()
             || self.terminate_session.is_some()
+            || self.service_action.is_some()
             || self.client.trust_review.is_some()
         {
             return None;

@@ -140,6 +140,7 @@ impl WorkspaceUi {
         }
         self.remembered_sessions(ui, &host);
         self.remote_zellij(ui, &host);
+        self.server_admin(ui, &host);
         self.port_forwarding(ui, &host);
         self.form.program_fields(ui);
         if ui
