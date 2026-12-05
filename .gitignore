@@ -39,6 +39,7 @@ key.properties
 /monitor-data/
 credentials.key
 *.redb
+!test/fixtures/storage/*.redb
 *.db
 *.db-shm
 *.db-wal
