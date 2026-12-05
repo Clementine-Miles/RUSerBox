@@ -129,11 +129,22 @@ impl WorkspaceUi {
     }
 
     pub fn toolbar(&mut self, ui: &mut Ui) {
+        use crate::platform::accessibility::expose;
+
         let prior = self.page;
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.page, Page::Machines, "Machines");
-            ui.selectable_value(&mut self.page, Page::Workspace, "Workspace");
-            ui.selectable_value(&mut self.page, Page::Settings, "Settings");
+            expose(
+                ui.selectable_value(&mut self.page, Page::Machines, "Machines"),
+                "Machines",
+            );
+            expose(
+                ui.selectable_value(&mut self.page, Page::Workspace, "Workspace"),
+                "Workspace",
+            );
+            expose(
+                ui.selectable_value(&mut self.page, Page::Settings, "Settings"),
+                "Settings",
+            );
         });
         if self.page != prior {
             self.review.close();

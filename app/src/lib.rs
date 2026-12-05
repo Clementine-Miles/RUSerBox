@@ -8,6 +8,8 @@ mod ui;
 #[cfg(any(target_os = "android", test))]
 mod platform {
     #[cfg(target_os = "android")]
+    pub mod accessibility;
+    #[cfg(target_os = "android")]
     pub mod app_lock;
     #[cfg(target_os = "android")]
     pub mod display;

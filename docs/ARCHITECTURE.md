@@ -23,3 +23,9 @@ Application services mediate SSH bytes and the terminal core. Graphics receives
 snapshots and owns the allocations and synchronization for rendering. Storage
 receives a key provider instead of owning the Android platform. Monitor has
 separate Linux collection and storage lifecycles. [Networking](NETWORKING.md) · [Graphics](GRAPHICS.md) · [Storage](STORAGE.md) · [Monitor](monitor-api.md)
+
+Android touch exploration can focus and activate native navigation controls.
+The Rust layout publishes only explicitly marked controls with fixed labels
+to an Activity-scoped `AccessibilityNodeProvider`. Activation returns to the
+egui event loop and is validated against the current screen generation.
+Editable fields, remote text and terminal output remain outside this tree.

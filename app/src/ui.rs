@@ -15,6 +15,7 @@ use crate::{
         terminal::TerminalView,
     },
     platform::{
+        accessibility::{Accessibility, expose},
         ime::android::{Editor, copy_clipboard, read_clipboard},
         system_ui::SystemUi,
     },
@@ -66,6 +67,7 @@ pub(crate) struct AppUi {
     keyboard: keyboard::Keyboard,
     editor: Editor,
     system: Option<SystemUi>,
+    accessibility: Option<Accessibility>,
     app_lock: lock::Lock,
     edit_target: Option<EditorTarget>,
     selection: [usize; 2],
@@ -110,6 +112,7 @@ impl AppUi {
             keyboard: keyboard::Keyboard::default(),
             editor: Editor::default(),
             system: SystemUi::new(app).ok(),
+            accessibility: Accessibility::new(app).ok(),
             app_lock: lock::Lock::default(),
             edit_target: None,
             selection: [0; 2],
@@ -161,6 +164,10 @@ impl AppUi {
             .refresh(app, &mut self.workspace.client, visible);
         let blocked = self.app_lock.blocks(&self.workspace.client);
         updated |= platform.insets_changed || platform.back;
+        updated |= self
+            .accessibility
+            .as_ref()
+            .is_some_and(Accessibility::needs_frame);
         if blocked != was_blocked {
             self.workspace.client.observe(
                 visible
@@ -223,6 +230,9 @@ impl AppUi {
 
     pub fn suspend(&mut self, app: &AndroidApp) {
         self.hide_editor(app);
+        if let Some(accessibility) = &mut self.accessibility {
+            accessibility.hide(app, &self.context);
+        }
         self.app_lock.suspend();
         self.workspace.clear_password(&self.context);
         self.backup.clear_secrets(&self.context);
@@ -379,6 +389,33 @@ impl AppUi {
                 || self.workspace.handles_back())
     }
 
+    fn accessibility_scope(&self) -> Option<u8> {
+        if self.app_lock.blocks(&self.workspace.client) {
+            return Some(
+                if matches!(self.workspace.client.app_lock_policy, Some(Ok(true))) {
+                    1
+                } else {
+                    2
+                },
+            );
+        }
+        // AccessKit activation bypasses pointer hit-testing. Retire the
+        // underlying controls whenever a confirmation owns the window.
+        if self.workspace.client.prompt.is_some() || self.workspace.has_confirmation() {
+            return None;
+        }
+        match self.pane {
+            Some(Pane::Files) => None,
+            Some(Pane::Backup) => Some(3),
+            Some(Pane::Monitor) => Some(4),
+            None => Some(match self.workspace.page {
+                Page::Machines => 5,
+                Page::Workspace => 6,
+                Page::Settings => 7,
+            }),
+        }
+    }
+
     fn handle_back(&mut self, app: &AndroidApp) {
         if !self.intercepts_back() {
             return;
@@ -460,6 +497,14 @@ impl AppUi {
                 .set_visuals_of(gui_theme, visuals(gui_theme, palette.surfaces));
             let mut events = self.pointer.take();
             events.extend(self.keyboard.take());
+            let prior_scope = self.accessibility_scope();
+            if let Some(accessibility) = &mut self.accessibility {
+                if let Some(scope) = prior_scope {
+                    events.extend(accessibility.input(&self.context, scope));
+                } else {
+                    accessibility.hide(app, &self.context);
+                }
+            }
             let mut input = RawInput {
                 screen_rect: Some(screen),
                 max_texture_side: Some(MAX_TEXTURE_SIDE),
@@ -491,7 +536,9 @@ impl AppUi {
                     )
                     .show(ui, |ui| {
                         if self.pane.is_some() {
-                            if self.pane != Some(Pane::Files) && ui.button("Back").clicked() {
+                            if self.pane != Some(Pane::Files)
+                                && expose(ui.button("Back"), "Back").clicked()
+                            {
                                 self.pane = None;
                             }
                         } else {
@@ -601,11 +648,20 @@ impl AppUi {
                     .observe(self.pane.is_none() && self.workspace.page == Page::Workspace);
             }
             self.sync_editor(app);
+            let scope = self.accessibility_scope();
+            if let Some(accessibility) = &mut self.accessibility {
+                if let Some(scope) = scope {
+                    let _ =
+                        accessibility.publish(app, &output.platform_output, screen, scale, scope);
+                } else {
+                    accessibility.hide(app, &self.context);
+                }
+            }
             let intercept_back = self.intercepts_back();
             if let Some(system) = &mut self.system {
                 let _ = system.update(app, palette.brightness == Brightness::Light, intercept_back);
             }
-            self.next_repaint = if self.theme != previous {
+            self.next_repaint = if self.theme != previous || scope != prior_scope {
                 Some(now)
             } else {
                 output

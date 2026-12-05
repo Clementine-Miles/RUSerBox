@@ -67,7 +67,8 @@ def verify(apk):
         dex.write_bytes(archive.read("classes.dex"))
         dex_dump = output(build_tools / "dexdump", dex)
         classes = [
-            "NativeClientActivity", "ClientKeystore", "AppLockPrompt", "NativeSystemUi", "RemoteOperationsService",
+            "NativeClientActivity", "ClientKeystore", "AppLockPrompt", "NativeSystemUi",
+            "RemoteOperationsService", "NativeAccessibility",
         ]
         if has_saf:
             classes.append("SafDocuments")
@@ -99,6 +100,8 @@ def verify(apk):
                     "Java_tech_lolli_toolbox_NativeSystemUi_publishBack",
                     "Java_tech_lolli_toolbox_RemoteOperationsService_nativeLeaseExists",
                     "Java_tech_lolli_toolbox_RemoteOperationsService_nativeEvent",
+                    "Java_tech_lolli_toolbox_NativeAccessibility_stateChanged",
+                    "Java_tech_lolli_toolbox_NativeAccessibility_click",
                 ]
                 if has_saf:
                     required.append("Java_tech_lolli_toolbox_SafDocuments_deliver")

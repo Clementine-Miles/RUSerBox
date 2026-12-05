@@ -5,7 +5,7 @@ use egui::{Button, Ui};
 use jni::{jni_sig, jni_str};
 
 use crate::{
-    platform::{app_lock::Prompt, jni_activity},
+    platform::{accessibility::expose, app_lock::Prompt, jni_activity},
     services::client::Client,
 };
 
@@ -105,13 +105,14 @@ impl Lock {
                 ui.heading("RUSerBox is locked");
                 if self.prompt.is_pending() {
                     ui.spinner();
-                    if ui.button("Cancel authentication").clicked() {
+                    if expose(ui.button("Cancel authentication"), "Cancel authentication").clicked()
+                    {
                         self.cancel(app);
                         self.message = None;
                     }
                 } else if self.saving.is_some() {
                     ui.label("Saving app lock settings…");
-                } else if ui.button("Unlock RUSerBox").clicked() {
+                } else if expose(ui.button("Unlock RUSerBox"), "Unlock RUSerBox").clicked() {
                     self.begin(app, Action::Unlock);
                 }
             }
@@ -124,7 +125,9 @@ impl Lock {
                 if let Some(error) = &client.error {
                     ui.label(error);
                 }
-                if !client.storage_busy() && ui.button("Retry storage").clicked() {
+                if !client.storage_busy()
+                    && expose(ui.button("Retry storage"), "Retry storage").clicked()
+                {
                     client.unlock_storage(app);
                 }
             }

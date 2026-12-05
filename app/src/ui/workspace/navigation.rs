@@ -3,6 +3,10 @@ use egui::Context;
 use super::{Field, Page, WorkspaceUi};
 
 impl WorkspaceUi {
+    pub(crate) fn has_confirmation(&self) -> bool {
+        self.forget_host.is_some()
+    }
+
     pub(crate) fn handles_back(&self) -> bool {
         self.forget_host.is_some() || self.page != Page::Machines
     }

@@ -15,6 +15,7 @@ public final class NativeClientActivity extends NativeActivity {
     private final SafDocuments documents = new SafDocuments(this);
     private final AppLockPrompt appLockPrompt = new AppLockPrompt(this);
     private final NativeSystemUi systemUi = new NativeSystemUi(this);
+    private final NativeAccessibility accessibility = new NativeAccessibility(this);
     private NativeInput input;
     private boolean resumed;
 
@@ -24,6 +25,15 @@ public final class NativeClientActivity extends NativeActivity {
         super.onCreate(state);
         input = new NativeInput(this);
         getWindow().addContentView(input, new ViewGroup.LayoutParams(1, 1));
+        accessibility.attach();
+    }
+
+    public void bindNativeAccessibility(long id) {
+        accessibility.bind(id);
+    }
+
+    public void publishNativeAccessibility(long id, long frame, int[] nodes, String[] names) {
+        accessibility.publish(id, frame, nodes, names);
     }
 
     public void requestAppUnlock(long id) {
@@ -127,12 +137,14 @@ public final class NativeClientActivity extends NativeActivity {
     @Override
     protected void onResume() {
         resumed = true;
+        accessibility.resume();
         super.onResume();
     }
 
     @Override
     protected void onPause() {
         resumed = false;
+        accessibility.pause();
         if (input != null) {
             input.clear();
         }
@@ -148,6 +160,7 @@ public final class NativeClientActivity extends NativeActivity {
         documents.destroy();
         appLockPrompt.destroy();
         systemUi.destroy();
+        accessibility.destroy();
         super.onDestroy();
     }
 
