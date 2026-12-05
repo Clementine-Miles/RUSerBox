@@ -13,7 +13,7 @@ use crate::{AttemptId, Error, Phase, SessionLifetime, attempt::Attempt};
 use tokio_util::sync::CancellationToken;
 
 mod upload;
-pub use upload::{UploadFailure, UploadMode, UploadOptions, UploadReceipt};
+pub use upload::{RemoteStamp, UploadFailure, UploadMode, UploadOptions, UploadReceipt};
 
 const SFTP_VERSION: u32 = 3;
 const MAX_PATH_BYTES: usize = 4096;
@@ -69,6 +69,12 @@ pub enum SftpError {
     LocalIo(io::ErrorKind),
     #[error("failed to generate a staging name")]
     Random,
+    #[error("the remote path is not a regular file")]
+    NotRegular,
+    #[error("the remote file changed since it was read")]
+    Changed,
+    #[error("the remote file's owner or mode cannot be preserved")]
+    Metadata,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

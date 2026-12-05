@@ -30,8 +30,8 @@ pub use local_forward::{LocalForward, LocalForwardConfig, LocalForwardError, Loc
 pub use pty::{PtyInput, PtyOutput, PtyRequest, PtySession, PtySize};
 pub use route::{ConnectionRoute, Login, ProxyLogin, RouteIdentity, Socks5Proxy};
 pub use sftp::{
-    RemoteEntry, SftpError, SftpMutationError, SftpSession, UploadFailure, UploadMode, UploadOptions,
-    UploadReceipt,
+    RemoteEntry, RemoteStamp, SftpError, SftpMutationError, SftpSession, UploadFailure, UploadMode,
+    UploadOptions, UploadReceipt,
 };
 pub use tokio_util::sync::CancellationToken;
 use trust::Verifier;
