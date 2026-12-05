@@ -48,6 +48,18 @@ The Android file workspace lists directories, creates empty files and directorie
 
 The caller cancels an upload through its transfer token and awaits the outcome so the verified connection can close and remove staging. Lost connections can leave a reported staging path or an uncertain publish result. Reconcile the remote file before retrying. The editor reads UTF-8 text up to 4,096 UTF-16 units with `read_stamped`: the file is described before and after the read, and the stamp records size, mtime, mode, owner, group and the SHA-256 of the content read. A writer during the read makes the editor ask to open the file again. **Save as new file** publishes through create-only publication and keeps the source. **Replace original…** requires a separate confirmation. Before the rename, the client compares the original's attributes and re-reads its content against the stamp. Any difference, including a same-size rewrite within one second, which SFTP v3 attributes cannot show, refuses the replacement with nothing published. The check and the rename are separate requests, so a writer between them is not detected. One stamp authorizes one replacement; open the file again to replace it again. Privileged operations and SCP remain outside the Android workspace’s operation set.
 
+## Server administration
+
+The **Server** section of a saved machine runs the shared `sbm_parser` and `sbm_virt` generators over the connection pool and shows what their parsers return. Nothing is installed on the server.
+
+- **Read status** runs `sbm_parser::script::status_program` through `sh -c`: the built-in fast probes behind the usual header, without the user's custom commands. The page shows host, OS, uptime, CPU, memory, filesystems and addresses. CPU use is the change between two readings, or the average since boot for the first reading.
+- **List services** detects the service manager with `service::DETECT_SCRIPT`, then runs that manager's listing commands on the same connection (`ConnectionPool::execute_batch`). systemd, OpenRC and procd are listed; other managers are reported by name.
+- **List guests** runs `libvirt::overview_script` against `qemu:///system` as the login account. Proxmox VE's HTTP API is not used from Android.
+
+Service and guest actions are limited to what the shared rules (`service_actions`, `power_plan`) offer for the unit's or guest's current state, and each needs a confirmation dialog. Root service actions run directly as root or through `sudo -n`. A server that asks for a password refuses, and the app tells the person to use a terminal. An action whose outcome is unknown is reported as such and never repeated. A crashed guest's start runs `destroy` and then `start` on one connection, and stops at the first failing step. After an action, list again to see the new state.
+
+Redfish (`sbm_redfish`) needs its own HTTPS trust and credential model for BMCs. It is not wired into the Android client.
+
 ## Trust and authentication
 
 The Machines page saves SSH endpoints under random stable IDs. A saved machine

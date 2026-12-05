@@ -245,6 +245,7 @@ impl WorkspaceUi {
         self.delete_dialog(ui);
         self.trust_dialog(ui);
         self.terminate_dialog(ui);
+        self.service_action_dialog(ui);
         if let Some(notice) = self.client.notice.clone() {
             let response = egui::Modal::new(egui::Id::new("machine_notice")).show(ui.ctx(), |ui| {
                 ui.label(notice);

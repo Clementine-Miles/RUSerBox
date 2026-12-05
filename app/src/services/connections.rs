@@ -75,50 +75,91 @@ impl ConnectionPool {
         let pooled = self.entry(route.identity(&login));
         let mut credentials = Some((login, route));
         loop {
-            let (connection, fresh) = {
-                let mut state = pooled.state.lock().await;
-                match state.as_ref() {
-                    Some(open) if !open.is_closed() && pooled.idle_for() < self.idle => {
-                        (open.clone(), false)
-                    }
-                    _ => {
-                        if let Some(stale) = state.take() {
-                            stale.close();
-                        }
-                        let Some((login, route)) = credentials.take() else {
-                            return Err(ExecError::Setup(Error::ChannelClosed));
-                        };
-                        let policy = ConnectionPolicy {
-                            timeout: remaining(),
-                            ..policy.clone()
-                        };
-                        let opened = self
-                            .factory
-                            .connect(&pooled.slot, login, route, &policy)
-                            .await
-                            .map_err(ExecError::Setup)?;
-                        *state = Some(opened.clone());
-                        (opened, true)
-                    }
-                }
-            };
-            pooled.touch();
+            let (connection, fresh) = self
+                .acquire(&pooled, &mut credentials, policy, remaining())
+                .await?;
             let result = connection.execute(command, remaining()).await;
-            if result.is_err() && connection.is_closed() {
-                let mut state = pooled.state.lock().await;
-                if state
-                    .as_ref()
-                    .is_some_and(|open| open.attempt_id() == connection.attempt_id())
-                {
-                    *state = None;
-                }
-            }
+            Self::release_if_closed(&pooled, &connection, result.is_err()).await;
             match result {
                 // The reused transport ended before a channel opened: the
                 // command was never sent, so a fresh connection runs it once.
                 Err(ExecError::Setup(error))
                     if !fresh && error != Error::Timeout && connection.is_closed() => {}
                 result => return result,
+            }
+        }
+    }
+
+    /// Run several dependent commands on one pooled connection within one
+    /// deadline. Nothing is retried, not even a command that was never sent:
+    /// a batch that fails part-way returns that error.
+    pub async fn execute_batch<T>(
+        &self,
+        login: Login,
+        route: ConnectionRoute,
+        policy: &ConnectionPolicy,
+        batch: impl AsyncFnOnce(&Batch) -> Result<T, ExecError>,
+    ) -> Result<T, ExecError> {
+        let deadline = Instant::now() + policy.timeout;
+        let pooled = self.entry(route.identity(&login));
+        let mut credentials = Some((login, route));
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let (connection, _) = self
+            .acquire(&pooled, &mut credentials, policy, remaining)
+            .await?;
+        let runner = Batch {
+            connection,
+            deadline,
+        };
+        let result = batch(&runner).await;
+        Self::release_if_closed(&pooled, &runner.connection, result.is_err()).await;
+        result
+    }
+
+    async fn acquire(
+        &self,
+        pooled: &Pooled,
+        credentials: &mut Option<(Login, ConnectionRoute)>,
+        policy: &ConnectionPolicy,
+        remaining: Duration,
+    ) -> Result<(Connection, bool), ExecError> {
+        let mut state = pooled.state.lock().await;
+        let acquired = match state.as_ref() {
+            Some(open) if !open.is_closed() && pooled.idle_for() < self.idle => {
+                (open.clone(), false)
+            }
+            _ => {
+                if let Some(stale) = state.take() {
+                    stale.close();
+                }
+                let Some((login, route)) = credentials.take() else {
+                    return Err(ExecError::Setup(Error::ChannelClosed));
+                };
+                let policy = ConnectionPolicy {
+                    timeout: remaining,
+                    ..policy.clone()
+                };
+                let opened = self
+                    .factory
+                    .connect(&pooled.slot, login, route, &policy)
+                    .await
+                    .map_err(ExecError::Setup)?;
+                *state = Some(opened.clone());
+                (opened, true)
+            }
+        };
+        pooled.touch();
+        Ok(acquired)
+    }
+
+    async fn release_if_closed(pooled: &Pooled, connection: &Connection, failed: bool) {
+        if failed && connection.is_closed() {
+            let mut state = pooled.state.lock().await;
+            if state
+                .as_ref()
+                .is_some_and(|open| open.attempt_id() == connection.attempt_id())
+            {
+                *state = None;
             }
         }
     }
@@ -179,6 +220,19 @@ impl ConnectionPool {
         });
         entries.insert(key, pooled.clone());
         pooled
+    }
+}
+
+/// One connection lent to [`ConnectionPool::execute_batch`].
+pub struct Batch {
+    connection: Connection,
+    deadline: Instant,
+}
+
+impl Batch {
+    pub async fn execute(&self, command: &str) -> Result<ExecOutput, ExecError> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        self.connection.execute(command, remaining).await
     }
 }
 

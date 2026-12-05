@@ -6,7 +6,11 @@
 
 use ruserbox_ssh::{ConnectionPolicy, ConnectionRoute, ExecError, Login};
 
+use sbm_parser::service::{ServiceAction, ServiceManagerType, ServiceUnit};
+use sbm_virt::model::{Guest, PowerAction};
+
 use super::{
+    admin::{self, Services, StatusSummary},
     connections::ConnectionPool,
     zellij::{self, Binary},
 };
@@ -16,13 +20,27 @@ pub enum Request {
     ZellijList(Binary),
     /// Explicit, user-confirmed termination of one named session.
     ZellijTerminate(Binary, String),
+    Status,
+    Services,
+    /// Explicit, user-confirmed action on one service unit.
+    ServiceAction(ServiceManagerType, Box<ServiceUnit>, ServiceAction),
+    Guests,
+    /// Explicit, user-confirmed power action on one libvirt guest.
+    GuestPower(Box<Guest>, PowerAction),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum Outcome {
     ZellijFound(Option<Binary>),
     ZellijSessions(Vec<String>),
     ZellijTerminated(String),
+    Status(Box<StatusSummary>),
+    Services(Box<Services>),
+    /// The unit's full name and the action the manager confirmed.
+    ServiceDone(String, ServiceAction),
+    Guests(Vec<Guest>),
+    /// The guest's name and the action libvirt accepted.
+    GuestPowered(String, PowerAction),
 }
 
 pub async fn run(
@@ -60,6 +78,52 @@ pub async fn run(
             zellij::terminated(&output)
                 .map(|()| Outcome::ZellijTerminated(name))
                 .map_err(zellij_error)
+        }
+        Request::Status => {
+            let output = pool
+                .execute(login, route, policy, &admin::status_command())
+                .await
+                .map_err(exec_error)?;
+            admin::parse_status_output(&output).map(|summary| Outcome::Status(Box::new(summary)))
+        }
+        Request::Services => pool
+            .execute_batch(login, route, policy, async |batch| {
+                admin::list_services(batch).await
+            })
+            .await
+            .map_err(exec_error)?
+            .map(|services| Outcome::Services(Box::new(services))),
+        Request::ServiceAction(manager, unit, action) => {
+            let command = admin::action_command(manager, &unit, action)?;
+            let output = pool
+                .execute(login, route, policy, &command)
+                .await
+                .map_err(exec_error)?;
+            admin::action_result(&output)
+                .map(|()| Outcome::ServiceDone(unit.full_name.clone(), action))
+        }
+        Request::Guests => {
+            let output = pool
+                .execute(login, route, policy, &admin::guests_command())
+                .await
+                .map_err(exec_error)?;
+            admin::parse_guests(&output).map(Outcome::Guests)
+        }
+        Request::GuestPower(guest, action) => {
+            let steps = admin::power_scripts(&guest, action)?;
+            // Steps share one connection; a step that fails stops the plan.
+            pool.execute_batch(login, route, policy, async |batch| {
+                for (tolerate_stopped, script) in &steps {
+                    let output = batch.execute(script).await?;
+                    if let Err(error) = admin::power_result(&output, *tolerate_stopped) {
+                        return Ok(Err(error));
+                    }
+                }
+                Ok(Ok(()))
+            })
+            .await
+            .map_err(exec_error)?
+            .map(|()| Outcome::GuestPowered(guest.name.clone(), action))
         }
     }
 }

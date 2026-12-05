@@ -33,6 +33,15 @@ impl WorkspaceUi {
                 self.client.forget_session(host_id, name.clone());
                 self.client.notice = Some(format!("Ended remote Zellij session {name}"));
             }
+            Ok(Outcome::Status(summary)) => self.take_status(&host_id, *summary),
+            Ok(Outcome::Services(services)) => self.take_services(&host_id, *services),
+            Ok(Outcome::ServiceDone(unit, action)) => self.service_done(unit, action),
+            Ok(Outcome::Guests(guests)) => self.take_guests(&host_id, guests),
+            Ok(Outcome::GuestPowered(name, action)) => {
+                self.client.notice = Some(format!(
+                    "libvirt accepted {action:?} for {name}. List guests again to see its state"
+                ));
+            }
             Err(error) => self.client.error = Some(error),
         }
     }
