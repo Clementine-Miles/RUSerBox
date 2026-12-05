@@ -5,7 +5,7 @@ use std::{fmt::Write as _, io, ops::ControlFlow, path::PathBuf, sync::Arc, time:
 use android_activity::{AndroidApp, AndroidAppWaker};
 use ruserbox_ssh::{
     CancellationToken, ConnectionFactory, ConnectionPolicy, ConnectionRoute, Login, RemoteEntry,
-    SessionSlot, SftpSession, UploadMode, UploadOptions,
+    RemoteStamp, SessionSlot, SftpError, SftpSession, UploadMode, UploadOptions,
 };
 use tokio::{
     fs::File,
@@ -45,6 +45,14 @@ pub(crate) struct View {
     pub progress: Option<Progress>,
     pub notice: Option<(bool, String)>,
     pub can_upload: bool,
+    /// The server can atomically replace an existing file.
+    pub can_replace: bool,
+}
+
+/// A remote text file and what it looked like when it was read.
+pub(crate) struct TextDocument {
+    pub text: String,
+    pub stamp: RemoteStamp,
 }
 
 pub(crate) struct Directory {
@@ -85,7 +93,13 @@ enum Operation {
     },
     ReadText {
         path: Vec<u8>,
-        publish: oneshot::Sender<String>,
+        publish: oneshot::Sender<TextDocument>,
+    },
+    Replace {
+        directory: Vec<u8>,
+        path: Vec<u8>,
+        stamp: RemoteStamp,
+        text: String,
     },
     WriteNew {
         directory: Vec<u8>,
@@ -140,6 +154,7 @@ impl FileWorkspace {
             progress: None,
             notice: None,
             can_upload: false,
+            can_replace: false,
         });
         let worker = match FILE_SESSION.try_acquire() {
             Ok(permit) => {
@@ -325,7 +340,7 @@ impl FileWorkspace {
         &mut self,
         directory: &Directory,
         entry: &RemoteEntry,
-    ) -> Result<oneshot::Receiver<String>, String> {
+    ) -> Result<oneshot::Receiver<TextDocument>, String> {
         if !entry.is_regular() || entry.size.is_some_and(|size| size > MAX_TEXT_BYTES) {
             return Err("Only small regular UTF-8 files can be edited".into());
         }
@@ -351,6 +366,30 @@ impl FileWorkspace {
         self.enqueue(Operation::WriteNew {
             directory: directory.path.clone(),
             name: name.to_owned(),
+            text: text.to_owned(),
+        })
+        .then_some(())
+        .ok_or_else(|| "The file connection is busy or closed".into())
+    }
+
+    /// Replace a file read into the editor, keeping its owner and mode. The
+    /// server refuses when the file changed since it was read.
+    pub(crate) fn replace(
+        &mut self,
+        directory: &Directory,
+        source: &[u8],
+        stamp: RemoteStamp,
+        text: &str,
+    ) -> Result<(), String> {
+        if !self.state.borrow().can_replace {
+            return Err("The server does not offer atomic file replacement".into());
+        }
+        validate_text(text)?;
+        let path = child_path(&directory.path, source)?;
+        self.enqueue(Operation::Replace {
+            directory: directory.path.clone(),
+            path,
+            stamp,
             text: text.to_owned(),
         })
         .then_some(())
@@ -429,7 +468,10 @@ impl Browser {
         mut requests: mpsc::Receiver<Request>,
         shutdown: &CancellationToken,
     ) {
-        self.publish(|view| view.can_upload = session.supports_upload(UploadMode::CreateNew));
+        self.publish(|view| {
+            view.can_upload = session.supports_upload(UploadMode::CreateNew);
+            view.can_replace = session.supports_upload(UploadMode::Replace);
+        });
         let opened = self.list(&mut session, b".", shutdown).await;
         self.ready(opened.map(|()| None));
         while !session.is_closed() {
@@ -460,10 +502,26 @@ impl Browser {
                 Operation::ReadText { path, publish } => self
                     .read_text(&mut session, &path, &cancel)
                     .await
-                    .map(|text| {
-                        let _ = publish.send(text);
+                    .map(|document| {
+                        let _ = publish.send(document);
                         None
                     }),
+                Operation::Replace {
+                    directory,
+                    path,
+                    stamp,
+                    text,
+                } => {
+                    self.replace(
+                        &mut session,
+                        &directory,
+                        &path,
+                        stamp,
+                        text.as_bytes(),
+                        &cancel,
+                    )
+                    .await
+                }
                 Operation::WriteNew {
                     directory,
                     name,
@@ -563,17 +621,63 @@ impl Browser {
         session: &mut SftpSession,
         directory: &[u8],
         name: &str,
-        mut source: impl AsyncRead + Unpin,
+        source: impl AsyncRead + Unpin,
         cancel: &CancellationToken,
     ) -> Result<Option<String>, String> {
         let path = child_path(directory, name.as_bytes())?;
+        let bytes = self
+            .send(session, &path, UploadMode::CreateNew, source, cancel)
+            .await?;
+        let mut message = format!("Created remote file ({bytes} bytes)");
+        self.reload_after_change(session, directory, cancel, &mut message)
+            .await;
+        Ok(Some(message))
+    }
+
+    async fn replace(
+        &self,
+        session: &mut SftpSession,
+        directory: &[u8],
+        path: &[u8],
+        stamp: RemoteStamp,
+        source: &[u8],
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, String> {
+        let bytes = self
+            .send(
+                session,
+                path,
+                UploadMode::ReplaceUnchanged(stamp),
+                source,
+                cancel,
+            )
+            .await?;
+        let mut message = format!(
+            "Replaced {} ({bytes} bytes); owner, group and mode {:o} kept",
+            display_path(path),
+            stamp.permissions()
+        );
+        self.reload_after_change(session, directory, cancel, &mut message)
+            .await;
+        Ok(Some(message))
+    }
+
+    /// Stage and publish one upload. The returned count is the bytes published.
+    async fn send(
+        &self,
+        session: &mut SftpSession,
+        path: &[u8],
+        mode: UploadMode,
+        mut source: impl AsyncRead + Unpin,
+        cancel: &CancellationToken,
+    ) -> Result<u64, String> {
         self.phase(Phase::Uploading);
         let result = session
             .upload(
-                &path,
+                path,
                 &mut source,
                 UploadOptions {
-                    mode: UploadMode::CreateNew,
+                    mode,
                     max_bytes: MAX_TRANSFER_BYTES,
                     cancel,
                 },
@@ -582,7 +686,7 @@ impl Browser {
             .await;
         drop(source);
         let receipt = result.map_err(|error| {
-            let mut message = error.to_string();
+            let mut message = upload_message(error.cause);
             if error.publication_uncertain {
                 message.push_str(
                     ". Publication outcome is unknown. Refresh the directory before retrying",
@@ -591,11 +695,12 @@ impl Browser {
             staging_notice(&mut message, error.remaining_staging);
             message
         })?;
-        let mut message = format!("Created remote file ({} bytes)", receipt.bytes);
-        staging_notice(&mut message, receipt.remaining_staging);
-        self.reload_after_change(session, directory, cancel, &mut message)
-            .await;
-        Ok(Some(message))
+        if let Some(path) = receipt.remaining_staging {
+            let mut message = format!("Published {} bytes", receipt.bytes);
+            staging_notice(&mut message, Some(path));
+            self.publish(|view| view.notice = Some((false, message)));
+        }
+        Ok(receipt.bytes)
     }
 
     async fn read_text(
@@ -603,16 +708,21 @@ impl Browser {
         session: &mut SftpSession,
         path: &[u8],
         cancel: &CancellationToken,
-    ) -> Result<String, String> {
+    ) -> Result<TextDocument, String> {
         self.phase(Phase::ReadingText);
-        let mut data = Vec::new();
-        session
-            .download_cancellable(path, &mut data, MAX_TEXT_BYTES, cancel, |_| ())
+        let (data, stamp) = session
+            .read_stamped(path, MAX_TEXT_BYTES, cancel)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| match error {
+                SftpError::Changed => {
+                    "The remote file changed while it was read. Open it again".into()
+                }
+                SftpError::ByteLimit => "Only small regular UTF-8 files can be edited".into(),
+                error => stamp_message(error),
+            })?;
         let text = String::from_utf8(data).map_err(|_| "The remote file is not UTF-8")?;
         validate_text(&text)?;
-        Ok(text)
+        Ok(TextDocument { text, stamp })
     }
 
     async fn make_directory(
@@ -883,6 +993,29 @@ pub(crate) fn display_path(raw: &[u8]) -> String {
         }
     }
     output
+}
+
+fn stamp_message(cause: SftpError) -> String {
+    match cause {
+        SftpError::Metadata => "The server did not report the file's size, owner and mode".into(),
+        SftpError::NotRegular => "Only regular files can be edited".into(),
+        cause => cause.to_string(),
+    }
+}
+
+fn upload_message(cause: SftpError) -> String {
+    match cause {
+        SftpError::Changed => {
+            "The remote file changed since it was opened. Nothing was replaced; open it again \
+             to see the current version"
+                .into()
+        }
+        SftpError::Metadata => "The server would not keep the file's owner, group and mode. \
+                                Nothing was replaced; save as a new file instead"
+            .into(),
+        SftpError::NotRegular => "Only regular files can be edited in place".into(),
+        cause => format!("SFTP upload failed: {cause}"),
+    }
 }
 
 fn staging_notice(message: &mut String, path: Option<Vec<u8>>) {

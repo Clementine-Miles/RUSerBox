@@ -8,11 +8,12 @@ use egui::{
     text::{CCursor, CCursorRange},
     text_edit::TextEditState,
 };
+use ruserbox_ssh::RemoteStamp;
 use tokio::sync::oneshot;
 
 use crate::{
     platform::ime::android::Event as EditEvent,
-    services::files::{Directory, FileWorkspace, MAX_TEXT_UNITS, View, display_path},
+    services::files::{Directory, FileWorkspace, MAX_TEXT_UNITS, TextDocument, View, display_path},
 };
 
 use super::FilesPane;
@@ -47,7 +48,7 @@ pub(super) enum Editor {
     Loading {
         directory: Arc<Directory>,
         source: Vec<u8>,
-        result: oneshot::Receiver<String>,
+        result: oneshot::Receiver<TextDocument>,
     },
     Draft(Draft),
 }
@@ -55,7 +56,12 @@ pub(super) enum Editor {
 pub(super) enum NewEntry {
     Directory,
     Empty,
-    Text { source: Vec<u8>, body: String },
+    Text {
+        source: Vec<u8>,
+        body: String,
+        /// Present until one replacement was requested; later saves must reopen.
+        stamp: Option<RemoteStamp>,
+    },
 }
 
 pub(super) struct Draft {
@@ -65,6 +71,7 @@ pub(super) struct Draft {
     name: String,
     error: Option<String>,
     preedit: Option<(FilesField, String)>,
+    confirm_replace: bool,
 }
 
 impl Draft {
@@ -80,6 +87,7 @@ impl Draft {
             name: String::new(),
             error: None,
             preedit: None,
+            confirm_replace: false,
         }
     }
 
@@ -134,10 +142,26 @@ impl Draft {
             NewEntry::Empty => {
                 ui.heading("Create an empty file");
             }
-            NewEntry::Text { source, body } => {
+            NewEntry::Text {
+                source,
+                body,
+                stamp,
+            } => {
                 ui.heading("Edit remote text");
                 ui.label(format!("Source {}", display_path(source)));
-                ui.label("Save a new file in this directory. The source is kept.");
+                match stamp {
+                    Some(stamp) => ui.label(format!(
+                        "Save a new file in this directory, or replace the source. A replacement \
+                         keeps owner {}, group {} and mode {:o}, and is refused if the source \
+                         changed since it was opened.",
+                        stamp.uid,
+                        stamp.gid,
+                        stamp.permissions()
+                    )),
+                    None => ui.label(
+                        "Save a new file in this directory. Open the source again to replace it.",
+                    ),
+                };
                 ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
                     ui.add(
                         TextEdit::multiline(body)
@@ -183,6 +207,17 @@ impl Draft {
                 };
                 self.error = result.err();
             }
+            if let NewEntry::Text { stamp: Some(_), .. } = self.entry
+                && !self.confirm_replace
+                && ui
+                    .add_enabled(
+                        ready && view.can_replace && self.preedit.is_none(),
+                        Button::new("Replace original…"),
+                    )
+                    .clicked()
+            {
+                self.confirm_replace = true;
+            }
             if ui
                 .add_enabled(
                     workspace.ready() || workspace.is_finished(),
@@ -199,7 +234,47 @@ impl Draft {
                 close = true;
             }
         });
+        if self.confirm_replace {
+            self.confirm(ui, workspace, ready);
+        }
         close
+    }
+
+    /// Replacing the source is a separate, explicit step.
+    fn confirm(&mut self, ui: &mut Ui, workspace: &mut FileWorkspace, ready: bool) {
+        let NewEntry::Text {
+            source,
+            body,
+            stamp,
+        } = &mut self.entry
+        else {
+            self.confirm_replace = false;
+            return;
+        };
+        ui.separator();
+        ui.label(format!(
+            "Replace {} with this text? Other hard links, ACLs and extended attributes \
+             of the original are not kept.",
+            display_path(source)
+        ));
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(ready && stamp.is_some(), Button::new("Replace"))
+                .clicked()
+                && let Some(expected) = stamp.take()
+            {
+                self.error = workspace
+                    .replace(&self.directory, source, expected, body)
+                    .err();
+                if self.error.is_some() {
+                    *stamp = Some(expected);
+                }
+                self.confirm_replace = false;
+            }
+            if ui.button("Cancel").clicked() {
+                self.confirm_replace = false;
+            }
+        });
     }
 }
 
@@ -222,10 +297,11 @@ pub(super) fn poll(editor: &mut Option<Editor>) -> bool {
         return false;
     };
     match result.try_recv() {
-        Ok(body) => {
+        Ok(document) => {
             let entry = NewEntry::Text {
                 source: std::mem::take(source),
-                body,
+                body: document.text,
+                stamp: Some(document.stamp),
             };
             *editor = Some(Editor::Draft(Draft::new(directory.clone(), entry)));
             true

@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 
 mod connections;
 mod forwarding;
+mod replace;
 mod workspace;
 mod zellij;
 
