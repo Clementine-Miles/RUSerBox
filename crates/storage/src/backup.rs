@@ -133,7 +133,7 @@ impl ClientStore {
     /// Device keys, trust pins and device-local preferences are outside the portable archive.
     pub fn export_backup(&self, passphrase: &str) -> Result<Vec<u8>, BackupError> {
         let payload = self.backup_payload()?;
-        let sealed = ruserbox_sync::backup::seal(&payload.data, passphrase).map_err(age_error)?;
+        let sealed = crate::envelope::seal(&payload.data, passphrase)?;
         if sealed.len() > MAX_BACKUP_FILE {
             return Err(BackupError::Limit);
         }
@@ -197,13 +197,7 @@ impl ClientStore {
         if cancelled() {
             return Err(BackupError::Cancelled);
         }
-        let payload = ruserbox_sync::backup::open_with_limits(
-            sealed,
-            passphrase,
-            MAX_BACKUP_FILE,
-            MAX_PAYLOAD,
-        )
-        .map_err(age_error)?;
+        let payload = crate::envelope::open(sealed, passphrase, MAX_BACKUP_FILE, MAX_PAYLOAD)?;
         self.restore_payload(&payload, validate_appearance, cancelled)
     }
 
@@ -462,14 +456,6 @@ fn insert(
         .insert(id, record)
         .map_err(db_error)?;
     Ok(())
-}
-
-fn age_error(error: ruserbox_sync::Error) -> BackupError {
-    match error {
-        ruserbox_sync::Error::PasswordMissing => BackupError::PasswordMissing,
-        ruserbox_sync::Error::PasswordMismatch(_) => BackupError::WrongPassword,
-        _ => BackupError::Encryption,
-    }
 }
 
 #[cfg(test)]

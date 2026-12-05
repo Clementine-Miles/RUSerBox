@@ -173,6 +173,9 @@ impl Atlas {
             return Err("device lacks linearly filtered RGBA8 terminal storage images".into());
         }
         let usage = vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED;
+        // The analytical oracle copies generated tiles back to the host.
+        #[cfg(test)]
+        let usage = usage | vk::ImageUsageFlags::TRANSFER_SRC;
         let limit = unsafe {
             instance.get_physical_device_image_format_properties(
                 self.ctx.physical,
@@ -508,6 +511,60 @@ impl Atlas {
 
     pub fn submitted(&mut self) {
         self.initialized = true;
+    }
+
+    /// Records a copy of page 0's top-left `extent` texels into `buffer`
+    /// after `record_compute`, returning the atlas to its sampled layout.
+    #[cfg(test)]
+    pub fn record_readback(&self, cmd: vk::CommandBuffer, buffer: vk::Buffer, extent: [u32; 2]) {
+        let dev = &self.ctx.device;
+        let barrier = vk::ImageMemoryBarrier::default()
+            .image(self.image)
+            .subresource_range(color_range().layer_count(PAGES))
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED);
+        let sampled = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        let source = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+        let region = vk::BufferImageCopy::default()
+            .image_subresource(
+                vk::ImageSubresourceLayers::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .layer_count(1),
+            )
+            .image_extent(vk::Extent3D {
+                width: extent[0],
+                height: extent[1],
+                depth: 1,
+            });
+        unsafe {
+            dev.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[barrier
+                    .old_layout(sampled)
+                    .new_layout(source)
+                    .src_access_mask(vk::AccessFlags::SHADER_READ)
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ)],
+            );
+            dev.cmd_copy_image_to_buffer(cmd, self.image, source, buffer, &[region]);
+            dev.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[barrier
+                    .old_layout(source)
+                    .new_layout(sampled)
+                    .src_access_mask(vk::AccessFlags::TRANSFER_READ)
+                    .dst_access_mask(vk::AccessFlags::SHADER_READ)],
+            );
+        }
     }
 
     pub fn draw(

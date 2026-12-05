@@ -103,12 +103,24 @@ impl Messages {
     }
 
     /// Destroys the messenger and returns the count; call after the renderer is gone.
-    fn finish(self) -> usize {
-        unsafe {
-            self.debug
-                .destroy_debug_utils_messenger(self.messenger, None)
-        };
+    fn finish(mut self) -> usize {
+        self.destroy();
         self.issues.load(Ordering::Relaxed)
+    }
+
+    fn destroy(&mut self) {
+        let messenger = std::mem::take(&mut self.messenger);
+        if messenger != vk::DebugUtilsMessengerEXT::null() {
+            unsafe { self.debug.destroy_debug_utils_messenger(messenger, None) };
+        }
+    }
+}
+
+/// A failing test unwinds before `finish`. The messenger must not outlive
+/// `issues`, or destroying the instance reports into freed memory.
+impl Drop for Messages {
+    fn drop(&mut self) {
+        self.destroy();
     }
 }
 
@@ -286,23 +298,9 @@ fn present_readback_and_resize(present_fences: bool) {
     present_color(&replacement, &mut renderer, extent, light);
     #[cfg(feature = "sdf-validation")]
     {
-        use super::{preview, sdf::GlyphField, sdf_validation};
-
-        sdf_validation::check(&renderer.ctx);
-        let glyph = GlyphField::new(
-            renderer.ctx.clone(),
-            sdf_validation::EXTENT,
-            &sdf_validation::EDGES,
-        )
-        .unwrap();
-        renderer.set_glyph(glyph).unwrap();
-        let packed = |[r, g, b]: [u8; 3]| u64::from(u32::from_be_bytes([0, r, g, b]));
-        for colors in [dark, light] {
-            present_color(&replacement, &mut renderer, extent, colors);
-            assert_eq!(replacement.pixel(8, 8), packed(colors.foreground));
-            assert_eq!(replacement.pixel(15, 15), packed(colors.canvas));
-            assert_ne!(replacement.pixel(4, 8), packed(colors.canvas));
-        }
+        super::terminal::oracle::check(&renderer.ctx);
+        // The terminal path before and after a resize, then under egui.
+        terminal_overlay(&replacement, &mut renderer, extent);
         let extent = size(64, 48);
         unsafe {
             (replacement.x.XResizeWindow)(
@@ -315,23 +313,6 @@ fn present_readback_and_resize(present_fences: bool) {
         }
         renderer.resize(extent).unwrap();
         present_color(&replacement, &mut renderer, extent, dark);
-        assert_eq!(replacement.pixel(8, 8), packed(dark.foreground));
-
-        let title = preview::title(renderer.ctx.clone()).unwrap();
-        renderer.set_glyph(title).unwrap();
-        present_color(&replacement, &mut renderer, extent, light);
-        let lit = (8..36)
-            .step_by(2)
-            .flat_map(|y| (8..62).step_by(2).map(move |x| (x, y)))
-            .filter(|&(x, y)| replacement.pixel(x, y) == packed(light.foreground))
-            .count();
-        assert!(
-            lit > 12,
-            "bundled title did not paint enough foreground samples: {lit}"
-        );
-        eprintln!(
-            "direct swapchain SDF rendering preserved the hole, survived resize, changed theme colors, and clipped the shaped title"
-        );
         gui_overlay(&replacement, &mut renderer, extent, light);
         terminal_overlay(&replacement, &mut renderer, extent);
     }

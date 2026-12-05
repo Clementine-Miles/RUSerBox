@@ -22,8 +22,6 @@ use super::terminal::{TerminalRenderer, TerminalView};
     all(test, target_os = "linux", feature = "sdf-validation")
 ))]
 struct Layers<'a> {
-    #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
-    title: Option<&'a super::sdf::GlyphField>,
     terminal: Option<(&'a mut TerminalRenderer, usize)>,
     gui: Option<(&'a mut GuiRenderer, &'a GuiFrame, vk::Fence)>,
 }
@@ -105,8 +103,6 @@ pub enum Outcome {
 pub struct Renderer {
     chain: Option<Swapchain>,
     frames: [Frame; 2],
-    #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
-    glyph: Option<super::sdf::GlyphField>,
     #[cfg(any(
         target_os = "android",
         all(test, target_os = "linux", feature = "sdf-validation")
@@ -146,8 +142,6 @@ impl Renderer {
         let renderer = Self {
             chain,
             frames,
-            #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
-            glyph: None,
             #[cfg(any(
                 target_os = "android",
                 all(test, target_os = "linux", feature = "sdf-validation")
@@ -167,18 +161,6 @@ impl Renderer {
         Ok(renderer)
     }
 
-    #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
-    pub(super) fn set_glyph(&mut self, mut glyph: super::sdf::GlyphField) -> Result<()> {
-        if self.glyph.is_some() {
-            self.drain()?;
-        }
-        if let Some(chain) = &self.chain {
-            glyph.set_format(chain.format)?;
-        }
-        self.glyph = Some(glyph);
-        Ok(())
-    }
-
     /// Run off the native event loop with exclusive ownership of both queues.
     pub fn resize(&mut self, window: vk::Extent2D) -> Result<()> {
         if self.poisoned {
@@ -186,10 +168,6 @@ impl Renderer {
         }
         self.release_swapchain()?;
         let chain = Swapchain::new(self.ctx.clone(), &self.surface, window)?;
-        #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
-        if let (Some(glyph), Some(chain)) = (&mut self.glyph, &chain) {
-            glyph.set_format(chain.format)?;
-        }
         #[cfg(any(
             target_os = "android",
             all(test, target_os = "linux", feature = "sdf-validation")
@@ -439,8 +417,6 @@ impl Renderer {
                     all(test, target_os = "linux", feature = "sdf-validation")
                 ))]
                 Layers {
-                    #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
-                    title: (!draw_terminal).then_some(self.glyph.as_ref()).flatten(),
                     terminal: self
                         .terminal
                         .as_mut()
@@ -460,12 +436,6 @@ impl Renderer {
                 .signal_semaphores(&signal);
             dev.queue_submit(self.ctx.graphics, &[submit], frame.fence)?;
             frame.submit_pending = true;
-            #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
-            if let Some(glyph) = &mut self.glyph
-                && !draw_terminal
-            {
-                glyph.submitted();
-            }
             #[cfg(any(
                 target_os = "android",
                 all(test, target_os = "linux", feature = "sdf-validation")
@@ -564,10 +534,6 @@ fn record(
             .render_area(vk::Rect2D::default().extent(chain.size))
             .layer_count(1)
             .color_attachments(&attachments);
-        #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
-        if let Some(glyph) = layers.title {
-            glyph.generate(cmd);
-        }
         #[cfg(any(
             target_os = "android",
             all(test, target_os = "linux", feature = "sdf-validation")
@@ -576,14 +542,6 @@ fn record(
             terminal.record_compute(cmd, *slot)?;
         }
         dev.cmd_begin_rendering(cmd, &info);
-        #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
-        if let Some(glyph) = layers.title {
-            glyph.draw(
-                cmd,
-                chain.size,
-                attachment_rgb(chain.format, colors.foreground),
-            );
-        }
         #[cfg(any(
             target_os = "android",
             all(test, target_os = "linux", feature = "sdf-validation")

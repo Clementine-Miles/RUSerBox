@@ -37,8 +37,8 @@ is `17621ad2e38a83688202117599857212a65434ae0562752a38167537a6c35cbd`.
 The Conduit design reference is `9cd2ff9174e4ee8e9f0679d1da6aa4aa0edcf742`.
 [foot](https://codeberg.org/dnkl/foot) · [Conduit](https://github.com/gwitko/Conduit/tree/9cd2ff9174e4ee8e9f0679d1da6aa4aa0edcf742)
 
-The `present_` pair runs the same presentation, SDF, terminal and egui
-fixture with and without `VK_EXT_swapchain_maintenance1` presentation fences.
+The `present_` pair runs the same presentation, production distance-field
+oracle, terminal and egui fixture with and without `VK_EXT_swapchain_maintenance1` presentation fences.
 `openssh_terminal_output_reaches_the_vulkan_renderer` takes the grid of a
 live SSH session and checks the presented pixels; with `sdf-validation` and a
 `DISPLAY`, the Zellij test also renders the reattached pane. Host Vulkan runs

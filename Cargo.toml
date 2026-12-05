@@ -10,7 +10,6 @@ members = [
     "crates/sbm_parser",
     "crates/ssh",
     "crates/storage",
-    "crates/sync",
     "crates/terminal",
     "monitor",
 ]
@@ -36,9 +35,9 @@ strip = true
 [profile.release.build-override]
 strip = false
 
-# The sync key and backup tests exercise actual password-based age envelopes.
-[profile.dev.package."scrypt:0.11.0"]
+# The backup tests exercise actual password-based (scrypt) age envelopes.
+[profile.dev.package."scrypt:0.12.0"]
 opt-level = 3
 
-[profile.dev.package."salsa20:0.10.2"]
+[profile.dev.package."salsa20:0.11.0"]
 opt-level = 3

@@ -15,6 +15,8 @@ use crate::{
 
 mod atlas;
 mod gpu;
+#[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
+pub(crate) mod oracle;
 mod scene;
 mod text;
 
