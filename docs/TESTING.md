@@ -60,8 +60,12 @@ other users' processes.
 
 ## Recorded results
 
-- Stage I: see [STAGE_I_REPORT.md](STAGE_I_REPORT.md) for the baseline and
-  each phase's results.
+- Stage I final tree (local runs, not CI): 479 workspace tests passed with
+  39 ignored by default; fmt, host and Android Clippy clean; 18 OpenSSH,
+  3 real-manager, 3 libvirt-driver tests and the root ENOSPC test passed.
+  The verified ARM64 debug APK `193214` had SHA-256
+  `15929186f0f1c7e464a142691aaa60c36ba9d44cd7344419fcb05d3068f218c1`.
+  GitHub Actions recorded no runs. See [STAGE_I_REPORT.md](STAGE_I_REPORT.md).
 - The V10 completion head (`163d76b` plus its report) passed 1,514 workspace
   tests with 36 ignored by default. `sbm_virt`'s
   `probe_finds_pve_and_containers` fails only where `/run/systemd/container`

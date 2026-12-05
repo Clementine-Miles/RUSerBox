@@ -21,15 +21,24 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
-        run: rustup toolchain install "$(python3 scripts/native_toolchain.py rust_channel)" --profile minimal -c clippy --no-self-update
+        run: rustup toolchain install "$(python3 scripts/native_toolchain.py rust_channel)" --profile minimal -c clippy -c rustfmt --no-self-update
       - name: Install native test prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y tini fish busybox
+          sudo apt-get install -y tini fish busybox libvirt-clients jq
+      - name: Check formatting
+        run: cargo fmt --all --check
       - name: Test Rust workspace
         run: tini -s -- cargo test --locked --workspace --no-fail-fast
       - name: Check Rust lints
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Run the libvirt scripts against libvirt's test driver
+        run: cargo test --locked -p sbm_parser --test libvirt_driver -- --ignored
+      - name: Fill a real filesystem under the client database
+        run: |
+          bin="$(cargo test --locked -p ruserbox-storage --test recovery --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.name == "recovery" and .executable != null) | .executable')"
+          sudo "$bin" --exact a_full_disk_fails_the_write_and_keeps_committed_data --ignored --nocapture
       - name: Verify the source boundary
         run: |
           tracked_legacy="$(git ls-files -- '*.dart' '*.dart.txt' 'pubspec.yaml' 'pubspec.lock')"
@@ -38,6 +47,37 @@ jobs:
           if rg '^(flutter_rust_bridge|rusqlite|libsqlite3-sys|fl_lkc) v' "$RUNNER_TEMP/workspace-dependencies.txt"; then
             exit 1
           fi
+
+  init-backends:
+    # Real Dinit, s6, s6-rc and OpenRC in an Alpine root, driven only by the
+    # generated detection, listing and action commands.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ALPINE_ROOTFS: alpine-minirootfs-3.22.8-x86_64.tar.gz
+      ALPINE_ROOTFS_SHA256: 2d7f46af9b7e86ad64ebeba3fe9b75b62dd5b259e708afb2ab21268f627696e5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$(python3 scripts/native_toolchain.py rust_channel)" --profile minimal --no-self-update
+      - name: Prepare the Alpine root
+        run: |
+          curl -fsSLO "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/x86_64/$ALPINE_ROOTFS"
+          echo "$ALPINE_ROOTFS_SHA256  $ALPINE_ROOTFS" | sha256sum -c -
+          root="$RUNNER_TEMP/alpine-root"
+          sudo mkdir "$root"
+          sudo tar -xzf "$ALPINE_ROOTFS" -C "$root"
+          sudo cp /etc/resolv.conf "$root/etc/resolv.conf"
+          # apk verifies package signatures with the keys the rootfs ships.
+          sudo chroot "$root" /sbin/apk add --no-cache dinit s6 s6-rc openrc
+          printf 'RUSERBOX_INIT_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
+      - name: Run the service backends against the real managers
+        run: |
+          bin="$(cargo test --locked -p sbm_parser --test init_backends --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.name == "init_backends" and .executable != null) | .executable')"
+          sudo RUSERBOX_INIT_ROOT="$RUSERBOX_INIT_ROOT" "$bin" --ignored --test-threads=1
 
   android:
     runs-on: ubuntu-24.04

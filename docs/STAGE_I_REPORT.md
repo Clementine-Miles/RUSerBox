@@ -318,3 +318,276 @@ Android Keystore behaviour on a device, user-authentication-bound keys,
 Keystore invalidation after a lock-screen change, Android filesystem
 durability, and the storage numbers on a phone. The Android library with
 these changes was cross-checked (clippy, `aarch64-linux-android`) only.
+
+## 4. Final verification
+
+All results in this section are local runs in the build container described
+in section 1. They are **not** GitHub Actions results (see section 9). The
+source tree is that of the final commit; `7529b34` reformatted the workspace
+with rustfmt and changed no behavior.
+
+| Check | Result |
+| --- | --- |
+| `cargo fmt --all --check` | clean (the baseline had 2,855 unformatted hunks; fixed in `7529b34`) |
+| `tini -s -- cargo test --locked --workspace --no-fail-fast` | **479 passed, 0 failed, 39 ignored** |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| `scripts/build-native-apk.sh check` (Android clippy, `aarch64-linux-android` API 33, `-D warnings`) | clean |
+| OpenSSH integration, ignored by default (`cargo test --locked -p ruserbox openssh -- --ignored --skip zellij_keeps_live_pane`, real sshd) | 18 passed; the Zellij test was not run (no Zellij binary here) |
+| `sbm_parser --test init_backends -- --ignored` (real Dinit, s6, s6-rc, OpenRC) | 3 passed |
+| `sbm_parser --test libvirt_driver -- --ignored` (real virsh, libvirt test driver) | 3 passed |
+| `ruserbox-storage --test recovery -- --ignored` as root (real ENOSPC on tmpfs) | passed |
+
+The 39 ignored tests are the OpenSSH, real-manager, libvirt-driver, ENOSPC
+and Vulkan cases; each needs a binary, a daemon, root or a GPU, and is
+listed in [TESTING.md](TESTING.md) with its command.
+
+## 5. Android compilation, linking and packaging
+
+| Stage | Result |
+| --- | --- |
+| Compiled (clippy, `aarch64-linux-android`, API 33) | clean |
+| Linked, debug (`scripts/build-native-apk.sh debug`) | `libruserbox.so` 94,541,480 bytes (baseline 96,021,576) |
+| Linked, release (`cargo ndk -t arm64-v8a --platform 33 build --release --lib`) | stripped `libruserbox.so` 24,358,296 bytes (baseline 24,688,616); `LOAD` alignment 0x4000 on all four segments; `NEEDED` libdl, libandroid, liblog, libm, libc |
+| Packaged | debug APK 94,768,060 bytes (baseline 96,246,716), SHA-256 `15929186f0f1c7e464a142691aaa60c36ba9d44cd7344419fcb05d3068f218c1` |
+| Package inspection (`scripts/verify-native-apk.py`, run by the build script) | passed: versionCode 193214, one arm64 native library, manifest, DEX, JNI exports, debug signature, ZIP/ELF alignment; the library is stored uncompressed (`Stored`, page-aligned) |
+| Device-tested | **no**: no device or emulator was available |
+
+Rebuilding the APK after the rustfmt commit produced a byte-identical file
+(same SHA-256), so the package corresponds to the final source tree. The
+release build needs `RUSERBOX_GLSLC` and `RUSERBOX_SPIRV_VAL` (both from the
+NDK's `shader-tools`) in addition to `ANDROID_NDK_HOME`.
+
+## 6. Dependencies and size
+
+`scripts/measure-deps.sh` at the final commit:
+
+| Measure | Baseline | Final | Change |
+| --- | --- | --- | --- |
+| Workspace members | 12 | 10 | −2 (`sbm_redfish`, `sbm_virt`) |
+| `Cargo.lock` packages | 474 | 429 | −45 |
+| Workspace normal+build closure (host) | 351 | 309 | −42 |
+| Android app normal closure | 381 | 340 | −41 |
+| Android app normal+build closure | 389 | 349 | −40 |
+| Monitor normal closure | 105 | 104 | −1 |
+| Android feature-closure lines | 1,767 | 1,580 | −187 |
+| Debug APK | 96,246,716 B | 94,768,060 B | −1,478,656 B (−1.5 %) |
+| Release stripped `.so` | 24,688,616 B | 24,358,296 B | −330,320 B (−1.3 %) |
+
+Removed from the Android closure: `sbm_redfish`, `sbm_virt`, `reqwest`,
+`x509-cert`, `tokio-tungstenite`, `semver` (via `sbm_parser`). Still
+present, with the reason: `hyper`, `rustls`, `webpki-roots` (the Monitor
+client), `sha2` (SSH, age), `der`/`spki` (SSH ECDSA keys), `roxmltree` and
+`regex` (`sbm_parser` parsers).
+
+Duplicates are unchanged from the baseline list in section 1: egui's default
+fonts pull an older `harfrust`/`skrifa`/`read-fonts` beside the font
+engine's, and `age` and `russh` resolve different RustCrypto generations
+(`digest`, `sha2`, `hmac`, `cipher`, …). Removing `sbm_redfish` did not
+remove a generation because `russh` and `age` still pin both. These are
+Stage II work.
+
+## 7. Performance
+
+### Build duration (cold target directory, 4 vCPU)
+
+| Build | Baseline | Final |
+| --- | --- | --- |
+| Host `cargo build --locked --workspace --all-targets` | 2 min 12 s | 1 min 9 s |
+| `scripts/build-native-apk.sh check` | 49.5 s | 45.5 s |
+| Release `.so` | 2 min 36 s (after debug) | 34 s incremental (not comparable; the cold release build was not repeated) |
+
+Both final cold builds ran sequentially in fresh target directories with the
+Cargo registry already downloaded. The baseline host number may include
+other load on the container; treat the host halving as an indication, not a
+controlled measurement. The release numbers are not comparable.
+
+### Storage
+
+`crates/storage/examples/storage_bench.rs`, release build, median of 5
+rounds, ext4. The same benchmark source was run against the baseline commit
+(`33a7756`, separate worktree) and the final tree, back to back.
+
+| Measure | Baseline | Final |
+| --- | --- | --- |
+| `create` (new store, µs) | 2,716.7 | 2,846.2 |
+| `put_setting`, one durable commit each (µs) | 235.6 | 271.7 |
+| `setting` read (µs) | 2.54 | 2.52 |
+| reopen with 1,000 settings (µs) | 810.9 | 839.7 |
+| open baseline fixture (µs) | 652.3 | 603.3 |
+| `host_profile` read (µs) | 1.89 | 1.87 |
+| Write throughput, durable single-setting commits | ≈ 4,200/s | ≈ 3,700/s |
+| Read throughput, `setting` | ≈ 394,000/s | ≈ 397,000/s |
+| File size after 1,000 inserts + 1,000 overwrites, closed | 622,592 B | 622,592 B |
+| File growth during the overwrite pass | 0 B | 0 B |
+| Disk bytes written per payload byte, inserts | 135.1 | 135.1 |
+| Disk bytes written per payload byte, overwrites | 147.6 | 147.6 |
+| Peak RSS of the benchmark process | 4,496 KiB | 4,448 KiB |
+
+Together with the two earlier runs in section 3, run-to-run spread is about
+±10 % for `create`, `put_setting` and the open paths; read latency, file
+size, write amplification and memory are identical. The earlier "643,072 B"
+figure in section 3 was taken before the overwrite pass was added; the
+definition changed, not the format.
+
+Method notes: payload is the setting name plus its TOML (≈ 222 bytes per
+setting); disk bytes come from `write_bytes` in `/proc/self/io` (block-layer
+writes the kernel charges to the process); memory is `VmHWM` of the
+benchmark process, not of the app.
+
+**Bottlenecks identified.**
+
+1. Every `put_*` is its own durable redb transaction: about 30 KB reaches
+   the disk per ~222-byte setting (≈ 135×), because redb's copy-on-write
+   commit rewrites the leaf, branch and root pages plus the allocator state
+   and the double-buffered header, then `fsync`s. Commit cost dominates
+   write latency. The client writes rarely (settings, host edits), so this
+   is acceptable today; any bulk import in Stage II should batch records in
+   one transaction.
+2. Opening now costs one extra read-only pass (≈ 50–120 µs in section 3's
+   runs; within noise here). It runs once per app start.
+3. Reads (~2.5 µs, including AES-GCM open and rkyv validation) are not a
+   bottleneck.
+
+Not measured: app memory on a device, storage latency on Android flash
+(f2fs/ext4 with Android's `fsync` behaviour), and the Monitor metrics
+database's write amplification. DB growth was measured only for the client
+settings workload above.
+
+## 8. Verification status matrix
+
+*Implemented*: code exists. *Compiled*: built for the target. *Linked*: in
+the Android `.so`. *Packaged*: in the verified APK. *Host-tested*: exercised
+by host tests (H = against real external programs/daemons, F = against fakes
+or captured output). *Device-tested*: run on Android. *Fully validated*: all
+of the above plus the real target environment.
+
+| Functionality | Impl. | Compiled | Linked | Packaged | Host-tested | Device | Fully validated |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Service detection and selection | ✓ | ✓ | ✓ | ✓ | H (Dinit, s6, s6-rc, OpenRC in chroot) + F | ✗ | ✗ |
+| systemd listing/actions | ✓ | ✓ | ✓ | ✓ | F (captured output) | ✗ | ✗ (no systemd PID 1 available) |
+| OpenRC listing/actions | ✓ | ✓ | ✓ | ✓ | H | ✗ | ✗ |
+| Dinit system + user | ✓ | ✓ | ✓ | ✓ | H; over SSH with a fake `dinitctl` + real socket | ✗ | ✗ |
+| s6 / s6-rc | ✓ | ✓ | ✓ | ✓ | H | ✗ | ✗ |
+| libvirt overview / power over SSH | ✓ | ✓ | ✓ | ✓ | H (test driver); over SSH with a fake `virsh` | ✗ | ✗ (no `qemu:///system`) |
+| Admin UI (manager choice, guests) | ✓ | ✓ | ✓ | ✓ | compiled only; no UI test | ✗ | ✗ |
+| Client storage (redb/rkyv/bytecheck/AEAD) | ✓ | ✓ | ✓ | ✓ | H (real files, kill, read-only, ENOSPC, damage) | ✗ | ✗ |
+| Baseline-database compatibility | ✓ | ✓ | ✓ | ✓ | H (authentic baseline fixtures) | ✗ | ✗ |
+| Keystore wrapping (Android provider) | ✓ (unchanged) | ✓ | ✓ | ✓ | F (software provider; all `KeyError`s) | ✗ | ✗ |
+| Backup/restore (age) | ✓ | ✓ | ✓ | ✓ | H | ✗ | ✗ |
+| Pool invalidation on host/trust change | ✓ | ✓ | ✓ | ✓ | H (real sshd) | ✗ | ✗ |
+| Monitor metrics recovery | ✓ | ✓ (Linux) | n/a | n/a | H (kill, damage, schema) | n/a | Linux host only |
+
+Nothing in Stage I is fully validated in the sense above, because nothing
+ran on a device and CI did not run.
+
+## 9. CI
+
+The "Native verification" workflow (`.github/workflows/analysis.yml`) is
+registered and `active` in `sketchain/RUSerBox`, but GitHub reports **0
+workflow runs** for every push in Stage I (`33a7756`, `a741bfe`, `6ea77f5`
+and later), including pushes to `main`. Reading the repository's Actions
+permissions returns HTTP 403 for this session's token. The blocker is
+outside the repository: Actions is disabled for the repository or its
+owner, or not billed. It cannot be fixed from a commit. I checked once per
+push and did not poll.
+
+The workflow was repaired and extended so it is ready when Actions is
+enabled:
+
+- `rust` job: installs the `rustfmt` component and `libvirt-clients`/`jq`;
+  adds `cargo fmt --all --check`, the libvirt test-driver tests, and the
+  real-ENOSPC storage test run as root (test binary located with
+  `--message-format=json`).
+- New `init-backends` job: downloads the Alpine 3.22.8 minirootfs, checks
+  its SHA-256, installs `dinit s6 s6-rc openrc` with `apk` inside it, and
+  runs the `init_backends` tests as root with `RUSERBOX_INIT_ROOT`.
+- `android` job unchanged: Android clippy and the verified debug APK.
+
+Each step's command was run locally except the `init-backends` root
+preparation: this container's tar policy refuses archives with symlinks and
+`apk` inside the chroot could not complete TLS through the session proxy, so
+the local Alpine root was prepared another way, with `apk-tools-static`.
+That job has therefore **not run anywhere** in its exact form.
+
+## 10. Limitations, deviations and reproduction
+
+### Limitations and blocked tests
+
+- No device or emulator: no Android runtime, Keystore, Vulkan, IME, SAF or
+  on-device performance result in Stage I.
+- CI did not run (section 9); every result here is local.
+- systemd actions untested against a real systemd PID 1; libvirt untested
+  against a real `qemu:///system` daemon; the Zellij OpenSSH test not run.
+- redb 5.0.0 panics on at least one damaged-file pattern; the panic is now
+  contained (`Error::Damaged`) but not fixed upstream.
+- Duplicate RustCrypto and Fontations generations remain (section 6).
+- App memory, Android-flash latency and Monitor write amplification were not
+  measured (section 7).
+- OpenJDK 21 was used instead of the pinned Temurin 25 for packaging.
+
+### Deviations from V10
+
+- `RUSerBox_V10.md` is not in the repository; the Stage I prompt and
+  [V10_COMPLETION_REPORT.md](V10_COMPLETION_REPORT.md) were the
+  specification.
+- Proxmox VE, Redfish/BMC, procd, and the unused `sbm_parser` modules
+  (containers, cron, files, users, firewall, benchmarks, shares, snippets,
+  exec sessions, iperf, Monitor agent) were removed as instructed; their
+  locale strings went with them.
+- Windows administration was removed; `SystemType::Windows` stays as an inert
+  stored value so existing profiles still load.
+- Service-unit log/status/definition helpers were removed (no caller).
+- `ClientStore::open` now refuses before writing, and pooled connections are
+  invalidated on host/trust change: behavior changes, both deliberate fixes.
+
+### Reproduction
+
+```sh
+cargo fmt --all --check
+tini -s -- cargo test --locked --workspace --no-fail-fast
+cargo clippy --locked --workspace --all-targets -- -D warnings
+mkdir -p /run/sshd && cargo test --locked -p ruserbox openssh -- --ignored --skip zellij_keeps_live_pane
+cargo test --locked -p sbm_parser --test libvirt_driver -- --ignored
+sudo RUSERBOX_INIT_ROOT=/path/to/alpine-root <init_backends test binary> --ignored --test-threads=1
+sudo <recovery test binary> --exact a_full_disk_fails_the_write_and_keeps_committed_data --ignored
+cargo run --release --locked -p ruserbox-storage --example storage_bench
+scripts/measure-deps.sh
+ANDROID_HOME=… JAVA_HOME=… CARGO_PROFILE_DEV_DEBUG=0 scripts/build-native-apk.sh check
+ANDROID_HOME=… JAVA_HOME=… CARGO_PROFILE_DEV_DEBUG=0 scripts/build-native-apk.sh debug
+RUSERBOX_GLSLC=$NDK/shader-tools/linux-x86_64/glslc RUSERBOX_SPIRV_VAL=$NDK/shader-tools/linux-x86_64/spirv-val \
+  ANDROID_NDK_HOME=$NDK cargo ndk -t arm64-v8a --platform 33 build --locked --release --manifest-path app/Cargo.toml --lib
+```
+
+Artifacts: `test/fixtures/storage/client-v1.redb` and
+`monitor-metrics-v2.redb` (authentic baseline databases),
+`tests/fixtures/libvirt/node.xml` (`sbm_parser`), the debug APK at
+`target/debug/apk/ruserbox.apk` (SHA-256 above; not committed).
+
+### Commits
+
+| Commit | Content |
+| --- | --- |
+| `10f29cb` | Baseline (V10 completion report) |
+| `33a7756` | Phase I: baseline report and authentic fixtures |
+| `a741bfe` | Phase II: backend pruning, Dinit/s6/s6-rc, libvirt rewrite |
+| `6ea77f5` | Phase III: storage open safety, recovery tests, pool invalidation |
+| `7529b34` | rustfmt across the workspace (no behavior change) |
+| this commit | CI repair, extended benchmark, final report |
+
+## 11. Stage II starting point
+
+Start Stage II from the commit that adds this section on `main` (the one
+after `7529b34`). At that point:
+
+- Workspace: `app`, `crates/{fonts,protocol,sbm_native,sbm_parser,ssh,storage,sync,terminal}`, `monitor`.
+- Service management: one `sbm_parser::service` model for systemd, OpenRC,
+  Dinit, s6 and s6-rc with capability-based detection; virtualization only
+  through `sbm_parser::libvirt` over the existing SSH connection.
+- Storage: client redb `=5.0.0`, schema `RUSerBox/client/1`, `RBXC` v1
+  envelopes, unchanged on-disk format; baseline databases open unchanged.
+- Formatting, host tests, host clippy and Android clippy clean; the debug APK
+  builds and verifies.
+- Open items carried over: device acceptance, enabling GitHub Actions and a
+  first green run (including the never-run `init-backends` job), the
+  duplicate crate generations, batching storage writes for bulk imports, and
+  device storage/memory measurements.
