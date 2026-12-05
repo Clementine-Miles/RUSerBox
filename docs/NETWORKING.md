@@ -26,7 +26,9 @@ A download selects its Android destination when staging finishes. The background
 
 ## Remote Zellij
 
-The Zellij service reuses the existing CLI command generators for discovery, listing, named creation and termination. An attach-only request checks the exact live name in its remote launcher before handing off to the CLI. A concurrent remote session change can still race the CLI's own name lookup. The Android connection form selects named attachment or creation and can set the remote working directory for creation. Dropping the terminal control closes the attachment. Explicit termination uses a separate verified command. Session associations still need persistence and recovery across process death.
+The Zellij service reuses the existing CLI command generators for discovery, listing, named creation and termination. An attach-only request checks the exact live name in its remote launcher before handing off to the CLI. A concurrent remote session change can still race the CLI's own name lookup. The Android connection form selects named attachment or creation and can set the remote working directory for creation. Dropping the terminal control closes the attachment. Explicit termination uses a separate verified command.
+
+When a saved machine's Zellij program starts, the client remembers the session name and creation directory for that machine in the encrypted repository. Machines lists remembered sessions; **Use** fills in an attach-only request, which always opens a new verified SSH connection. Failed or cancelled attempts are not remembered, and no command is replayed. Forgetting an association or deleting the machine leaves the remote session running.
 
 ## Remote files
 
@@ -52,6 +54,8 @@ password entry. [Credential retention](STORAGE.md#settings-hosts-and-credentials
 
 First-use prompts identify the profile, endpoint, port, SSH algorithm and SHA256 fingerprint. Authentication follows explicit confirmation and a durable pin. Reconnects prefer pinned algorithms. A mismatch, store error or disposed prompt ends the attempt. [Stored pins](STORAGE.md#ssh-host-pins)
 
+A mismatch never replaces a pin automatically. **Review pinned host keys** on a saved machine lists each stored algorithm and fingerprint. **Forget pinned keys** removes exactly the reviewed pins in one transaction and refuses if a pin changed after the review. The next connection then shows the presented key for the normal first-use confirmation. Changing a machine's address or port forgets the pins of its previous endpoint.
+
 Host CA rules support comma-separated patterns, `*`, `?`, negation and bracketed non-default ports. For an endpoint covered by a rule the client requires a host certificate and checks the signer, signature, validity interval, type, critical options and host principal. An empty principal list matches any host within the configured authority's scope, following the shipping client's behavior.
 
 russh 0.65.4 is locked with its `ring` and `rsa` features. The client keeps russh's required RustCrypto algorithms. The native default excludes RSA/SHA-1 signatures. Password authentication, encrypted private-key decoding and keyboard-interactive challenges use the same trust path. Private-key decoding and synchronous pin transactions run on blocking workers. Every keyboard-interactive response belongs to a single attempt.
@@ -68,4 +72,4 @@ SOCKS5 supports IPv4, IPv6 and proxy-resolved hostnames. A username/password con
 
 The factory can also open an explicitly addressed `direct-tcpip` channel on a new verified route. The owner relays a caller-provided stream with bounded buffers and independent half-closes. Cancellation ends the SSH attempt. After both EOFs, the relay waits for the peer's channel close within the connection policy deadline so that queued data can drain.
 
-Connection reuse, multiple authentication methods per login, listener controls, remote forwarding, trust replacement UI and Monitor fallback remain open.
+Connection reuse, multiple authentication methods per login, listener controls, remote forwarding and Monitor fallback remain open.

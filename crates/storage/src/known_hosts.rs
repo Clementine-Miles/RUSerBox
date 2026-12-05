@@ -1,4 +1,4 @@
-use redb::{ReadableDatabase, ReadableTable, TableDefinition, TableError};
+use redb::{ReadableDatabase, ReadableTable, TableDefinition, TableError, WriteTransaction};
 
 use crate::{ClientStore, Error, db_error, record};
 
@@ -9,6 +9,23 @@ pub struct KnownHostEndpoint<'a> {
     pub profile_id: &'a str,
     pub address: &'a str,
     pub port: u16,
+}
+
+/// One authenticated pin for review before trust replacement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedHostKey {
+    pub algorithm: String,
+    pub wire_key: Vec<u8>,
+}
+
+fn profile_prefix(profile_id: &str) -> Result<Vec<u8>, Error> {
+    if profile_id.is_empty() || profile_id.len() > 4096 {
+        return Err(Error::Bounds);
+    }
+    let mut key = Vec::with_capacity(2 + profile_id.len());
+    key.extend_from_slice(&(profile_id.len() as u16).to_be_bytes());
+    key.extend_from_slice(profile_id.as_bytes());
+    Ok(key)
 }
 
 impl KnownHostEndpoint<'_> {
@@ -131,5 +148,91 @@ impl ClientStore {
             .map_err(db_error)?;
         drop(table);
         write.commit().map_err(db_error)
+    }
+
+    /// Authenticated pins for one endpoint, for display before replacement.
+    pub fn pinned_host_keys(
+        &self,
+        endpoint: KnownHostEndpoint<'_>,
+    ) -> Result<Vec<PinnedHostKey>, Error> {
+        endpoint
+            .prefix()?;
+        self.host_key_algorithms(endpoint)?
+            .into_iter()
+            .filter_map(|algorithm| match self.host_key(endpoint, &algorithm) {
+                Ok(Some(wire_key)) => Some(Ok(PinnedHostKey {
+                    algorithm,
+                    wire_key,
+                })),
+                Ok(None) => None,
+                Err(error) => Some(Err(error)),
+            })
+            .collect()
+    }
+
+    /// Forget an endpoint's pins after the user reviewed exactly `reviewed`.
+    /// A pin added or changed since the review aborts without changes, so the
+    /// next connection asks for first-use confirmation of the presented key.
+    pub fn forget_host_keys(
+        &self,
+        endpoint: KnownHostEndpoint<'_>,
+        reviewed: &[PinnedHostKey],
+    ) -> Result<usize, Error> {
+        let prefix = endpoint.prefix()?;
+        let write = self.db.begin_write().map_err(db_error)?;
+        let mut current = Vec::new();
+        {
+            let table = write.open_table(PINS).map_err(db_error)?;
+            for entry in table.range(prefix.as_slice()..).map_err(db_error)? {
+                let (key, value) = entry.map_err(db_error)?;
+                let Some(suffix) = key.value().strip_prefix(prefix.as_slice()) else {
+                    break;
+                };
+                let algorithm = std::str::from_utf8(suffix).map_err(|_| Error::Envelope)?;
+                let wire_key = self
+                    .cipher
+                    .open_pin(key.value(), &bounded_record(value.value())?)?;
+                current.push((
+                    key.value().to_vec(),
+                    PinnedHostKey {
+                        algorithm: algorithm.to_owned(),
+                        wire_key,
+                    },
+                ));
+            }
+        }
+        if current.len() != reviewed.len()
+            || !current.iter().all(|(_, pin)| reviewed.contains(pin))
+        {
+            return Err(Error::HostKeysChanged);
+        }
+        {
+            let mut table = write.open_table(PINS).map_err(db_error)?;
+            for (key, _) in &current {
+                table.remove(key.as_slice()).map_err(db_error)?;
+            }
+        }
+        write.commit().map_err(db_error)?;
+        Ok(current.len())
+    }
+
+    /// Remove every pin of a profile, for any endpoint.
+    pub(crate) fn forget_profile_pins_at(
+        &self,
+        write: &WriteTransaction,
+        profile_id: &str,
+    ) -> Result<usize, Error> {
+        let prefix = profile_prefix(profile_id)?;
+        let mut table = write.open_table(PINS).map_err(db_error)?;
+        let keys = table
+            .range(prefix.as_slice()..)
+            .map_err(db_error)?
+            .map(|entry| entry.map(|(key, _)| key.value().to_vec()).map_err(db_error))
+            .take_while(|key| key.as_ref().map_or(true, |key| key.starts_with(&prefix)))
+            .collect::<Result<Vec<_>, _>>()?;
+        for key in &keys {
+            table.remove(key.as_slice()).map_err(db_error)?;
+        }
+        Ok(keys.len())
     }
 }

@@ -33,7 +33,9 @@ pub use sftp::{
 };
 pub use tokio_util::sync::CancellationToken;
 use trust::Verifier;
-pub use trust::{HostAuthority, HostKeyPrompt, HostKeyPrompts, KnownHosts, PinScope};
+pub use trust::{
+    HostAuthority, HostKeyPrompt, HostKeyPrompts, KnownHosts, PinScope, wire_key_fingerprint,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {

@@ -9,6 +9,7 @@ fn draft(name: &str, password: Option<&str>) -> NewHost {
     NewHost {
         endpoint: Endpoint::new("quick-connect", "Example.ORG", 2222, "  admin ").unwrap(),
         name: name.into(),
+        tags: Vec::new(),
         password: password.map(|p| Zeroizing::new(p.into())),
         jumps: Vec::new(),
     }

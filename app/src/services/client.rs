@@ -30,12 +30,15 @@ pub(crate) use files::{FileSource, PendingFiles};
 use storage::{Repository, Update, Work};
 
 use super::{
-    hosts::{HostPage, NewHost, SavedHost},
+    hosts::{
+        HostPage, NewHost, SavedHost,
+        edit::{HostDraft, HostFilter, TrustReview},
+    },
     terminal::{
         InteractionError, Phase, Snapshot, TerminalControl, android_input::KeyModifiers,
         font::FontProfile,
     },
-    workspace::{OpenTab, Program, TabId, TabState, Workspace},
+    workspace::{OpenTab, Program, TabId, TabState, Workspace, ZellijMode},
 };
 
 const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(16);
@@ -67,6 +70,13 @@ pub(crate) struct Client {
     repository: Repository,
     pub hosts: HostPage,
     pub updated_host: Option<SavedHost>,
+    pub deleted_host: Option<String>,
+    pub host_filter: HostFilter,
+    pub trust_review: Option<TrustReview>,
+    pub notice: Option<String>,
+    /// Remembered Zellij sessions of the most recently requested machine.
+    pub sessions: Option<(String, Vec<ruserbox_storage::ZellijSession>)>,
+    pending_sessions: Vec<PendingSession>,
     pub persisted_theme: Option<Result<Theme, String>>,
     pub persisted_font: Option<Result<FontProfile, String>>,
     pub app_lock_policy: Option<Result<bool, String>>,
@@ -84,6 +94,14 @@ pub(crate) struct Client {
     prompt_forwarder: Option<JoinHandle<()>>,
     pub prompt: Option<HostKeyPrompt>,
     pub error: Option<String>,
+}
+
+/// A saved-machine Zellij tab to remember once its remote program starts.
+struct PendingSession {
+    tab: TabId,
+    host_id: String,
+    session: String,
+    working_directory: Option<String>,
 }
 
 struct Focus {
@@ -160,6 +178,12 @@ impl Client {
             repaint,
             hosts: HostPage::default(),
             updated_host: None,
+            deleted_host: None,
+            host_filter: HostFilter::default(),
+            trust_review: None,
+            notice: None,
+            sessions: None,
+            pending_sessions: Vec::new(),
             persisted_theme: None,
             persisted_font: None,
             app_lock_policy: None,
@@ -199,7 +223,48 @@ impl Client {
     }
 
     pub fn load_hosts(&mut self, after: Option<String>) {
-        self.submit(Work::List(after));
+        self.submit(Work::List(after, self.host_filter.clone()));
+    }
+
+    pub fn update_host(&mut self, host: SavedHost, draft: HostDraft) -> bool {
+        self.submit(Work::Update(host, draft))
+    }
+
+    pub fn update_host_with_key(
+        &mut self,
+        app: &AndroidApp,
+        host: SavedHost,
+        draft: HostDraft,
+    ) -> bool {
+        self.error = self.repository.update_with_key(app, host, draft).err();
+        self.error.is_none()
+    }
+
+    pub fn delete_host(&mut self, host: SavedHost) -> bool {
+        self.submit(Work::Delete(host))
+    }
+
+    pub fn review_trust(&mut self, host: SavedHost) -> bool {
+        self.trust_review = None;
+        self.submit(Work::ReviewTrust(host))
+    }
+
+    pub fn replace_trust(&mut self) -> bool {
+        match self.trust_review.take() {
+            Some(review) => self.submit(Work::ReplaceTrust(review)),
+            None => false,
+        }
+    }
+
+    pub fn load_sessions(&mut self, host_id: String) -> bool {
+        if self.repository.busy() {
+            return false;
+        }
+        self.submit(Work::Sessions(host_id))
+    }
+
+    pub fn forget_session(&mut self, host_id: String, session: String) -> bool {
+        self.submit(Work::ForgetSession(host_id, session))
     }
 
     pub fn save_host(&mut self, host: NewHost) -> bool {
@@ -268,10 +333,46 @@ impl Client {
                     self.updated_host = Some(host);
                     self.load_hosts(None);
                 }
+                Ok(Update::HostDeleted(id)) => {
+                    if self.sessions.as_ref().is_some_and(|(host, _)| host == &id) {
+                        self.sessions = None;
+                    }
+                    self.deleted_host = Some(id);
+                    self.load_hosts(None);
+                }
+                Ok(Update::TrustReview(review)) => self.trust_review = Some(review),
+                Ok(Update::TrustReplaced(count)) => {
+                    self.notice = Some(format!(
+                        "Forgot {count} pinned host key(s). Confirm the new fingerprint on the next connection."
+                    ));
+                }
+                Ok(Update::Sessions(host, sessions)) => self.sessions = Some((host, sessions)),
                 Ok(Update::Connect(name, login, program)) => {
+                    let host_id = login.login.host.profile_id().to_owned();
+                    let pending = match &program {
+                        Program::Zellij { name, mode, .. } => Some((
+                            name.clone(),
+                            match mode {
+                                ZellijMode::CreateIfAbsent { working_directory } => {
+                                    working_directory.clone()
+                                }
+                                ZellijMode::Existing => None,
+                            },
+                        )),
+                        Program::Shell => None,
+                    };
                     let mut tab = OpenTab::interactive(login.login, program);
                     tab.route = login.route;
-                    self.open_tab(name, tab);
+                    if let (Some(tab), Some((session, working_directory))) =
+                        (self.open_tab_id(name, tab), pending)
+                    {
+                        self.pending_sessions.push(PendingSession {
+                            tab,
+                            host_id,
+                            session,
+                            working_directory,
+                        });
+                    }
                 }
                 Ok(Update::AppearanceSaved(theme)) => self.persisted_theme = Some(Ok(theme)),
                 Ok(Update::TerminalFontSaved(font)) => self.persisted_font = Some(Ok(font)),
@@ -304,6 +405,7 @@ impl Client {
             self.prompt = None;
         }
         self.next_prompt();
+        self.remember_started_sessions();
         self.attach_observer();
         if let Some(view) = &mut self.observer {
             let error = view.control.subscribe().borrow().input_error;
@@ -315,6 +417,37 @@ impl Client {
             view.input_error = error;
         }
         true
+    }
+
+    /// Persist a saved machine's Zellij association after its remote program
+    /// starts. Failed or closed tabs are not remembered.
+    fn remember_started_sessions(&mut self) {
+        let Some(workspace) = &self.workspace else {
+            return;
+        };
+        self.pending_sessions
+            .retain(|pending| match workspace.state(pending.tab) {
+                Some(state) => matches!(*state.borrow(), TabState::Opening | TabState::Terminal(_)),
+                None => false,
+            });
+        if self.repository.busy() {
+            return;
+        }
+        let ready = self.pending_sessions.iter().position(|pending| {
+            workspace
+                .state(pending.tab)
+                .is_some_and(|state| matches!(*state.borrow(), TabState::Terminal(_)))
+        });
+        if let Some(index) = ready {
+            let pending = self.pending_sessions.remove(index);
+            if let Err(error) = self.repository.submit(Work::RememberSession {
+                host_id: pending.host_id,
+                session: pending.session,
+                working_directory: pending.working_directory,
+            }) {
+                self.error = Some(error);
+            }
+        }
     }
 
     fn next_prompt(&mut self) {
@@ -370,16 +503,20 @@ impl Client {
     }
 
     pub fn open_tab(&mut self, name: String, request: OpenTab) -> bool {
+        self.open_tab_id(name, request).is_some()
+    }
+
+    fn open_tab_id(&mut self, name: String, request: OpenTab) -> Option<TabId> {
         self.error = None;
         let Some(workspace) = &mut self.workspace else {
             self.error = Some("Client storage is locked".into());
-            return false;
+            return None;
         };
         let host = request.login.host.clone();
         let ssh_user = request.login.user.clone();
         let Ok(id) = workspace.open(request) else {
             self.error = Some("The workspace has reached its tab limit".into());
-            return false;
+            return None;
         };
         let mut connection = workspace.connection(id).unwrap();
         let mut state = workspace.state(id).unwrap();
@@ -404,7 +541,7 @@ impl Client {
             },
         );
         self.attach_observer();
-        true
+        Some(id)
     }
 
     pub fn tabs(&self) -> impl Iterator<Item = (TabId, &str)> {

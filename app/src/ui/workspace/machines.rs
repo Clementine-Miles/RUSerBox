@@ -3,7 +3,7 @@ use egui::{Button, ScrollArea, TextEdit, Ui};
 use zeroize::Zeroizing;
 
 use crate::services::{
-    hosts::{Endpoint, NewHost, SavedAuth, SavedHost, SavedSsh},
+    hosts::{Endpoint, NewHost, SavedAuth, SavedHost, SavedSsh, edit::parse_tags},
     workspace::{OpenTab, Program, ZellijMode},
     zellij::Binary,
 };
@@ -23,11 +23,16 @@ impl WorkspaceUi {
         if let Some(host) = self.client.updated_host.take() {
             self.show_host(ui, Some(host));
         }
+        if let Some(id) = self.client.deleted_host.take()
+            && self.selected_host.as_ref().is_some_and(|host| host.id == id)
+        {
+            self.show_host(ui, None);
+        }
         ScrollArea::vertical().show(ui, |ui| {
             self.saved_list(ui);
             ui.separator();
             if let Some(host) = self.selected_host.clone() {
-                self.saved_connection(ui, host);
+                self.saved_connection(ui, app, host);
             } else {
                 self.quick_connection(ui, app);
             }
@@ -36,6 +41,7 @@ impl WorkspaceUi {
 
     fn saved_list(&mut self, ui: &mut Ui) {
         ui.heading("Saved machines");
+        self.search_bar(ui);
         let busy = self.client.storage_busy();
         let mut selected = None;
         for host in &self.client.hosts.hosts {
@@ -47,6 +53,9 @@ impl WorkspaceUi {
                     }
                     if let Some(ssh) = &host.ssh {
                         ui.weak(ssh.endpoint.label());
+                    }
+                    for tag in &host.tags {
+                        ui.weak(format!("#{tag}"));
                     }
                 });
             });
@@ -71,7 +80,7 @@ impl WorkspaceUi {
         });
     }
 
-    fn saved_connection(&mut self, ui: &mut Ui, host: SavedHost) {
+    fn saved_connection(&mut self, ui: &mut Ui, app: &AndroidApp, host: SavedHost) {
         let quick = ui
             .horizontal_wrapped(|ui| {
                 ui.heading(&host.name);
@@ -82,6 +91,16 @@ impl WorkspaceUi {
             self.show_host(ui, None);
             return;
         }
+        if self
+            .form
+            .editing
+            .as_ref()
+            .is_some_and(|editing| editing.id == host.id)
+        {
+            self.edit_form(ui, app, &host);
+            return;
+        }
+        self.host_actions(ui, &host);
         let Some(SavedSsh {
             endpoint,
             authentication,
@@ -118,6 +137,7 @@ impl WorkspaceUi {
             }
             _ => {}
         }
+        self.remembered_sessions(ui, &host);
         self.form.program_fields(ui);
         if ui
             .add_enabled(!self.client.storage_busy(), Button::new("Connect"))
@@ -208,6 +228,7 @@ impl WorkspaceUi {
                 &mut self.form.name,
                 "Display name (optional)",
             );
+            input(ui, Field::Tags, &mut self.form.tags, "Tags, separated by commas");
             self.jump_choices(ui);
             ui.checkbox(&mut self.form.remember, "Store SSH password on this device");
             let busy = self.client.storage_busy();
@@ -221,8 +242,12 @@ impl WorkspaceUi {
                 })
                 .inner;
             if save || import {
-                match self.form.endpoint() {
-                    Ok(endpoint) => {
+                match self
+                    .form
+                    .endpoint()
+                    .and_then(|endpoint| parse_tags(&self.form.tags).map(|tags| (endpoint, tags)))
+                {
+                    Ok((endpoint, tags)) => {
                         if save && self.form.remember && self.form.password.is_empty() {
                             self.client.error = Some("Enter the password to store".into());
                             return;
@@ -231,6 +256,7 @@ impl WorkspaceUi {
                         let host = NewHost {
                             endpoint,
                             name: self.form.name.clone(),
+                            tags,
                             password: (save && self.form.remember).then_some(secret),
                             jumps: self.form.jumps.iter().map(|(id, _)| id.clone()).collect(),
                         };
@@ -241,6 +267,7 @@ impl WorkspaceUi {
                         };
                         if accepted {
                             self.form.remember = false;
+                            self.form.tags.clear();
                         }
                     }
                     Err(error) => self.client.error = Some(error.into()),
@@ -249,7 +276,7 @@ impl WorkspaceUi {
         });
     }
 
-    fn jump_choices(&mut self, ui: &mut Ui) {
+    pub(super) fn jump_choices(&mut self, ui: &mut Ui) {
         ui.collapsing("SSH jump route", |ui| {
             ui.label("Add saved machines in connection order, starting with the first server this device can reach.");
             ui.label("Each jump requires a saved password or a private key without a passphrase.");
@@ -272,7 +299,9 @@ impl WorkspaceUi {
                 if !matches!(ssh.authentication, SavedAuth::Password { remembered: true } | SavedAuth::PrivateKey) {
                     continue;
                 }
-                if self.form.jumps.iter().any(|(id, _)| id == &host.id) {
+                if self.form.jumps.iter().any(|(id, _)| id == &host.id)
+                    || self.form.editing.as_ref().is_some_and(|editing| editing.id == host.id)
+                {
                     continue;
                 }
                 let available = self.form.jumps.len() < ruserbox_storage::MAX_SSH_ROUTE_HOPS;
@@ -286,6 +315,15 @@ impl WorkspaceUi {
     }
 
     fn show_host(&mut self, ui: &Ui, host: Option<SavedHost>) {
+        if self.form.editing.is_some() {
+            self.cancel_edit(ui.ctx());
+        }
+        if let Some(host) = &host
+            && host.ssh.is_some()
+        {
+            // Best effort: a busy storage worker leaves the list unloaded.
+            self.client.load_sessions(host.id.clone());
+        }
         self.selected_host = host;
         self.use_remembered_password = true;
         drop(self.form.take_password(ui.ctx()));
@@ -296,7 +334,7 @@ impl WorkspaceUi {
         });
     }
 
-    pub fn password_dialog(&mut self, ui: &Ui) {
+    pub(super) fn password_dialog(&mut self, ui: &Ui) {
         let Some(host) = &self.forget_host else {
             return;
         };
@@ -393,7 +431,7 @@ impl HostForm {
         })
     }
 
-    fn password_field(&mut self, ui: &mut Ui, hint: &str) {
+    pub(super) fn password_field(&mut self, ui: &mut Ui, hint: &str) {
         // The real buffer belongs to the framework editor. egui can copy
         // its edit buffer into an undo snapshot even in password mode.
         let mut masked = "•".repeat(self.password.chars().count());
@@ -417,7 +455,7 @@ impl HostForm {
     }
 }
 
-fn input(ui: &mut Ui, field: Field, text: &mut String, hint: &str) {
+pub(super) fn input(ui: &mut Ui, field: Field, text: &mut String, hint: &str) {
     ui.add(
         TextEdit::singleline(text)
             .id(field.id())

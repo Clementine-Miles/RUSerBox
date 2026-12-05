@@ -78,6 +78,21 @@ Forgetting a saved SSH password checks the reviewed host revision, detaches
 the password from that host and removes the credential when its last
 reference is gone. These operations share one redb writer transaction.
 
+Machines can be edited, tagged, searched and deleted. An edit names the
+reviewed revision, stores the next revision and replaces the endpoint, user,
+tags, jump route and credential choice together. A new password or key is
+inserted in the same transaction, and a password or key that loses its last
+reference is removed. Deleting a machine also removes its jump route, port
+forwards, host-key pins and remembered Zellij sessions. The repository refuses
+to delete a machine that another machine uses as a jump host. Search filters
+by name, address, user and `tag:` terms while authenticating at most 4,096
+rows per request.
+
+`zellij_sessions` records the host ID, session name, optional creation
+directory and timestamps under the `RUSerBox/client/zellij_sessions/v1`
+purpose. Keys contain the u16 length-prefixed host ID followed by the session
+name. Each machine keeps at most 64 associations.
+
 The private-key name index uses HMAC-SHA256 with a database-specific HKDF key.
 The repository checks the authenticated name on lookup and updates the index
 and record in a single transaction.

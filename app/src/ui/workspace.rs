@@ -27,6 +27,7 @@ use crate::{
     theme::{Palette, Rgb},
 };
 
+mod machine_edit;
 mod machines;
 mod navigation;
 mod review;
@@ -47,6 +48,7 @@ pub(super) struct WorkspaceUi {
     selected_host: Option<SavedHost>,
     use_remembered_password: bool,
     forget_host: Option<SavedHost>,
+    delete_host: Option<SavedHost>,
     viewport: Option<TerminalViewport>,
     keyboard_open: bool,
     pub preedit: String,
@@ -55,6 +57,11 @@ pub(super) struct WorkspaceUi {
 
 struct HostForm {
     name: String,
+    tags: String,
+    filter: String,
+    /// The saved machine whose reviewed revision this form edits.
+    editing: Option<SavedHost>,
+    edit_auth: machine_edit::EditAuth,
     remember: bool,
     host: String,
     port: String,
@@ -81,6 +88,10 @@ impl WorkspaceUi {
             page: Page::Machines,
             form: HostForm {
                 name: String::new(),
+                tags: String::new(),
+                filter: String::new(),
+                editing: None,
+                edit_auth: machine_edit::EditAuth::Keep,
                 remember: false,
                 host: String::new(),
                 port: "22".into(),
@@ -95,6 +106,7 @@ impl WorkspaceUi {
             selected_host: None,
             use_remembered_password: true,
             forget_host: None,
+            delete_host: None,
             viewport: None,
             keyboard_open: false,
             preedit: String::new(),
@@ -414,6 +426,11 @@ impl WorkspaceUi {
                     _ => "Connecting…".into(),
                 }
             }
+            Some(TabState::Failed(OpenError::Ssh(ruserbox_ssh::Error::HostKeyMismatch))) => {
+                "The host key differs from its pin. Do not continue unless the administrator \
+                 confirms the change; then use Review pinned host keys on Machines."
+                    .into()
+            }
             Some(TabState::Failed(OpenError::Ssh(error))) => error.to_string(),
             Some(TabState::Failed(OpenError::Zellij(error))) => format!("Zellij: {error:?}"),
             Some(TabState::Cancelled) => "Cancelled".into(),
@@ -517,7 +534,11 @@ impl WorkspaceUi {
     }
 
     pub fn editor_target(&self, ctx: &Context) -> Option<Target> {
-        if self.client.prompt.is_some() || self.forget_host.is_some() {
+        if self.client.prompt.is_some()
+            || self.forget_host.is_some()
+            || self.delete_host.is_some()
+            || self.client.trust_review.is_some()
+        {
             return None;
         }
         match self.page {
@@ -648,12 +669,16 @@ pub(super) enum Field {
     Session,
     Executable,
     WorkingDirectory,
+    Tags,
+    Filter,
     Search,
 }
 
 impl Field {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::Name,
+        Self::Tags,
+        Self::Filter,
         Self::Host,
         Self::Port,
         Self::User,
@@ -679,7 +704,8 @@ impl Field {
         match self {
             Self::Host => 253,
             Self::Port => 5,
-            Self::Name | Self::User | Self::Session => 128,
+            Self::Name | Self::User | Self::Session | Self::Filter => 128,
+            Self::Tags => 2048,
             Self::Password => 2048,
             Self::Executable | Self::WorkingDirectory => 1024,
             Self::Search => ruserbox_terminal::MAX_SEARCH_BYTES / 4,
@@ -691,6 +717,7 @@ impl HostForm {
     fn has_field(&self, field: Field) -> bool {
         match field {
             Field::Session | Field::Executable => self.launch != TerminalLaunch::Shell,
+            Field::Tags => true,
             Field::WorkingDirectory => self.launch == TerminalLaunch::CreateZellij,
             _ => true,
         }
@@ -699,6 +726,8 @@ impl HostForm {
     fn text(&self, field: Field) -> &str {
         match field {
             Field::Name => &self.name,
+            Field::Tags => &self.tags,
+            Field::Filter => &self.filter,
             Field::Host => &self.host,
             Field::Port => &self.port,
             Field::User => &self.user,
@@ -713,6 +742,8 @@ impl HostForm {
     fn set(&mut self, field: Field, text: String) {
         match field {
             Field::Name => self.name = text,
+            Field::Tags => self.tags = text,
+            Field::Filter => self.filter = text,
             Field::Host => self.host = text,
             Field::Port => self.port = text,
             Field::User => self.user = text,

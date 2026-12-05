@@ -125,6 +125,41 @@ impl ClientStore {
     }
 }
 
+impl ClientStore {
+    /// Remove a key record and its name index entry. Returns whether it existed.
+    pub(crate) fn remove_private_key_at(
+        &self,
+        write: &WriteTransaction,
+        id: &str,
+    ) -> Result<bool, Error> {
+        record::validate_name(id)?;
+        let mut keys = write.open_table(KEYS).map_err(db_error)?;
+        let Some(name) = keys
+            .get(id)
+            .map_err(db_error)?
+            .map(|row| {
+                check_record_size(row.value())?;
+                self.cipher.open_private_key(id, row.value()).map(|key| key.name)
+            })
+            .transpose()?
+        else {
+            return Ok(false);
+        };
+        let mut names = write.open_table(NAMES).map_err(db_error)?;
+        let token = self.cipher.private_key_name(&name);
+        if names
+            .get(token.as_ref())
+            .map_err(db_error)?
+            .is_none_or(|owner| owner.value() != id)
+        {
+            return Err(Error::PrivateKeyIndex);
+        }
+        names.remove(token.as_ref()).map_err(db_error)?;
+        keys.remove(id).map_err(db_error)?;
+        Ok(true)
+    }
+}
+
 fn check_record_size(bytes: &[u8]) -> Result<(), Error> {
     if bytes.len() > record::MAX_PRIVATE_KEY_RECORD {
         return Err(Error::Bounds);
