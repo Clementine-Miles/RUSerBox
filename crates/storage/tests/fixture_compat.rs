@@ -96,8 +96,12 @@ fn baseline_client_database_refuses_a_different_wrapping_key() {
         }
     }
     let (_dir, path) = copy_of("client-v1.redb");
+    let before = std::fs::read(&path).unwrap();
     let refused = ClientStore::open(&path, &OtherKey).err().map(|error| error.to_string());
     assert_eq!(refused, Some(Error::Key(KeyError::Missing).to_string()));
+    // The key is checked through a read-only handle: the file is untouched
+    // (at the baseline, the read-write open changed its bytes).
+    assert_eq!(std::fs::read(&path).unwrap(), before);
     // A failed open neither replaces the database nor loses its records.
     let store = ClientStore::open(&path, &FixtureProvider).unwrap();
     assert_eq!(store.host_count().unwrap(), 3);

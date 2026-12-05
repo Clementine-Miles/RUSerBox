@@ -6,6 +6,64 @@ new database in a temporary directory on the same filesystem, reopens it and
 publishes it using a no-replace hard link. Opening an existing database
 propagates key-provider errors.
 
+## Opening, failure and recovery
+
+Versions: redb `=5.0.0` (file format v3), rkyv 0.8 with bytecheck, ring
+AES-256-GCM/HKDF-SHA256. redb has been pinned at 5.0.0 since it was
+introduced, so every client database ever written uses the same file format;
+`test/fixtures/storage/client-v1.redb`, written by the Stage I baseline code,
+is reopened by the tests.
+
+- **Open never creates.** The app calls `ClientStore::create` only when the
+  path does not exist; `ClientStore::open` on a missing path is an I/O error.
+  An empty or damaged file is refused, never initialized.
+- **Refusals leave the file untouched.** `open` reads `schema_metadata` and
+  unwraps the master key through a read-only redb handle first. A missing,
+  cancelled, invalidated or wrong key, a later schema (`RUSerBox/client/2…`
+  is `Version`), a redb file that is not a client database (`Metadata`) or
+  malformed metadata returns an error with the file byte-for-byte unchanged.
+  Only then is the file opened for writing, and its metadata must equal what
+  was verified.
+- **Crash recovery is redb's.** A file not closed cleanly (the app was
+  killed) cannot be read read-only; redb then rebuilds its allocator state on
+  the read-write open, before the key is checked. Every committed
+  transaction survives: a writer killed with SIGKILL loses at most the
+  transaction in flight (`tests/recovery.rs`, three kill points).
+- **Damage.** redb 5.0.0 can panic, rather than return an error, while
+  repairing some damaged files (an `unwrap` in `TableTree::visit_all_pages`).
+  `open` contains that panic and returns `Damaged`. A read on an already-open
+  damaged file has not been seen to panic in the tests, but the storage worker
+  also turns a panic into an error ("Client storage worker stopped") instead
+  of crashing the app.
+- **Write failures.** A failed commit (disk full, I/O error) returns an error
+  and leaves the previous committed state; nothing is retried automatically.
+  Tested with a real full tmpfs. A file the account can read but not write is
+  refused on open (tested as an unprivileged account).
+- **Interrupted provisioning.** A `create` killed before publishing leaves a
+  `.ruserbox-create-*` directory; the next `create` removes ones older than
+  15 minutes. They hold an unpublished database and the wrapped form of a key
+  that was never used.
+- **Backups.** The portable age backup (below) is the supported export and
+  restore path; restoring needs no key from the source device. Copying a
+  closed database file keeps it usable only with the same wrapping key.
+  Legacy Hive/Drift imports were retired before Stage I and are not restored.
+
+### What the encryption covers
+
+Record envelopes give confidentiality and integrity of each record's contents
+and bind each record to its table (purpose), its row identity and this
+database. They do not hide table names, index keys (host IDs, private-key
+name HMACs, pin endpoints), record sizes or activity, and they do not detect
+deletion or rollback of whole records or of the whole file by someone with
+filesystem access. The master key exists unwrapped only in process memory
+(zeroized on drop); the Keystore key never leaves the Keystore. Storage errors
+are fixed strings without record contents, and no secret-bearing type
+(`Credential`, `PrivateKey`, `Setting`) implements `Debug`.
+
+Not verified on a device: Keystore wrapping, user-authentication-bound keys
+and invalidation behave as the Java provider is written to, but Stage I had no
+Android device or emulator; the host tests use software providers.
+
 ## Record encryption
 
 | Byte offsets | Contents |

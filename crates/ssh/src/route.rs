@@ -143,6 +143,15 @@ pub struct RouteIdentity {
     proxy: Option<(Endpoint, Option<String>)>,
 }
 
+impl RouteIdentity {
+    /// Whether the saved profile authenticates any hop of this route: a
+    /// change to its credentials or trust must not be served by a connection
+    /// authenticated before the change.
+    pub fn involves(&self, profile_id: &str) -> bool {
+        self.hops.iter().any(|(host, _)| host.profile_id() == profile_id)
+    }
+}
+
 #[derive(Default)]
 pub struct ConnectionRoute {
     pub proxy: Option<Socks5Proxy>,
