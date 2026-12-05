@@ -602,17 +602,27 @@ pub fn parse_probe(raw: &str) -> ServiceManagerProbe {
                 let Some(kind) = ServiceManagerType::from_id(id.trim()) else {
                     continue;
                 };
-                let location = fields.next().map(str::trim).filter(|value| !value.is_empty());
-                let found = DetectedManager { kind, location: location.map(str::to_string) };
+                let location = fields
+                    .next()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty());
+                let found = DetectedManager {
+                    kind,
+                    location: location.map(str::to_string),
+                };
                 // A location-bound manager needs its location.
-                if matches!(kind, ServiceManagerType::S6 | ServiceManagerType::S6Rc) && found.location.is_none() {
+                if matches!(kind, ServiceManagerType::S6 | ServiceManagerType::S6Rc)
+                    && found.location.is_none()
+                {
                     continue;
                 }
                 if !probe.available.contains(&found) {
                     probe.available.push(found);
                 }
             }
-            (Some("other"), Some(name)) if !name.trim().is_empty() => probe.unsupported.push(name.trim().to_string()),
+            (Some("other"), Some(name)) if !name.trim().is_empty() => {
+                probe.unsupported.push(name.trim().to_string())
+            }
             _ => {}
         }
     }
@@ -623,7 +633,8 @@ pub fn parse_probe(raw: &str) -> ServiceManagerProbe {
 /// `sudo -n`, which refuses instead of prompting.
 pub fn as_root(program: &str) -> String {
     let quoted = single_quote(program);
-    let wrapper = format!("if [ \"$(id -u)\" = 0 ]; then sh -c {quoted}; else sudo -n sh -c {quoted}; fi");
+    let wrapper =
+        format!("if [ \"$(id -u)\" = 0 ]; then sh -c {quoted}; else sudo -n sh -c {quoted}; fi");
     format!("sh -c {}", single_quote(&wrapper))
 }
 
@@ -640,7 +651,6 @@ pub fn prefer_root(program: &str) -> String {
 // ---------------------------------------------------------------------------
 // systemd
 // ---------------------------------------------------------------------------
-
 
 const SYSTEMD_TYPES: &str = "service,socket,mount,timer";
 
@@ -659,7 +669,6 @@ const SYSTEMD_DETAIL_PROPERTIES: &[&str] = &[
     "InactiveExitTimestamp",
     "NextElapseUSecRealtime",
 ];
-
 
 impl ServiceManagerType {
     fn systemctl(scope: ServiceScope) -> &'static str {
@@ -746,12 +755,18 @@ impl ServiceManagerType {
             Self::S6Rc => {
                 let live = unit.control.as_deref()?;
                 match action {
-                    ServiceAction::Start => format!("s6-rc -l {} -u change {name}", single_quote(live)),
-                    ServiceAction::Stop => format!("s6-rc -l {} -d change {name}", single_quote(live)),
-                    ServiceAction::Restart if unit.unit_type == ServiceUnitType::Service => format!(
-                        "s6-svc -r {}",
-                        single_quote(&format!("{live}/servicedirs/{}", unit.name))
-                    ),
+                    ServiceAction::Start => {
+                        format!("s6-rc -l {} -u change {name}", single_quote(live))
+                    }
+                    ServiceAction::Stop => {
+                        format!("s6-rc -l {} -d change {name}", single_quote(live))
+                    }
+                    ServiceAction::Restart if unit.unit_type == ServiceUnitType::Service => {
+                        format!(
+                            "s6-svc -r {}",
+                            single_quote(&format!("{live}/servicedirs/{}", unit.name))
+                        )
+                    }
                     _ => return None,
                 }
             }
@@ -947,7 +962,10 @@ pub fn parse_details(output: &str) -> SystemdDetails {
     let mut block: HashMap<&str, &str> = HashMap::new();
     let mut flush = |block: &mut HashMap<&str, &str>| {
         // A block with no `Id` describes no unit.
-        let id = block.get("Id").filter(|id| !id.is_empty()).map(|id| id.to_string());
+        let id = block
+            .get("Id")
+            .filter(|id| !id.is_empty())
+            .map(|id| id.to_string());
         if let Some(id) = id {
             details.units.insert(id, details_from_block(block));
         }
@@ -977,11 +995,8 @@ fn details_from_block(block: &HashMap<&str, &str>) -> SystemdUnitDetails {
             .filter(|value| !value.is_empty())
             .map(str::to_string)
     };
-    let time = |key: &str| -> Option<i64> {
-        block
-            .get(key)
-            .and_then(|value| parse_timestamp(value))
-    };
+    let time =
+        |key: &str| -> Option<i64> { block.get(key).and_then(|value| parse_timestamp(value)) };
 
     let result = text("Result");
     SystemdUnitDetails {
@@ -1015,11 +1030,7 @@ pub fn parse_timestamp(value: &str) -> Option<i64> {
     });
     let captures = TIMESTAMP.captures(value.trim())?;
     let part = |index: usize| captures[index].parse::<i64>().unwrap_or_default();
-    let (year, month, day) = (
-        part(1) as i32,
-        part(2) as u32,
-        part(3) as u32,
-    );
+    let (year, month, day) = (part(1) as i32, part(2) as u32, part(3) as u32);
     Some(crate::common::utc_millis(
         year,
         month,
@@ -1038,11 +1049,7 @@ pub fn parse_timestamp(value: &str) -> Option<i64> {
 /// which is the whole of the reason it is read as signed: no unit is using
 /// nine exabytes, and the type is the check.
 pub fn parse_memory(value: &str) -> Option<i64> {
-    value
-        .trim()
-        .parse::<i64>()
-        .ok()
-        .filter(|bytes| *bytes >= 0)
+    value.trim().parse::<i64>().ok().filter(|bytes| *bytes >= 0)
 }
 
 /// One listed unit with what the details sweep said about it.
@@ -1061,10 +1068,7 @@ pub fn with_details(unit: &ServiceUnit, details: Option<&SystemdUnitDetails>) ->
     };
     let failed = unit.state == ServiceState::Failed;
     let mut merged = unit.clone();
-    merged.sub_state = details
-        .sub_state
-        .clone()
-        .or_else(|| unit.sub_state.clone());
+    merged.sub_state = details.sub_state.clone().or_else(|| unit.sub_state.clone());
     merged.unit_file_state = details.unit_file_state.clone();
     merged.set_enabled(enabled);
     merged.result = failed.then(|| details.result.clone()).flatten();
@@ -1111,7 +1115,9 @@ pub struct OpenRcOutputs<'a> {
     pub startup: &'a CommandOutput,
 }
 
-pub fn parse_openrc_listing(outputs: &OpenRcOutputs<'_>) -> Result<ServiceListing, ServiceLoadError> {
+pub fn parse_openrc_listing(
+    outputs: &OpenRcOutputs<'_>,
+) -> Result<ServiceListing, ServiceLoadError> {
     // The statuses are the page, as systemd's listing is: a list of names with
     // no state has nothing to offer.
     if !outputs.status.succeeded {
@@ -1185,9 +1191,8 @@ pub fn parse_openrc_catalog(output: &str) -> BTreeSet<String> {
 
 /// `acpid  [  started  ]` per line — `rc-status -s`'s own table.
 pub fn parse_openrc_status(output: &str) -> HashMap<String, ServiceState> {
-    static STATUS_LINE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^\s*(\S+)\s+\[\s*([^\]]+)\]\s*$").expect("rc-status regex")
-    });
+    static STATUS_LINE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*(\S+)\s+\[\s*([^\]]+)\]\s*$").expect("rc-status regex"));
     let normalized = crate::common::normalize_newlines(output);
     let mut states = HashMap::new();
     for line in normalized.split('\n') {
@@ -1209,9 +1214,8 @@ pub fn parse_openrc_status(output: &str) -> HashMap<String, ServiceState> {
 /// that would be indistinguishable from it; the runlevel column being empty is
 /// what says a row carries nothing.
 pub fn parse_openrc_enabled(output: &str) -> BTreeSet<String> {
-    static STARTUP_LINE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^\s*([^\s|]+)\s*\|\s*(.+)$").expect("rc-update regex")
-    });
+    static STARTUP_LINE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*([^\s|]+)\s*\|\s*(.+)$").expect("rc-update regex"));
     let normalized = crate::common::normalize_newlines(output);
     let mut services = BTreeSet::new();
     for line in normalized.split('\n') {
@@ -1229,7 +1233,6 @@ pub fn parse_openrc_enabled(output: &str) -> BTreeSet<String> {
     services
 }
 
-
 // ---------------------------------------------------------------------------
 // Dinit
 // ---------------------------------------------------------------------------
@@ -1237,7 +1240,9 @@ pub fn parse_openrc_enabled(output: &str) -> BTreeSet<String> {
 /// Where Dinit looks for service descriptions, per daemon (dinit(8)).
 fn dinit_directories(scope: ServiceScope) -> &'static str {
     match scope {
-        ServiceScope::System => "/etc/dinit.d /run/dinit.d /usr/local/lib/dinit.d /lib/dinit.d /usr/lib/dinit.d",
+        ServiceScope::System => {
+            "/etc/dinit.d /run/dinit.d /usr/local/lib/dinit.d /lib/dinit.d /usr/lib/dinit.d"
+        }
         ServiceScope::User => {
             "\"${XDG_CONFIG_HOME:-$HOME/.config}/dinit.d\" /etc/dinit.d/user /usr/lib/dinit.d/user /usr/local/lib/dinit.d/user"
         }
@@ -1282,8 +1287,17 @@ fn dinit_commands(scope: ServiceScope) -> [(&'static str, String); 2] {
     let list = format!("{} list", ServiceManagerType::dinitctl(scope));
     let catalog = dinit_catalog_script(scope);
     match scope {
-        ServiceScope::System => [("system_list", prefer_root(&list)), ("system_catalog", format!("sh -c {}", single_quote(&catalog)))],
-        ServiceScope::User => [("user_list", list), ("user_catalog", format!("sh -c {}", single_quote(&catalog)))],
+        ServiceScope::System => [
+            ("system_list", prefer_root(&list)),
+            (
+                "system_catalog",
+                format!("sh -c {}", single_quote(&catalog)),
+            ),
+        ],
+        ServiceScope::User => [
+            ("user_list", list),
+            ("user_catalog", format!("sh -c {}", single_quote(&catalog))),
+        ],
     }
 }
 
@@ -1306,7 +1320,10 @@ pub fn parse_dinit_row(line: &str) -> Option<(String, ServiceState, Option<Strin
     let detail = words
         .next()
         .map(str::trim)
-        .and_then(|tail| tail.strip_prefix('(').and_then(|tail| tail.strip_suffix(')')))
+        .and_then(|tail| {
+            tail.strip_prefix('(')
+                .and_then(|tail| tail.strip_suffix(')'))
+        })
         .map(str::to_string);
     let transition: String = inner[3..5].iter().collect();
     let state = if matches!(inner[1], '+' | 's') {
@@ -1341,7 +1358,9 @@ pub fn parse_dinit_catalog(output: &str) -> DinitCatalog {
             Some(("svc", name)) if !name.is_empty() => {
                 catalog.services.insert(name.to_string());
             }
-            Some(("bootd", dir)) if !dir.is_empty() => catalog.boot_directory = Some(dir.to_string()),
+            Some(("bootd", dir)) if !dir.is_empty() => {
+                catalog.boot_directory = Some(dir.to_string())
+            }
             Some(("enabled", name)) if !name.is_empty() => {
                 catalog.enabled.insert(name.to_string());
             }
@@ -1351,9 +1370,17 @@ pub fn parse_dinit_catalog(output: &str) -> DinitCatalog {
     catalog
 }
 
-fn dinit_scope_units(list: &CommandOutput, catalog: &CommandOutput, scope: ServiceScope) -> (Vec<ServiceUnit>, bool) {
+fn dinit_scope_units(
+    list: &CommandOutput,
+    catalog: &CommandOutput,
+    scope: ServiceScope,
+) -> (Vec<ServiceUnit>, bool) {
     let catalog_read = catalog.succeeded;
-    let catalog = if catalog_read { parse_dinit_catalog(&catalog.stdout) } else { DinitCatalog::default() };
+    let catalog = if catalog_read {
+        parse_dinit_catalog(&catalog.stdout)
+    } else {
+        DinitCatalog::default()
+    };
     let mut loaded = HashMap::new();
     for line in list.stdout.lines() {
         if let Some((name, state, detail)) = parse_dinit_row(line) {
@@ -1365,7 +1392,10 @@ fn dinit_scope_units(list: &CommandOutput, catalog: &CommandOutput, scope: Servi
         .into_iter()
         .map(|name| {
             // A description that is not loaded is a stopped service.
-            let (state, detail) = loaded.get(name).cloned().unwrap_or((ServiceState::Stopped, None));
+            let (state, detail) = loaded
+                .get(name)
+                .cloned()
+                .unwrap_or((ServiceState::Stopped, None));
             let mut unit = ServiceUnit::new(name.as_str(), ServiceUnitType::Service, scope, state);
             if state == ServiceState::Failed {
                 unit.result = detail;
@@ -1395,13 +1425,25 @@ pub fn parse_dinit_listing(outputs: &DinitOutputs<'_>) -> Result<ServiceListing,
     let system_ok = outputs.system_list.succeeded;
     let user_ok = outputs.user_list.succeeded;
     if !system_ok && !user_ok {
-        return Err(ServiceLoadError { detail: outputs.system_list.combined().trim().to_string() });
+        return Err(ServiceLoadError {
+            detail: outputs.system_list.combined().trim().to_string(),
+        });
     }
     let mut units = Vec::new();
     let mut complete = true;
     for (ok, list, catalog, scope) in [
-        (system_ok, outputs.system_list, outputs.system_catalog, ServiceScope::System),
-        (user_ok, outputs.user_list, outputs.user_catalog, ServiceScope::User),
+        (
+            system_ok,
+            outputs.system_list,
+            outputs.system_catalog,
+            ServiceScope::System,
+        ),
+        (
+            user_ok,
+            outputs.user_list,
+            outputs.user_catalog,
+            ServiceScope::User,
+        ),
     ] {
         if ok {
             let (scope_units, catalog_read) = dinit_scope_units(list, catalog, scope);
@@ -1411,15 +1453,26 @@ pub fn parse_dinit_listing(outputs: &DinitOutputs<'_>) -> Result<ServiceListing,
     }
     units.sort_by(compare_services);
     let (notice, detail) = if !user_ok {
-        (Some(ServiceListingNotice::UserScopeUnavailable), outputs.user_list.detail())
+        (
+            Some(ServiceListingNotice::UserScopeUnavailable),
+            outputs.user_list.detail(),
+        )
     } else if !system_ok {
-        (Some(ServiceListingNotice::SystemScopeUnavailable), outputs.system_list.detail())
+        (
+            Some(ServiceListingNotice::SystemScopeUnavailable),
+            outputs.system_list.detail(),
+        )
     } else if !complete {
         (Some(ServiceListingNotice::DetailsUnavailable), None)
     } else {
         (None, None)
     };
-    Ok(ServiceListing { units, notice, detail, sampled_at_millis: None })
+    Ok(ServiceListing {
+        units,
+        notice,
+        detail,
+        sampled_at_millis: None,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1459,7 +1512,8 @@ pub fn parse_s6_status(fields: &str) -> (ServiceState, Option<bool>) {
     let (Some(up), Some(wanted)) = (flag(up), flag(wanted)) else {
         return (ServiceState::Unknown, None);
     };
-    let crashed = exit.parse::<i64>().is_ok_and(|code| code > 0) || (signal != "NA" && !signal.is_empty());
+    let crashed =
+        exit.parse::<i64>().is_ok_and(|code| code > 0) || (signal != "NA" && !signal.is_empty());
     let state = match (up, wanted) {
         (true, true) => ServiceState::Running,
         (true, false) => ServiceState::Stopping,
@@ -1470,9 +1524,14 @@ pub fn parse_s6_status(fields: &str) -> (ServiceState, Option<bool>) {
     (state, flag(normally))
 }
 
-pub fn parse_s6_listing(scandir: &str, output: &CommandOutput) -> Result<ServiceListing, ServiceLoadError> {
+pub fn parse_s6_listing(
+    scandir: &str,
+    output: &CommandOutput,
+) -> Result<ServiceListing, ServiceLoadError> {
     if !output.succeeded {
-        return Err(ServiceLoadError { detail: output.combined().trim().to_string() });
+        return Err(ServiceLoadError {
+            detail: output.combined().trim().to_string(),
+        });
     }
     let mut unreadable = false;
     let mut units: Vec<ServiceUnit> = output
@@ -1483,9 +1542,11 @@ pub fn parse_s6_listing(scandir: &str, output: &CommandOutput) -> Result<Service
         .map(|(name, fields)| {
             let (state, normally_up) = parse_s6_status(fields);
             unreadable |= state == ServiceState::Unknown;
-            let mut unit = ServiceUnit::new(name, ServiceUnitType::Service, ServiceScope::System, state);
+            let mut unit =
+                ServiceUnit::new(name, ServiceUnitType::Service, ServiceScope::System, state);
             unit.control = Some(format!("{}/{name}", scandir.trim_end_matches('/')));
-            unit.unit_file_state = normally_up.map(|up| if up { "normally up" } else { "normally down" }.to_string());
+            unit.unit_file_state =
+                normally_up.map(|up| if up { "normally up" } else { "normally down" }.to_string());
             unit.actions.retain(|action| s6_offers(*action, state));
             unit
         })
@@ -1525,13 +1586,23 @@ echo '#active'; s6-rc -l "$L" -a list || exit 1
     )
 }
 
-pub fn parse_s6rc_listing(live: &str, output: &CommandOutput) -> Result<ServiceListing, ServiceLoadError> {
+pub fn parse_s6rc_listing(
+    live: &str,
+    output: &CommandOutput,
+) -> Result<ServiceListing, ServiceLoadError> {
     if !output.succeeded {
-        return Err(ServiceLoadError { detail: output.combined().trim().to_string() });
+        return Err(ServiceLoadError {
+            detail: output.combined().trim().to_string(),
+        });
     }
     let mut section = "";
-    let (mut longruns, mut oneshots, mut active) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-    for line in output.stdout.lines().map(|line| line.trim_end_matches('\r').trim()) {
+    let (mut longruns, mut oneshots, mut active) =
+        (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    for line in output
+        .stdout
+        .lines()
+        .map(|line| line.trim_end_matches('\r').trim())
+    {
         if let Some(name) = line.strip_prefix('#') {
             section = match name {
                 "longruns" => "longruns",
@@ -1556,11 +1627,17 @@ pub fn parse_s6rc_listing(live: &str, output: &CommandOutput) -> Result<ServiceL
         .map(|name| (name, ServiceUnitType::Service))
         .chain(oneshots.iter().map(|name| (name, ServiceUnitType::Oneshot)))
         .map(|(name, unit_type)| {
-            let state = if active.contains(name) { ServiceState::Running } else { ServiceState::Stopped };
+            let state = if active.contains(name) {
+                ServiceState::Running
+            } else {
+                ServiceState::Stopped
+            };
             let mut unit = ServiceUnit::new(name.as_str(), unit_type, ServiceScope::System, state);
             unit.control = Some(live.to_string());
             unit.actions.retain(|action| match action {
-                ServiceAction::Restart => unit_type == ServiceUnitType::Service && state == ServiceState::Running,
+                ServiceAction::Restart => {
+                    unit_type == ServiceUnitType::Service && state == ServiceState::Running
+                }
                 ServiceAction::Enable | ServiceAction::Disable => false,
                 ServiceAction::Start | ServiceAction::Stop => true,
             });
@@ -1568,7 +1645,12 @@ pub fn parse_s6rc_listing(live: &str, output: &CommandOutput) -> Result<ServiceL
         })
         .collect();
     units.sort_by(compare_services);
-    Ok(ServiceListing { units, notice: None, detail: None, sampled_at_millis: None })
+    Ok(ServiceListing {
+        units,
+        notice: None,
+        detail: None,
+        sampled_at_millis: None,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1590,7 +1672,10 @@ pub fn listing_commands(manager: &DetectedManager) -> Vec<(&'static str, String)
                 };
                 [
                     (list, manager.kind.list_command(scope).unwrap_or_default()),
-                    (details, manager.kind.details_command(scope).unwrap_or_default()),
+                    (
+                        details,
+                        manager.kind.details_command(scope).unwrap_or_default(),
+                    ),
                 ]
             })
             .collect(),
@@ -1645,4 +1730,3 @@ pub fn parse_listing(
         ServiceManagerType::S6Rc => parse_s6rc_listing(location, out("listing")),
     }
 }
-

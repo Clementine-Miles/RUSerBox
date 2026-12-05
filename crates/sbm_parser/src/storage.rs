@@ -7,7 +7,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-
 // -----------------------------------------------------------------------------
 // Block devices
 // -----------------------------------------------------------------------------
@@ -94,7 +93,10 @@ fn device(v: &Value) -> Option<BlockDevice> {
     };
     let fstype = text(&v["fstype"]);
     let mounted = mountpoints.iter().any(|m| m.starts_with('/'));
-    let mountable = !mounted && fstype.as_deref().is_some_and(|f| f != "swap" && !is_member_fs(f));
+    let mountable = !mounted
+        && fstype
+            .as_deref()
+            .is_some_and(|f| f != "swap" && !is_member_fs(f));
     let mut dev = BlockDevice {
         path: text(&v["path"]).unwrap_or_else(|| format!("/dev/{name}")),
         name,
@@ -117,9 +119,15 @@ fn device(v: &Value) -> Option<BlockDevice> {
         fs_size: number(&v["fssize"]),
         available: number(&v["fsavail"]),
         used: number(&v["fsused"]),
-        children: v["children"].as_array().map(|c| c.iter().filter_map(device).collect()).unwrap_or_default(),
+        children: v["children"]
+            .as_array()
+            .map(|c| c.iter().filter_map(device).collect())
+            .unwrap_or_default(),
     };
-    dev.expandable = growable(&dev) && dev.fs_size.is_some_and(|fs| dev.size.saturating_sub(fs) > (dev.size / 10).max(256 << 20));
+    dev.expandable = growable(&dev)
+        && dev
+            .fs_size
+            .is_some_and(|fs| dev.size.saturating_sub(fs) > (dev.size / 10).max(256 << 20));
     Some(dev)
 }
 
@@ -132,7 +140,10 @@ pub fn parse_lsblk(stdout: &str) -> Vec<BlockDevice> {
 /// missing one reads as absent (the status command's, `commands::DISK`, has
 /// no SERIAL, ROTA, RM, RO, PARTTYPE or LABEL).
 pub fn block_devices(lsblk: &Value) -> Vec<BlockDevice> {
-    lsblk["blockdevices"].as_array().map(|d| d.iter().filter_map(device).collect()).unwrap_or_default()
+    lsblk["blockdevices"]
+        .as_array()
+        .map(|d| d.iter().filter_map(device).collect())
+        .unwrap_or_default()
 }
 
 /// A filesystem signature that makes a device part of something else — an
@@ -141,7 +152,13 @@ pub fn block_devices(lsblk: &Value) -> Vec<BlockDevice> {
 pub fn is_member_fs(fs_type: &str) -> bool {
     matches!(
         fs_type,
-        "LVM2_member" | "linux_raid_member" | "crypto_LUKS" | "zfs_member" | "ceph_bluestore" | "bcache" | "drbd"
+        "LVM2_member"
+            | "linux_raid_member"
+            | "crypto_LUKS"
+            | "zfs_member"
+            | "ceph_bluestore"
+            | "bcache"
+            | "drbd"
     )
 }
 
@@ -158,9 +175,16 @@ impl BlockDevice {
 
 /// [path] anywhere in [devices].
 pub fn find<'a>(devices: &'a [BlockDevice], path: &str) -> Option<&'a BlockDevice> {
-    devices.iter().flat_map(BlockDevice::walk).find(|d| d.path == path)
+    devices
+        .iter()
+        .flat_map(BlockDevice::walk)
+        .find(|d| d.path == path)
 }
 /// A mounted filesystem that can grow online: ext2/3/4, xfs, btrfs.
 pub fn growable(dev: &BlockDevice) -> bool {
-    dev.mountpoints.iter().any(|m| m.starts_with('/')) && matches!(dev.fstype.as_deref(), Some("ext2" | "ext3" | "ext4" | "xfs" | "btrfs"))
+    dev.mountpoints.iter().any(|m| m.starts_with('/'))
+        && matches!(
+            dev.fstype.as_deref(),
+            Some("ext2" | "ext3" | "ext4" | "xfs" | "btrfs")
+        )
 }

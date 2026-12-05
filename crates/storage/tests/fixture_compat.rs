@@ -12,7 +12,9 @@ use ruserbox_storage::{ClientStore, CredentialKind, Error, KeyError, KnownHostEn
 use support::fixture_provider::FixtureProvider;
 
 fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures/storage").join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../test/fixtures/storage")
+        .join(name)
 }
 
 fn copy_of(name: &str) -> (tempfile::TempDir, PathBuf) {
@@ -43,7 +45,14 @@ fn baseline_client_database_reopens_with_every_record() {
 
     let key = store.private_key("key-1").unwrap().unwrap();
     assert_eq!(key.name, "fixture ed25519");
-    assert_eq!(store.private_key_by_name("fixture ed25519").unwrap().unwrap().id, "key-1");
+    assert_eq!(
+        store
+            .private_key_by_name("fixture ed25519")
+            .unwrap()
+            .unwrap()
+            .id,
+        "key-1"
+    );
 
     let jumps = store.host_jumps("host-db").unwrap();
     assert_eq!(jumps.len(), 1);
@@ -51,13 +60,20 @@ fn baseline_client_database_reopens_with_every_record() {
     let route = store.ssh_route_profile("host-db", 1, false).unwrap();
     assert_eq!(route.jumps.len(), 1);
 
-    let pin = KnownHostEndpoint { profile_id: "host-bastion", address: "bastion.example", port: 22 };
+    let pin = KnownHostEndpoint {
+        profile_id: "host-bastion",
+        address: "bastion.example",
+        port: 22,
+    };
     assert_eq!(store.host_key_algorithms(pin).unwrap(), ["ssh-ed25519"]);
     assert!(store.host_key(pin, "ssh-ed25519").unwrap().is_some());
 
     let forwards = store.port_forwards("host-db").unwrap();
     assert_eq!(forwards.len(), 1);
-    assert_eq!((forwards[0].local_port, forwards[0].remote_port), (15432, Some(5432)));
+    assert_eq!(
+        (forwards[0].local_port, forwards[0].remote_port),
+        (15432, Some(5432))
+    );
 
     let sessions = store.zellij_sessions("host-web").unwrap();
     assert_eq!(sessions.len(), 1);
@@ -73,7 +89,10 @@ fn baseline_client_database_accepts_new_writes_and_reopens() {
         store
             .put_setting(
                 "appearance",
-                &ruserbox_storage::Setting { toml: "version = 1\nmode = \"light\"\n".into(), updated_at: 5 },
+                &ruserbox_storage::Setting {
+                    toml: "version = 1\nmode = \"light\"\n".into(),
+                    updated_at: 5,
+                },
             )
             .unwrap();
     }
@@ -91,13 +110,20 @@ fn baseline_client_database_refuses_a_different_wrapping_key() {
         fn wrap(&self, _: &[u8; 16], _: u32, _: &[u8; 32]) -> Result<Vec<u8>, KeyError> {
             Err(KeyError::Unavailable)
         }
-        fn unwrap(&self, _: &[u8; 16], _: u32, _: &[u8]) -> Result<zeroize::Zeroizing<[u8; 32]>, KeyError> {
+        fn unwrap(
+            &self,
+            _: &[u8; 16],
+            _: u32,
+            _: &[u8],
+        ) -> Result<zeroize::Zeroizing<[u8; 32]>, KeyError> {
             Err(KeyError::Missing)
         }
     }
     let (_dir, path) = copy_of("client-v1.redb");
     let before = std::fs::read(&path).unwrap();
-    let refused = ClientStore::open(&path, &OtherKey).err().map(|error| error.to_string());
+    let refused = ClientStore::open(&path, &OtherKey)
+        .err()
+        .map(|error| error.to_string());
     assert_eq!(refused, Some(Error::Key(KeyError::Missing).to_string()));
     // The key is checked through a read-only handle: the file is untouched
     // (at the baseline, the read-write open changed its bytes).

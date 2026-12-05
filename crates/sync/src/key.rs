@@ -43,7 +43,11 @@ pub trait KeyFile: Send + Sync + 'static {
     /// [body] as the file if it is still at [if_version] (none there for
     /// `None`): its new version, `None` when it is not. A store that does not
     /// order writes checks just before writing.
-    fn write(&self, body: Vec<u8>, if_version: Option<String>) -> BoxFuture<'_, Result<Option<String>>>;
+    fn write(
+        &self,
+        body: Vec<u8>,
+        if_version: Option<String>,
+    ) -> BoxFuture<'_, Result<Option<String>>>;
 
     /// Whether a file may be made where none is read: false where one may only
     /// not have arrived yet (a store that does not order writes, holding what
@@ -130,7 +134,13 @@ struct RingInner {
 
 impl RingInner {
     fn said(&self, id: &str, mismatch: bool) {
-        self.mismatch.send_if_modified(|now| if mismatch { now.insert(id.to_string()) } else { now.remove(id) });
+        self.mismatch.send_if_modified(|now| {
+            if mismatch {
+                now.insert(id.to_string())
+            } else {
+                now.remove(id)
+            }
+        });
     }
 
     async fn password(&self) -> Result<String> {
@@ -173,7 +183,12 @@ pub struct KeyRing(Arc<RingInner>);
 impl KeyRing {
     /// [label] begins the key file's comment line (`ServerBox sync key`).
     pub fn new(secrets: Arc<dyn Secrets>, label: impl Into<String>) -> Self {
-        Self(Arc::new(RingInner { secrets, label: label.into(), keys: StdMutex::new(HashMap::new()), mismatch: watch::Sender::new(BTreeSet::new()) }))
+        Self(Arc::new(RingInner {
+            secrets,
+            label: label.into(),
+            keys: StdMutex::new(HashMap::new()),
+            mismatch: watch::Sender::new(BTreeSet::new()),
+        }))
     }
 
     /// The key files the backup password here does not open. Nothing syncs to
@@ -183,7 +198,13 @@ impl KeyRing {
     }
 
     fn keys(&self) -> Vec<Arc<SyncKey>> {
-        self.0.keys.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect()
+        self.0
+            .keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect()
     }
 
     /// [file]'s key, opened with the backup password here: one per remote,
@@ -200,7 +221,12 @@ impl KeyRing {
                     (k.clone(), false)
                 }
                 None => {
-                    let key = Arc::new(SyncKey { file: StdMutex::new(file), ring: self.0.clone(), state: StdMutex::new(State::default()), checking: Mutex::new(()) });
+                    let key = Arc::new(SyncKey {
+                        file: StdMutex::new(file),
+                        ring: self.0.clone(),
+                        state: StdMutex::new(State::default()),
+                        checking: Mutex::new(()),
+                    });
                     keys.insert(id.clone(), key.clone());
                     (key, true)
                 }
@@ -223,7 +249,11 @@ impl KeyRing {
     /// [id]'s remote is not synced here any more (turned off): its key is read
     /// again next time, and nothing is said of it meanwhile.
     pub fn release(&self, id: &str) {
-        self.0.keys.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        self.0
+            .keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
         self.0.said(id, false);
     }
 
@@ -241,9 +271,18 @@ impl KeyRing {
     /// meanwhile loses nothing; a file already waiting keeps the password it
     /// is sealed with.
     pub async fn password_changed(&self, previous: Option<String>) -> Result<()> {
-        let Some(previous) = previous.filter(|p| !p.is_empty()) else { return Ok(()) };
+        let Some(previous) = previous.filter(|p| !p.is_empty()) else {
+            return Ok(());
+        };
         let mut pending = self.0.secrets.pending().await?;
-        let ids: Vec<String> = self.0.keys.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
+        let ids: Vec<String> = self
+            .0
+            .keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect();
         for id in ids {
             pending.entry(id).or_insert_with(|| previous.clone());
         }
@@ -255,7 +294,11 @@ impl KeyRing {
     /// one of them.
     pub async fn open_any(&self, sealed: &[u8]) -> Result<Vec<u8>> {
         loop {
-            let keys: Vec<_> = self.keys().into_iter().filter(|k| k.lock().opened.is_some()).collect();
+            let keys: Vec<_> = self
+                .keys()
+                .into_iter()
+                .filter(|k| k.lock().opened.is_some())
+                .collect();
             let identities: Vec<_> = keys.iter().flat_map(|k| k.lock().parsed.clone()).collect();
             match open_with(sealed, &identities) {
                 Err(Error::Unreadable(e)) => {
@@ -333,7 +376,11 @@ impl SyncKey {
             self.lock().checked_at = None;
         }
         let _checking = self.checking.lock().await;
-        if self.lock().checked_at.is_some_and(|at| at.elapsed() < RECHECK_AFTER) {
+        if self
+            .lock()
+            .checked_at
+            .is_some_and(|at| at.elapsed() < RECHECK_AFTER)
+        {
             if self.ring.mismatch.borrow().contains(&self.id()) {
                 return Err(Error::PasswordMismatch(self.id()));
             }
@@ -341,7 +388,8 @@ impl SyncKey {
         }
         if self.lock().identities.is_empty() {
             let kept = self.ring.secrets.kept(self.id()).await?;
-            self.use_identities(lines(kept.as_deref(), false), false).await?;
+            self.use_identities(lines(kept.as_deref(), false), false)
+                .await?;
         }
         // Once more when the password changed meanwhile: what was opened with
         // the one before is to be sealed with it.
@@ -383,13 +431,28 @@ impl SyncKey {
                 if !create || (!knew && !self.file().can_create().await?) {
                     return Err(Error::KeyNotHere(id));
                 }
-                let identities = if held.is_empty() { vec![generate()] } else { held };
+                let identities = if held.is_empty() {
+                    vec![generate()]
+                } else {
+                    held
+                };
                 let epoch = epoch.unwrap_or(0);
-                let Some(version) = self.file().write(self.sealed(&identities, epoch, pwd)?, None).await? else { continue };
+                let Some(version) = self
+                    .file()
+                    .write(self.sealed(&identities, epoch, pwd)?, None)
+                    .await?
+                else {
+                    continue;
+                };
                 self.use_identities(identities, true).await?;
                 return self.opened_at(epoch, version, pwd).await;
             };
-            if self.lock().opened.as_ref().is_some_and(|(v, p)| *v == version && p == pwd) {
+            if self
+                .lock()
+                .opened
+                .as_ref()
+                .is_some_and(|(v, p)| *v == version && p == pwd)
+            {
                 self.ring.said(&id, false);
                 return Ok(());
             }
@@ -412,7 +475,13 @@ impl SyncKey {
                 {
                     let identities = self.merged(old_identities);
                     let epoch = old_epoch + 1;
-                    let Some(version) = self.file().write(self.sealed(&identities, epoch, pwd)?, Some(version)).await? else { continue };
+                    let Some(version) = self
+                        .file()
+                        .write(self.sealed(&identities, epoch, pwd)?, Some(version))
+                        .await?
+                    else {
+                        continue;
+                    };
                     self.use_identities(identities, true).await?;
                     return self.opened_at(epoch, version, pwd).await;
                 }
@@ -429,7 +498,13 @@ impl SyncKey {
     /// same time, on a store that does not order writes) is written again
     /// with it, so the other devices read what it sealed; false when the file
     /// changed meanwhile.
-    async fn take(&self, epoch: i64, remote: Vec<String>, version: String, pwd: &str) -> Result<bool> {
+    async fn take(
+        &self,
+        epoch: i64,
+        remote: Vec<String>,
+        version: String,
+        pwd: &str,
+    ) -> Result<bool> {
         let current = self.lock().identities.first().cloned();
         match current {
             Some(current) if !remote.contains(&current) => {
@@ -437,7 +512,13 @@ impl SyncKey {
                 let mut order = vec![remote[0].clone(), current];
                 order.extend(remote.iter().skip(1).cloned());
                 let identities = self.merged(order);
-                let Some(written) = self.file().write(self.sealed(&identities, epoch, pwd)?, Some(version)).await? else { return Ok(false) };
+                let Some(written) = self
+                    .file()
+                    .write(self.sealed(&identities, epoch, pwd)?, Some(version))
+                    .await?
+                else {
+                    return Ok(false);
+                };
                 self.use_identities(identities, true).await?;
                 self.opened_at(epoch, written, pwd).await?;
             }
@@ -472,9 +553,17 @@ impl SyncKey {
             let mut identities = vec![generate()];
             identities.extend(s.identities.iter().cloned());
             identities.truncate(HISTORY + 1);
-            (identities, s.epoch, s.opened.as_ref().map(|(v, _)| v.clone()))
+            (
+                identities,
+                s.epoch,
+                s.opened.as_ref().map(|(v, _)| v.clone()),
+            )
         };
-        let Some(version) = self.file().write(self.sealed(&identities, epoch, &pwd)?, opened).await? else {
+        let Some(version) = self
+            .file()
+            .write(self.sealed(&identities, epoch, &pwd)?, opened)
+            .await?
+        else {
             return Err(Error::Host("identity.age changed meanwhile".into()));
         };
         self.use_identities(identities, true).await?;
@@ -486,7 +575,12 @@ impl SyncKey {
     fn merged(&self, other: Vec<String>) -> Vec<String> {
         let mut seen = std::collections::HashSet::new();
         let mine = self.lock().identities.clone();
-        other.into_iter().chain(mine).filter(|i| seen.insert(i.clone())).take(HISTORY + 1).collect()
+        other
+            .into_iter()
+            .chain(mine)
+            .filter(|i| seen.insert(i.clone()))
+            .take(HISTORY + 1)
+            .collect()
     }
 
     async fn use_identities(&self, identities: Vec<String>, save: bool) -> Result<()> {
@@ -505,7 +599,10 @@ impl SyncKey {
             changed
         };
         if save && changed {
-            self.ring.secrets.set_kept(self.id(), identities.join("\n")).await?;
+            self.ring
+                .secrets
+                .set_kept(self.id(), identities.join("\n"))
+                .await?;
         }
         Ok(())
     }
@@ -541,11 +638,21 @@ impl SyncKey {
 
 impl Seal for SyncKey {
     fn seal(&self, plain: &[u8]) -> Result<Vec<u8>> {
-        let recipient = self.lock().recipient.clone().ok_or_else(|| Error::Host("the sync key is not opened".into()))?;
-        let encryptor = age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient)).map_err(|e| Error::Host(e.to_string()))?;
+        let recipient = self
+            .lock()
+            .recipient
+            .clone()
+            .ok_or_else(|| Error::Host("the sync key is not opened".into()))?;
+        let encryptor =
+            age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+                .map_err(|e| Error::Host(e.to_string()))?;
         let mut out = Vec::with_capacity(plain.len() + 256);
-        let mut w = encryptor.wrap_output(&mut out).map_err(|e| Error::Host(e.to_string()))?;
-        w.write_all(plain).and_then(|_| w.finish()).map_err(|e| Error::Host(e.to_string()))?;
+        let mut w = encryptor
+            .wrap_output(&mut out)
+            .map_err(|e| Error::Host(e.to_string()))?;
+        w.write_all(plain)
+            .and_then(|_| w.finish())
+            .map_err(|e| Error::Host(e.to_string()))?;
         Ok(out)
     }
 
@@ -560,7 +667,8 @@ impl Seal for SyncKey {
 
     /// Reads the file again: whether it held keys not here.
     async fn refresh(&self) -> Result<bool> {
-        let before: std::collections::HashSet<String> = self.lock().identities.iter().cloned().collect();
+        let before: std::collections::HashSet<String> =
+            self.lock().identities.iter().cloned().collect();
         self.check(true, true).await?;
         Ok(!self.lock().identities.iter().all(|i| before.contains(i)))
     }
@@ -568,24 +676,45 @@ impl Seal for SyncKey {
 
 fn generate() -> String {
     use age::secrecy::ExposeSecret;
-    age::x25519::Identity::generate().to_string().expose_secret().to_string()
+    age::x25519::Identity::generate()
+        .to_string()
+        .expose_secret()
+        .to_string()
 }
 
 fn parse_identities(identities: &[String]) -> Result<Vec<age::x25519::Identity>> {
-    identities.iter().map(|i| age::x25519::Identity::from_str(i).map_err(|e| Error::Unreadable(format!("not an age identity: {e}")))).collect()
+    identities
+        .iter()
+        .map(|i| {
+            age::x25519::Identity::from_str(i)
+                .map_err(|e| Error::Unreadable(format!("not an age identity: {e}")))
+        })
+        .collect()
 }
 
 fn lines(text: Option<&str>, comments: bool) -> Vec<String> {
-    text.unwrap_or_default().split('\n').map(str::trim).filter(|t| !t.is_empty() && (comments || !t.starts_with('#'))).map(str::to_string).collect()
+    text.unwrap_or_default()
+        .split('\n')
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && (comments || !t.starts_with('#')))
+        .map(str::to_string)
+        .collect()
 }
 
 /// [sealed] opened with [pwd]: its epoch and keys, the newest first; `None`
 /// when [pwd] does not open it. A file with no epoch line is epoch 0.
 fn read(sealed: &[u8], pwd: &str) -> Result<Option<(i64, Vec<String>)>> {
-    let Some(plain) = open_with_password(sealed, pwd)? else { return Ok(None) };
-    let text = String::from_utf8(plain).map_err(|_| Error::Unreadable("identity.age is not text".into()))?;
+    let Some(plain) = open_with_password(sealed, pwd)? else {
+        return Ok(None);
+    };
+    let text = String::from_utf8(plain)
+        .map_err(|_| Error::Unreadable("identity.age is not text".into()))?;
     let all = lines(Some(&text), true);
-    let epoch = all.first().filter(|l| l.starts_with('#')).and_then(|l| epoch_of(l)).unwrap_or(0);
+    let epoch = all
+        .first()
+        .filter(|l| l.starts_with('#'))
+        .and_then(|l| epoch_of(l))
+        .unwrap_or(0);
     let identities: Vec<String> = all.into_iter().filter(|l| !l.starts_with('#')).collect();
     if identities.is_empty() {
         return Err(Error::Unreadable("identity.age holds no key".into()));
@@ -610,12 +739,19 @@ fn epoch_of(line: &str) -> Option<i64> {
 pub fn seal_with_password(plain: &[u8], pwd: &str) -> Result<Vec<u8>> {
     let mut recipient = age::scrypt::Recipient::new(SecretString::from(pwd.to_string()));
     recipient.set_work_factor(WORK_FACTOR);
-    let encryptor = age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient)).map_err(|e| Error::Host(e.to_string()))?;
+    let encryptor =
+        age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+            .map_err(|e| Error::Host(e.to_string()))?;
     let mut out = Vec::new();
-    let armored = age::armor::ArmoredWriter::wrap_output(&mut out, age::armor::Format::AsciiArmor).map_err(|e| Error::Host(e.to_string()))?;
-    let mut w = encryptor.wrap_output(armored).map_err(|e| Error::Host(e.to_string()))?;
+    let armored = age::armor::ArmoredWriter::wrap_output(&mut out, age::armor::Format::AsciiArmor)
+        .map_err(|e| Error::Host(e.to_string()))?;
+    let mut w = encryptor
+        .wrap_output(armored)
+        .map_err(|e| Error::Host(e.to_string()))?;
     w.write_all(plain).map_err(|e| Error::Host(e.to_string()))?;
-    w.finish().and_then(|armored| armored.finish()).map_err(|e| Error::Host(e.to_string()))?;
+    w.finish()
+        .and_then(|armored| armored.finish())
+        .map_err(|e| Error::Host(e.to_string()))?;
     Ok(out)
 }
 
@@ -631,13 +767,19 @@ pub(crate) fn open_password_bounded(
     pwd: &str,
     limit: usize,
 ) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
-    let start = sealed.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(sealed.len());
-    let decryptor = age::Decryptor::new(age::armor::ArmoredReader::new(&sealed[start..])).map_err(|e| Error::Unreadable(format!("{e:?}")))?;
+    let start = sealed
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(sealed.len());
+    let decryptor = age::Decryptor::new(age::armor::ArmoredReader::new(&sealed[start..]))
+        .map_err(|e| Error::Unreadable(format!("{e:?}")))?;
     let mut identity = age::scrypt::Identity::new(SecretString::from(pwd.to_string()));
     identity.set_max_work_factor(MAX_WORK_FACTOR);
     let r = match decryptor.decrypt(std::iter::once(&identity as &dyn age::Identity)) {
         Ok(r) => r,
-        Err(age::DecryptError::DecryptionFailed | age::DecryptError::NoMatchingKeys) => return Ok(None),
+        Err(age::DecryptError::DecryptionFailed | age::DecryptError::NoMatchingKeys) => {
+            return Ok(None);
+        }
         Err(e) => return Err(Error::Unreadable(format!("{e:?}"))),
     };
     crate::backup::read_bounded(r, limit).map(Some)
@@ -648,9 +790,13 @@ pub fn open_with(sealed: &[u8], identities: &[age::x25519::Identity]) -> Result<
     if identities.is_empty() {
         return Err(Error::Unreadable("no key here".into()));
     }
-    let decryptor = age::Decryptor::new(age::armor::ArmoredReader::new(sealed)).map_err(|e| Error::Unreadable(format!("{e:?}")))?;
-    let mut r = decryptor.decrypt(identities.iter().map(|i| i as &dyn age::Identity)).map_err(|e| Error::Unreadable(format!("{e:?}")))?;
+    let decryptor = age::Decryptor::new(age::armor::ArmoredReader::new(sealed))
+        .map_err(|e| Error::Unreadable(format!("{e:?}")))?;
+    let mut r = decryptor
+        .decrypt(identities.iter().map(|i| i as &dyn age::Identity))
+        .map_err(|e| Error::Unreadable(format!("{e:?}")))?;
     let mut out = Vec::new();
-    r.read_to_end(&mut out).map_err(|e| Error::Unreadable(e.to_string()))?;
+    r.read_to_end(&mut out)
+        .map_err(|e| Error::Unreadable(e.to_string()))?;
     Ok(out)
 }

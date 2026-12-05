@@ -32,9 +32,21 @@ async fn openssh_server_admin_reads_status_lists_services_and_guests_and_runs_co
     let _socket = std::os::unix::net::UnixListener::bind(runtime.join("dinitctl")).unwrap();
     let catalog = dir.join("config/dinit.d");
     fs::create_dir_all(catalog.join("boot.d")).unwrap();
-    fs::write(catalog.join("boot"), "type = internal\nwaits-for.d = boot.d\n").unwrap();
-    fs::write(catalog.join("fixture-web"), "type = process\ncommand = /bin/true\n").unwrap();
-    fs::write(catalog.join("fixture-db"), "type = process\ncommand = /bin/true\n").unwrap();
+    fs::write(
+        catalog.join("boot"),
+        "type = internal\nwaits-for.d = boot.d\n",
+    )
+    .unwrap();
+    fs::write(
+        catalog.join("fixture-web"),
+        "type = process\ncommand = /bin/true\n",
+    )
+    .unwrap();
+    fs::write(
+        catalog.join("fixture-db"),
+        "type = process\ncommand = /bin/true\n",
+    )
+    .unwrap();
     std::os::unix::fs::symlink("../fixture-web", catalog.join("boot.d/fixture-web")).unwrap();
     let log = dir.join("dinitctl.log");
     executable(

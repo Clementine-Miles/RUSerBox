@@ -178,7 +178,10 @@ fn network_filesystems_are_listed_and_counted_on_request() {
     assert_eq!(disks.len(), 3);
     assert!(disks[1].is_network() && disks[2].is_network());
     assert_eq!(disk_usage(&disks, false), (100, 1000));
-    assert_eq!(disk_usage(&disks, true), (100 + 40000 + 10000, 1000 + 50000 + 20000));
+    assert_eq!(
+        disk_usage(&disks, true),
+        (100 + 40000 + 10000, 1000 + 50000 + 20000)
+    );
 
     // Without a type (`df -k`), by source.
     let df = "Filesystem        1K-blocks  Used Available Use% Mounted on\n\
@@ -329,7 +332,14 @@ fn an_apfs_container_read_a_moment_apart_counts_once() {
         ..Disk::default()
     };
     let disks = [volume("/dev/disk3s1s1", 100), volume("/dev/disk3s5", 98)];
-    assert_eq!(disk_total(&disks, false), DiskTotal { used: 900, size: 1000, avail: 100 });
+    assert_eq!(
+        disk_total(&disks, false),
+        DiskTotal {
+            used: 900,
+            size: 1000,
+            avail: 100
+        }
+    );
 }
 
 /// Every device `lsblk` lists, whether or not a filesystem is on it or mounted
@@ -356,7 +366,10 @@ fn block_devices_list_what_is_not_mounted() {
     let parts = &devices[1].children;
     assert_eq!(parts.len(), 3);
     assert_eq!(parts[0].mount.as_deref(), Some("/boot/efi"));
-    assert_eq!(parts[0].size, 536_870_912, "a size lsblk printed as a string");
+    assert_eq!(
+        parts[0].size, 536_870_912,
+        "a size lsblk printed as a string"
+    );
     assert_eq!(parts[2].fs_type.as_deref(), Some("ntfs"));
     assert_eq!(parts[2].mount, None);
     assert!(!parts[2].in_use, "a filesystem nothing mounts");
@@ -366,7 +379,10 @@ fn block_devices_list_what_is_not_mounted() {
 
     assert_eq!(devices[2].mount.as_deref(), Some("[SWAP]"));
 
-    let mounts: Vec<String> = linux::parse_disk(raw).iter().flat_map(flat_mounts).collect();
+    let mounts: Vec<String> = linux::parse_disk(raw)
+        .iter()
+        .flat_map(flat_mounts)
+        .collect();
     assert_eq!(mounts, ["/boot/efi", "/"]);
 }
 
@@ -397,7 +413,13 @@ fn block_devices_list_a_shared_device_once() {
             r#"{{"path":"/dev/mapper/{name}","name":"{name}","type":"{kind}","size":1,"tran":"nvme","children":[{children}]}}"#
         )
     };
-    let pool = || dev("pve-data-tpool", "lvm", &dev("pve-vm--100--disk--0", "lvm", ""));
+    let pool = || {
+        dev(
+            "pve-data-tpool",
+            "lvm",
+            &dev("pve-vm--100--disk--0", "lvm", ""),
+        )
+    };
     let raw = format!(
         r#"{{"blockdevices":[{{"path":"/dev/nvme0n1","name":"nvme0n1","type":"disk","size":1,"tran":"nvme","children":[
             {}]}}]}}"#,
@@ -444,6 +466,13 @@ fn block_devices_members_are_in_use() {
         {"path":"/dev/sdc","name":"sdc","type":"disk","fstype":"linux_raid_member","size":1},
         {"path":"/dev/sdd","name":"sdd","type":"disk","fstype":"swap","size":1}
     ]}"#;
-    let in_use: Vec<bool> = linux::parse_block_devices(raw).iter().map(|d| d.in_use).collect();
-    assert_eq!(in_use, [true, true, false], "an inactive swap area is unused");
+    let in_use: Vec<bool> = linux::parse_block_devices(raw)
+        .iter()
+        .map(|d| d.in_use)
+        .collect();
+    assert_eq!(
+        in_use,
+        [true, true, false],
+        "an inactive swap area is unused"
+    );
 }

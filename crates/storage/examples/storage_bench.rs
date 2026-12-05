@@ -25,8 +25,12 @@ fn median(mut values: Vec<f64>) -> f64 {
 }
 
 fn main() {
-    let rounds: usize = std::env::args().nth(1).and_then(|value| value.parse().ok()).unwrap_or(5);
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures/storage/client-v1.redb");
+    let rounds: usize = std::env::args()
+        .nth(1)
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(5);
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../test/fixtures/storage/client-v1.redb");
     let (mut create, mut write, mut read, mut reopen, mut open_fixture, mut host_reads, mut size) =
         (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
     for _ in 0..rounds {
@@ -37,7 +41,10 @@ fn main() {
         let store = ClientStore::create(&path, &FixtureProvider).unwrap();
         create.push(started.elapsed().as_secs_f64() * 1e6);
 
-        let value = Setting { toml: format!("value = {:?}\n", "x".repeat(200)), updated_at: 1 };
+        let value = Setting {
+            toml: format!("value = {:?}\n", "x".repeat(200)),
+            updated_at: 1,
+        };
         let started = Instant::now();
         for n in 0..SETTINGS {
             store.put_setting(&format!("setting-{n}"), &value).unwrap();
@@ -46,7 +53,12 @@ fn main() {
 
         let started = Instant::now();
         for n in 0..READS {
-            assert!(store.setting(&format!("setting-{}", n % SETTINGS)).unwrap().is_some());
+            assert!(
+                store
+                    .setting(&format!("setting-{}", n % SETTINGS))
+                    .unwrap()
+                    .is_some()
+            );
         }
         read.push(started.elapsed().as_secs_f64() * 1e6 / READS as f64);
         drop(store);

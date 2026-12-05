@@ -19,8 +19,16 @@ const JUMP: RecordType = RecordType {
 pub const MAX_HOST_JUMPS: usize = 1024;
 
 /// Ordered relationship from an SSH profile to a target profile.
-#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Debug, PartialEq, Eq)]
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+    Debug,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 #[serde(deny_unknown_fields)]
 pub struct HostJump {
     pub ordinal: i64,
@@ -45,13 +53,18 @@ impl ClientStore {
         .map(Option::unwrap_or_default)
     }
 
-    pub(crate) fn open_host_jumps(&self, owner_id: &str, bytes: &[u8]) -> Result<Vec<HostJump>, Error> {
-        self.cipher.read_archive(JUMP, owner_id.as_bytes(), bytes, |archive| {
-            let jumps = rkyv::from_bytes::<Vec<HostJump>, ArchiveError>(archive)
-                .map_err(|_| Error::Archive)?;
-            validate_jumps(&jumps)?;
-            Ok(jumps)
-        })
+    pub(crate) fn open_host_jumps(
+        &self,
+        owner_id: &str,
+        bytes: &[u8],
+    ) -> Result<Vec<HostJump>, Error> {
+        self.cipher
+            .read_archive(JUMP, owner_id.as_bytes(), bytes, |archive| {
+                let jumps = rkyv::from_bytes::<Vec<HostJump>, ArchiveError>(archive)
+                    .map_err(|_| Error::Archive)?;
+                validate_jumps(&jumps)?;
+                Ok(jumps)
+            })
     }
 
     /// Import one profile's ordered jump relationships in one transaction.

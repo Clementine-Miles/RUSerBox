@@ -54,10 +54,7 @@ fn each_kind_of_core_is_counted() {
             "processor\t: {n}\nCPU implementer\t: 0x41\nCPU part\t: 0x{part:03x}\n"
         ));
     }
-    assert_eq!(
-        brands(&raw),
-        owned(&[("Cortex-A55", 4), ("Cortex-A76", 4)])
-    );
+    assert_eq!(brands(&raw), owned(&[("Cortex-A55", 4), ("Cortex-A76", 4)]));
 }
 
 /// The made-up `model name` of an ARM kernel gives way to the part.

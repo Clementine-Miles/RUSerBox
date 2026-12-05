@@ -13,8 +13,14 @@ use server_box_monitor::metrics::{Aggregate, MetricsStore, Reading, Stretch};
 pub const BASE_MS: i64 = 1_760_000_000_000;
 
 fn main() {
-    let path = std::env::args_os().nth(1).expect("usage: metrics_fixture <new path>");
-    let store = MetricsStore::create(std::path::Path::new(&path), NonZeroU64::new(10_000).unwrap()).unwrap();
+    let path = std::env::args_os()
+        .nth(1)
+        .expect("usage: metrics_fixture <new path>");
+    let store = MetricsStore::create(
+        std::path::Path::new(&path),
+        NonZeroU64::new(10_000).unwrap(),
+    )
+    .unwrap();
     for minute in 0..120i64 {
         let ts = BASE_MS + minute * 60_000;
         store
@@ -41,19 +47,28 @@ fn main() {
                 start_ms: BASE_MS,
                 end_ms: BASE_MS + 3_600_000,
                 device: "/".into(),
-                reading: Reading::Mount { used_bytes: 61 << 30, total_bytes: 100 << 30 },
+                reading: Reading::Mount {
+                    used_bytes: 61 << 30,
+                    total_bytes: 100 << 30,
+                },
             },
             Stretch {
                 start_ms: BASE_MS,
                 end_ms: BASE_MS + 1_800_000,
                 device: "eth0".into(),
-                reading: Reading::Interface { rx_bytes_per_sec: 16_666.0, tx_bytes_per_sec: 4_166.0 },
+                reading: Reading::Interface {
+                    rx_bytes_per_sec: 16_666.0,
+                    tx_bytes_per_sec: 4_166.0,
+                },
             },
             Stretch {
                 start_ms: BASE_MS + 1_800_000,
                 end_ms: BASE_MS + 7_140_000,
                 device: "eth0".into(),
-                reading: Reading::Interface { rx_bytes_per_sec: 900.0, tx_bytes_per_sec: 100.0 },
+                reading: Reading::Interface {
+                    rx_bytes_per_sec: 900.0,
+                    tx_bytes_per_sec: 100.0,
+                },
             },
             Stretch {
                 start_ms: BASE_MS,

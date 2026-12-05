@@ -67,7 +67,9 @@ fn snapshot_name(device: &str) -> String {
 }
 
 fn is_device(s: &str) -> bool {
-    s.len() == 16 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == 16
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// A folder's files, by kind.
@@ -82,7 +84,9 @@ impl Listing {
     fn of(files: Vec<Listed>) -> Self {
         let mut listing = Listing::default();
         for f in files {
-            let Some(stem) = f.name.strip_suffix(".age") else { continue };
+            let Some(stem) = f.name.strip_suffix(".age") else {
+                continue;
+            };
             if let Some(rest) = stem.strip_prefix("seg-")
                 && let Some((device, n)) = rest.split_once('-')
                 && is_device(device)
@@ -90,7 +94,11 @@ impl Listing {
                 && n.bytes().all(|b| b.is_ascii_digit())
                 && let Ok(n) = n.parse::<i64>()
             {
-                listing.segments.entry(device.to_string()).or_default().insert(n, f.at);
+                listing
+                    .segments
+                    .entry(device.to_string())
+                    .or_default()
+                    .insert(n, f.at);
             } else if let Some(device) = stem.strip_prefix("snap-")
                 && is_device(device)
             {
@@ -111,7 +119,11 @@ pub struct SegmentSync<H, F, S> {
 
 impl<H: Host, F: Files, S: Seal> SegmentSync<H, F, S> {
     pub fn new(host: Arc<H>, files: Arc<F>, seal: Arc<S>) -> Self {
-        Self { core: Core::new(host, files.clone(), seal, PREFIX, Naming::ByDevice), files, snapshots_read: Mutex::new(HashMap::new()) }
+        Self {
+            core: Core::new(host, files.clone(), seal, PREFIX, Naming::ByDevice),
+            files,
+            snapshots_read: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn too_new(&self) -> watch::Receiver<bool> {
@@ -148,7 +160,10 @@ impl<H: Host, F: Files, S: Seal> SegmentSync<H, F, S> {
         let _run = self.core.run().await?;
         Self::forget(&*self.core.host).await?;
         // Every device is read anew: its snapshots too.
-        self.snapshots_read.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.snapshots_read
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.core.too_new.send_replace(false);
         Ok(())
     }
@@ -156,15 +171,26 @@ impl<H: Host, F: Files, S: Seal> SegmentSync<H, F, S> {
     async fn read(&self, run: &Run<'_>, listed: &Listing) -> Result<()> {
         let mine = self.mine().await?;
         let mut read: HashSet<String> = {
-            let done = self.snapshots_read.lock().unwrap_or_else(|e| e.into_inner());
+            let done = self
+                .snapshots_read
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             // Unchanged only by a time the store says: without one, read again.
-            listed.snapshots.iter().filter(|(d, at)| at.is_some() && done.get(*d) == Some(at)).map(|(d, _)| d.clone()).collect()
+            listed
+                .snapshots
+                .iter()
+                .filter(|(d, at)| at.is_some() && done.get(*d) == Some(at))
+                .map(|(d, _)| d.clone())
+                .collect()
         };
         loop {
             let mut gaps = Vec::new();
             for (device, ns) in &listed.segments {
                 let cursor = self.cursor(device).await?;
-                if *device != mine && !ns.contains_key(&(cursor + 1)) && ns.keys().any(|&n| n > cursor + 1) {
+                if *device != mine
+                    && !ns.contains_key(&(cursor + 1))
+                    && ns.keys().any(|&n| n > cursor + 1)
+                {
                     gaps.push(device.clone());
                 }
             }
@@ -176,12 +202,21 @@ impl<H: Host, F: Files, S: Seal> SegmentSync<H, F, S> {
                 .iter()
                 .find(|d| listed.snapshots.contains_key(*d) && !read.contains(*d))
                 .cloned()
-                .or_else(|| listed.snapshots.keys().find(|d| **d != mine && !read.contains(*d)).cloned());
+                .or_else(|| {
+                    listed
+                        .snapshots
+                        .keys()
+                        .find(|d| **d != mine && !read.contains(*d))
+                        .cloned()
+                });
             let Some(next) = next else { break };
             read.insert(next.clone());
             // One no key here opens is read again next time.
             if self.read_snapshot(run, &next, &mine).await? {
-                self.snapshots_read.lock().unwrap_or_else(|e| e.into_inner()).insert(next.clone(), listed.snapshots[&next]);
+                self.snapshots_read
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(next.clone(), listed.snapshots[&next]);
             }
         }
         for (device, ns) in &listed.segments {
@@ -202,17 +237,23 @@ impl<H: Host, F: Files, S: Seal> SegmentSync<H, F, S> {
     /// Whether [device]'s snapshot was read (or is gone).
     async fn read_snapshot(&self, run: &Run<'_>, device: &str, mine: &str) -> Result<bool> {
         let name = snapshot_name(device);
-        let Some(sealed) = self.files.get_blob(name.clone()).await? else { return Ok(true) };
+        let Some(sealed) = self.files.get_blob(name.clone()).await? else {
+            return Ok(true);
+        };
         let plain = match self.core.open(&sealed).await {
             Ok(plain) => plain,
             Err(Error::Unreadable(e)) => {
                 // Read again next time, while the gap it would close is there.
-                self.core.host.warn(format!("Sync could not open {name}: {e}"));
+                self.core
+                    .host
+                    .warn(format!("Sync could not open {name}: {e}"));
                 return Ok(false);
             }
             Err(e) => return Err(e),
         };
-        let Some((ops, doc)) = self.core.parse(&plain, &name)? else { return Ok(true) };
+        let Some((ops, doc)) = self.core.parse(&plain, &name)? else {
+            return Ok(true);
+        };
         let mut state = Vec::new();
         for (d, n) in covers_of(&doc) {
             if d != mine && n > self.cursor(&d).await? {
@@ -224,38 +265,61 @@ impl<H: Host, F: Files, S: Seal> SegmentSync<H, F, S> {
     }
 
     /// Whether the read goes on past segment [n] of [device], written [at].
-    async fn read_segment(&self, run: &Run<'_>, device: &str, n: i64, at: Option<i64>) -> Result<bool> {
+    async fn read_segment(
+        &self,
+        run: &Run<'_>,
+        device: &str,
+        n: i64,
+        at: Option<i64>,
+    ) -> Result<bool> {
         let name = segment_name(device, n);
         // Removed meanwhile: the next sync reads a snapshot covering it.
-        let Some(sealed) = self.files.get_blob(name.clone()).await? else { return Ok(false) };
+        let Some(sealed) = self.files.get_blob(name.clone()).await? else {
+            return Ok(false);
+        };
         let ops = match self.core.open(&sealed).await {
             Ok(plain) => self.core.parse(&plain, &name)?.map(|(ops, _)| ops),
             // Sealed to no key here; anything else (the network, the
             // password) stops the read, to be tried again.
             Err(Error::Unreadable(e)) => {
                 if at.is_none_or(|at| now_ms() - at < UNREADABLE_MAX_MS) {
-                    self.core.host.warn(format!("Sync waits for a key that opens {name}: {e}"));
+                    self.core
+                        .host
+                        .warn(format!("Sync waits for a key that opens {name}: {e}"));
                     return Ok(false);
                 }
-                self.core.host.warn(format!("Sync skipped unreadable {name}: {e}"));
+                self.core
+                    .host
+                    .warn(format!("Sync skipped unreadable {name}: {e}"));
                 None
             }
             Err(e) => return Err(e),
         };
         let since = self.core.get_int(SINCE).await? + 1;
-        let state = vec![(format!("{PREFIX}{CURSOR}{device}"), Some(n.to_string())), (format!("{PREFIX}{SINCE}"), Some(since.to_string()))];
+        let state = vec![
+            (format!("{PREFIX}{CURSOR}{device}"), Some(n.to_string())),
+            (format!("{PREFIX}{SINCE}"), Some(since.to_string())),
+        ];
         // The store can expose a recent segment before its blob. Retry on
         // the next sync, as with a segment whose key has not arrived.
         // Unless its device's snapshot covers the segment: a blob is removed
         // only once one does, its op replaced by a later one there.
         let recent = at.is_none_or(|at| now_ms() - at < UNREADABLE_MAX_MS);
-        match self.core.apply(run, ops.clone(), state.clone(), recent).await {
+        match self
+            .core
+            .apply(run, ops.clone(), state.clone(), recent)
+            .await
+        {
             Err(Error::Pending(what)) if self.cover_of(device, device).await >= n => {
-                self.core.host.warn(format!("Sync passed over {what} of {name}: covered, removed"));
+                self.core.host.warn(format!(
+                    "Sync passed over {what} of {name}: covered, removed"
+                ));
                 self.core.apply(run, ops, state, false).await.map(|_| true)
             }
             Err(Error::Pending(what)) => {
-                self.core.host.warn(format!("Sync waits for {what} of {name}"));
+                self.core
+                    .host
+                    .warn(format!("Sync waits for {what} of {name}"));
                 Ok(false)
             }
             other => other.map(|_| true),
@@ -270,16 +334,31 @@ impl<H: Host, F: Files, S: Seal> SegmentSync<H, F, S> {
         let joining = core.get(JOINED).await? != store;
         core.host.stamp().await?;
         let sent = core.get_hlc(SENT).await?;
-        let all = if joining { core.host.all().await? } else { core.host.pending(sent).await? };
+        let all = if joining {
+            core.host.all().await?
+        } else {
+            core.host.pending(sent).await?
+        };
         let carried: Vec<_> = all.iter().filter(|r| run.carries(&r.c)).cloned().collect();
         let (ops, complete) = core.ops_of(&carried).await?;
         // A record that could not be read stops the send just before it.
         let stopped = ops.last().map(|op| op.h);
-        let stamped: Vec<_> = if complete { all } else { all.into_iter().filter(|r| stopped.is_some_and(|h| r.h <= h)).collect() };
+        let stamped: Vec<_> = if complete {
+            all
+        } else {
+            all.into_iter()
+                .filter(|r| stopped.is_some_and(|h| r.h <= h))
+                .collect()
+        };
         let device = core.device().await?;
         let mine = format!("{device:016x}");
         let mut last = sent;
-        let mut n = listed.segments.get(&mine).and_then(|ns| ns.keys().max().copied()).unwrap_or(0).max(core.get_int(N).await?);
+        let mut n = listed
+            .segments
+            .get(&mine)
+            .and_then(|ns| ns.keys().max().copied())
+            .unwrap_or(0)
+            .max(core.get_int(N).await?);
         for (chunk, body) in core.batches(ops)? {
             for op in &chunk {
                 if op.h.device == device && Some(op.h) > last {
@@ -292,12 +371,25 @@ impl<H: Host, F: Files, S: Seal> SegmentSync<H, F, S> {
             n += 1;
             self.files.write(segment_name(&mine, n), body).await?;
             let since = core.get_int(SINCE).await? + 1;
-            core.put(vec![(N, Some(n.to_string())), (SENT, Some(last.map(|h| h.to_string()).unwrap_or_default())), (SINCE, Some(since.to_string()))]).await?;
+            core.put(vec![
+                (N, Some(n.to_string())),
+                (SENT, Some(last.map(|h| h.to_string()).unwrap_or_default())),
+                (SINCE, Some(since.to_string())),
+            ])
+            .await?;
         }
         // Past what was left out too, so it is not looked at again.
-        let newest = stamped.iter().map(|r| r.h).filter(|h| h.device == device).fold(last, |a, h| if Some(h) > a { Some(h) } else { a });
+        let newest = stamped
+            .iter()
+            .map(|r| r.h)
+            .filter(|h| h.device == device)
+            .fold(last, |a, h| if Some(h) > a { Some(h) } else { a });
         if newest != last {
-            core.put(vec![(SENT, Some(newest.map(|h| h.to_string()).unwrap_or_default()))]).await?;
+            core.put(vec![(
+                SENT,
+                Some(newest.map(|h| h.to_string()).unwrap_or_default()),
+            )])
+            .await?;
         }
         if joining && complete {
             core.put(vec![(JOINED, store)]).await?;
@@ -309,7 +401,8 @@ impl<H: Host, F: Files, S: Seal> SegmentSync<H, F, S> {
     async fn write_snapshot(&self, run: &Run<'_>) -> Result<()> {
         let core = &self.core;
         let Some(ops) = core.snapshot_ops(run).await? else {
-            core.host.warn("Sync snapshot left: a record could not be read".into());
+            core.host
+                .warn("Sync snapshot left: a record could not be read".into());
             return Ok(());
         };
         let mine = self.mine().await?;
@@ -324,9 +417,18 @@ impl<H: Host, F: Files, S: Seal> SegmentSync<H, F, S> {
         covers.insert(mine.clone(), json!(own));
         let mut extra = Map::new();
         extra.insert("covers".into(), Value::Object(covers));
-        self.files.write(snapshot_name(&mine), core.seal.seal(&engine::encode(&ops, extra)?)?).await?;
-        core.put(vec![(SINCE, None), (SNAPPED, Some(own.to_string()))]).await?;
-        let named: HashSet<String> = ops.iter().filter_map(|op| Core::<H, F, S>::blob_of(&op.d).map(str::to_string)).collect();
+        self.files
+            .write(
+                snapshot_name(&mine),
+                core.seal.seal(&engine::encode(&ops, extra)?)?,
+            )
+            .await?;
+        core.put(vec![(SINCE, None), (SNAPPED, Some(own.to_string()))])
+            .await?;
+        let named: HashSet<String> = ops
+            .iter()
+            .filter_map(|op| Core::<H, F, S>::blob_of(&op.d).map(str::to_string))
+            .collect();
         core.sweep_blobs(named).await;
         Ok(())
     }
@@ -343,7 +445,9 @@ impl<H: Host, F: Files, S: Seal> SegmentSync<H, F, S> {
     async fn collect_in(&self, listed: &Listing) -> Result<()> {
         let core = &self.core;
         let mine = self.mine().await?;
-        let Some(own) = listed.segments.get(&mine) else { return Ok(()) };
+        let Some(own) = listed.segments.get(&mine) else {
+            return Ok(());
+        };
         if (own.len() as i64) < COMPACT_EVERY {
             return Ok(());
         }
@@ -359,7 +463,9 @@ impl<H: Host, F: Files, S: Seal> SegmentSync<H, F, S> {
                 covered.push(self.cover_of(device, &mine).await);
             }
         }
-        let (Some(&all), Some(&any)) = (covered.iter().min(), covered.iter().max()) else { return Ok(()) };
+        let (Some(&all), Some(&any)) = (covered.iter().min(), covered.iter().max()) else {
+            return Ok(());
+        };
         let last = own.keys().max().copied().unwrap_or(0);
         let old = now - SEGMENT_MAX_MS;
         for (&n, &at) in own {
@@ -378,14 +484,22 @@ impl<H: Host, F: Files, S: Seal> SegmentSync<H, F, S> {
     async fn cover_of(&self, device: &str, of: &str) -> i64 {
         let name = snapshot_name(device);
         let read = async {
-            let Some(sealed) = self.files.get_blob(name.clone()).await? else { return Ok(0) };
+            let Some(sealed) = self.files.get_blob(name.clone()).await? else {
+                return Ok(0);
+            };
             let plain = self.core.open(&sealed).await?;
-            Ok::<_, Error>(engine::parse(&plain).map(|(_, doc)| covers_of(&doc).get(of).copied().unwrap_or(0)).unwrap_or(0))
+            Ok::<_, Error>(
+                engine::parse(&plain)
+                    .map(|(_, doc)| covers_of(&doc).get(of).copied().unwrap_or(0))
+                    .unwrap_or(0),
+            )
         };
         match read.await {
             Ok(n) => n,
             Err(e) => {
-                self.core.host.warn(format!("Sync could not read {name}: {e}"));
+                self.core
+                    .host
+                    .warn(format!("Sync could not read {name}: {e}"));
                 0
             }
         }
@@ -396,14 +510,25 @@ impl<H: Host, F: Files, S: Seal> SegmentSync<H, F, S> {
     pub async fn forget(host: &H) -> Result<()> {
         // This device's own numbering stays: a segment written again under a
         // number the others read past would never be read.
-        host.clear_state(PREFIX.to_string(), vec![format!("{PREFIX}{STORE}"), format!("{PREFIX}{N}")]).await?;
+        host.clear_state(
+            PREFIX.to_string(),
+            vec![format!("{PREFIX}{STORE}"), format!("{PREFIX}{N}")],
+        )
+        .await?;
         host.forget_passed(PREFIX.to_string()).await
     }
 
     /// The files of [store] from now on: another store's are forgotten.
     pub async fn bind(host: &H, store: &str) -> Result<()> {
         let key = format!("{PREFIX}{STORE}");
-        if host.state(vec![key.clone()]).await?.pop().flatten().as_deref() == Some(store) {
+        if host
+            .state(vec![key.clone()])
+            .await?
+            .pop()
+            .flatten()
+            .as_deref()
+            == Some(store)
+        {
             return Ok(());
         }
         Self::forget(host).await?;
@@ -413,7 +538,10 @@ impl<H: Host, F: Files, S: Seal> SegmentSync<H, F, S> {
 
 fn covers_of(doc: &Map<String, Value>) -> BTreeMap<String, i64> {
     match doc.get("covers") {
-        Some(Value::Object(m)) => m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_i64()?))).collect(),
+        Some(Value::Object(m)) => m
+            .iter()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_i64()?)))
+            .collect(),
         _ => BTreeMap::new(),
     }
 }

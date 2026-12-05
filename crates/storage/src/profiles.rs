@@ -17,11 +17,11 @@ mod jumps;
 mod passwords;
 mod sessions;
 pub use edit::{HostEdit, HostRemoval, MAX_HOST_SCAN};
-pub use sessions::{MAX_ZELLIJ_SESSIONS_PER_HOST, ZellijSession};
-pub use forwards::{MAX_PORT_FORWARDS_PER_HOST, PortForward};
-pub use jumps::{HostJump, MAX_HOST_JUMPS};
 pub(crate) use forwards::FORWARDS;
+pub use forwards::{MAX_PORT_FORWARDS_PER_HOST, PortForward};
 pub(crate) use jumps::JUMPS;
+pub use jumps::{HostJump, MAX_HOST_JUMPS};
+pub use sessions::{MAX_ZELLIJ_SESSIONS_PER_HOST, ZellijSession};
 
 pub(crate) const HOSTS: TableDefinition<&str, &[u8]> = TableDefinition::new("host_profiles");
 pub(crate) const CREDENTIALS: TableDefinition<&str, &[u8]> = TableDefinition::new("credentials");
@@ -40,8 +40,17 @@ const CREDENTIAL: RecordType = RecordType {
 
 /// Persisted SSH configuration. Transport and authentication policies are
 /// resolved by the application before dialing a profile.
-#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Default, PartialEq, Eq)]
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 #[serde(deny_unknown_fields)]
 pub struct SshSettings {
     pub address: Option<String>,
@@ -60,8 +69,17 @@ pub struct SshSettings {
     pub enabled: bool,
 }
 
-#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Default, PartialEq, Eq)]
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 #[serde(deny_unknown_fields)]
 pub struct MonitorSettings {
     pub address: Option<String>,
@@ -75,8 +93,16 @@ pub struct MonitorSettings {
 
 /// Client repository record. The caller supplies its stable ID and
 /// modification metadata. Disabled transports can retain their settings.
-#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, PartialEq, Eq)]
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+    Clone,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 #[serde(deny_unknown_fields)]
 pub struct HostProfile {
     pub id: String,
@@ -92,8 +118,17 @@ pub struct HostProfile {
     pub rev: i64,
 }
 
-#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Copy, PartialEq, Eq)]
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub enum CredentialKind {
     SshPassword,
     MonitorPassword,

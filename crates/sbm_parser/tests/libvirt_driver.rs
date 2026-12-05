@@ -15,7 +15,10 @@ use std::process::{Command, Stdio};
 use sbm_parser::libvirt::*;
 
 fn uri() -> String {
-    format!("test://{}/tests/fixtures/libvirt/node.xml", env!("CARGO_MANIFEST_DIR"))
+    format!(
+        "test://{}/tests/fixtures/libvirt/node.xml",
+        env!("CARGO_MANIFEST_DIR")
+    )
 }
 
 fn run(script: &str, path: &str) -> String {
@@ -25,7 +28,11 @@ fn run(script: &str, path: &str) -> String {
         .stdin(Stdio::null())
         .output()
         .expect("sh");
-    assert!(output.status.success(), "the script itself exits 0: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "the script itself exits 0: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
@@ -54,11 +61,19 @@ fn the_overview_reads_every_guest_with_its_uuid_and_state() {
     assert!(web.persistent);
     assert_eq!(
         web.actions.iter().copied().collect::<Vec<_>>(),
-        [PowerAction::Shutdown, PowerAction::Reboot, PowerAction::ForceStop, PowerAction::Suspend]
+        [
+            PowerAction::Shutdown,
+            PowerAction::Reboot,
+            PowerAction::ForceStop,
+            PowerAction::Suspend
+        ]
     );
     let db = by_id(DB);
     assert_eq!(db.state, GuestState::Stopped);
-    assert_eq!(db.actions.iter().copied().collect::<Vec<_>>(), [PowerAction::Start]);
+    assert_eq!(
+        db.actions.iter().copied().collect::<Vec<_>>(),
+        [PowerAction::Start]
+    );
     // A name with a space is still one guest, joined by UUID.
     let paused = by_id(PAUSED);
     assert_eq!(paused.state, GuestState::Paused);
@@ -77,10 +92,23 @@ fn actions_succeed_or_fail_with_a_classified_error() {
     // By name too, including one that needs quoting.
     assert_eq!(act(VirtAction::Resume, "paused one"), Ok(()));
 
-    assert!(matches!(act(VirtAction::Start, WEB), Err(VirtError::InvalidState { .. })), "{:?}", act(VirtAction::Start, WEB));
-    assert!(matches!(act(VirtAction::Start, "nope"), Err(VirtError::DomainNotFound { .. })));
+    assert!(
+        matches!(
+            act(VirtAction::Start, WEB),
+            Err(VirtError::InvalidState { .. })
+        ),
+        "{:?}",
+        act(VirtAction::Start, WEB)
+    );
+    assert!(matches!(
+        act(VirtAction::Start, "nope"),
+        Err(VirtError::DomainNotFound { .. })
+    ));
     // A name that looks like an option is still a domain name.
-    assert!(matches!(act(VirtAction::Start, "--help"), Err(VirtError::DomainNotFound { .. })));
+    assert!(matches!(
+        act(VirtAction::Start, "--help"),
+        Err(VirtError::DomainNotFound { .. })
+    ));
 }
 
 #[test]
@@ -89,12 +117,24 @@ fn a_missing_virsh_or_an_unreachable_daemon_is_reported_as_such() {
     // No virsh on PATH: the script says so instead of failing obscurely.
     let missing = run(&overview_script(&uri()), "/nonexistent");
     assert_eq!(parse_overview(&missing), Err(VirtError::NotInstalled));
-    let probe = parse_probe(&run(&probe_script(&uri(), "/nonexistent-root"), "/nonexistent")).expect("probe");
+    let probe = parse_probe(&run(
+        &probe_script(&uri(), "/nonexistent-root"),
+        "/nonexistent",
+    ))
+    .expect("probe");
     assert_eq!(probe.libvirt, None);
 
     // A socket that is not there.
-    let unreachable = sh(&overview_script("qemu+unix:///system?socket=/nonexistent/libvirt-sock"));
-    assert!(matches!(parse_overview(&unreachable), Err(VirtError::ConnectFailed { .. })), "{unreachable}");
+    let unreachable = sh(&overview_script(
+        "qemu+unix:///system?socket=/nonexistent/libvirt-sock",
+    ));
+    assert!(
+        matches!(
+            parse_overview(&unreachable),
+            Err(VirtError::ConnectFailed { .. })
+        ),
+        "{unreachable}"
+    );
 
     // A reachable driver probes with its version.
     let probe = parse_probe(&sh(&probe_script(&uri(), "/nonexistent-root"))).expect("probe");

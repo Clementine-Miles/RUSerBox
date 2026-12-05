@@ -40,7 +40,9 @@ pub fn nvidia_from_xml(raw: &str) -> Vec<NvidiaSmiItem> {
                 .find(|c| c.has_tag_name("temperature"))
                 .and_then(|t| child_text(t, "gpu_temp"))?;
 
-            let power = gpu.children().find(|c| c.has_tag_name("gpu_power_readings"));
+            let power = gpu
+                .children()
+                .find(|c| c.has_tag_name("gpu_power_readings"));
             let power_draw = power.and_then(|p| child_text(p, "power_draw"));
             let power_limit = power.and_then(|p| child_text(p, "current_power_limit"));
 
@@ -147,7 +149,11 @@ fn parse_amd_gpu(gpu: &Value) -> Option<AmdSmiItem> {
         (Some(total), Some(used)) => Some(GpuMem {
             total,
             used,
-            unit: mem.get("unit").and_then(|v| v.as_str()).unwrap_or("MB").to_string(),
+            unit: mem
+                .get("unit")
+                .and_then(|v| v.as_str())
+                .unwrap_or("MB")
+                .to_string(),
             processes: mem
                 .get("processes")
                 .and_then(|v| v.as_array())
@@ -155,9 +161,8 @@ fn parse_amd_gpu(gpu: &Value) -> Option<AmdSmiItem> {
                     list.iter()
                         .filter_map(|proc| {
                             let pid = amd_int(proc.get("pid"))?;
-                            let memory = amd_int(
-                                proc.get("memory").or_else(|| proc.get("used_memory")),
-                            )?;
+                            let memory =
+                                amd_int(proc.get("memory").or_else(|| proc.get("used_memory")))?;
                             Some(GpuMemProcess {
                                 pid,
                                 name: proc

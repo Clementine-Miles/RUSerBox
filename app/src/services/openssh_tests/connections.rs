@@ -83,7 +83,10 @@ esac"#,
     assert_eq!(pool.open_connections(), 0);
     finished(peer).await;
     let peer = f.serve();
-    assert_eq!(run("echo reauthenticated").await.unwrap().stdout, b"reauthenticated");
+    assert_eq!(
+        run("echo reauthenticated").await.unwrap().stdout,
+        b"reauthenticated"
+    );
     pool.clear();
     finished(peer).await;
 }

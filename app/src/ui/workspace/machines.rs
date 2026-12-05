@@ -25,7 +25,10 @@ impl WorkspaceUi {
             self.show_host(ui, Some(host));
         }
         if let Some(id) = self.client.deleted_host.take()
-            && self.selected_host.as_ref().is_some_and(|host| host.id == id)
+            && self
+                .selected_host
+                .as_ref()
+                .is_some_and(|host| host.id == id)
         {
             self.show_host(ui, None);
         }
@@ -232,7 +235,12 @@ impl WorkspaceUi {
                 &mut self.form.name,
                 "Display name (optional)",
             );
-            input(ui, Field::Tags, &mut self.form.tags, "Tags, separated by commas");
+            input(
+                ui,
+                Field::Tags,
+                &mut self.form.tags,
+                "Tags, separated by commas",
+            );
             self.jump_choices(ui);
             ui.checkbox(&mut self.form.remember, "Store SSH password on this device");
             let busy = self.client.storage_busy();

@@ -75,9 +75,18 @@ impl CommandSpec {
 
 /// Linux(App `StatusCmdType`)
 pub const LINUX: &[CommandSpec] = &[
-    CommandSpec { key: ECHO, cmd: "echo __linux" },
-    CommandSpec { key: TIME, cmd: "date +%s" },
-    CommandSpec { key: NET, cmd: "cat /proc/net/dev" },
+    CommandSpec {
+        key: ECHO,
+        cmd: "echo __linux",
+    },
+    CommandSpec {
+        key: TIME,
+        cmd: "date +%s",
+    },
+    CommandSpec {
+        key: NET,
+        cmd: "cat /proc/net/dev",
+    },
     CommandSpec {
         key: SYS,
         // Three keys, not one. `PRETTY_NAME` is prose written for a person and
@@ -96,9 +105,18 @@ pub const LINUX: &[CommandSpec] = &[
         // matching the prose exactly as before.
         cmd: "cat /etc/os-release /usr/lib/os-release 2>/dev/null | grep -E '^(ID|ID_LIKE|PRETTY_NAME)=' || cat /etc/*-release 2>/dev/null | grep ^PRETTY_NAME",
     },
-    CommandSpec { key: CPU, cmd: "cat /proc/stat | grep cpu" },
-    CommandSpec { key: UPTIME, cmd: "uptime" },
-    CommandSpec { key: CONN, cmd: "cat /proc/net/snmp" },
+    CommandSpec {
+        key: CPU,
+        cmd: "cat /proc/stat | grep cpu",
+    },
+    CommandSpec {
+        key: UPTIME,
+        cmd: "uptime",
+    },
+    CommandSpec {
+        key: CONN,
+        cmd: "cat /proc/net/snmp",
+    },
     CommandSpec {
         key: DISK,
         // Both, not one or the other: `lsblk` has the device tree and what is
@@ -111,7 +129,10 @@ pub const LINUX: &[CommandSpec] = &[
         cmd: r#"lsblk --bytes --json --output FSTYPE,PATH,NAME,KNAME,MOUNTPOINT,FSSIZE,FSUSED,FSAVAIL,FSUSE%,UUID,TYPE,MODEL,SIZE,TRAN 2>/dev/null; echo __SBM_DF__; d=$(df -kT 2>/dev/null); case "$d" in *Type*) printf '%s\n' "$d" ;; *) df -k ;; esac"#,
     },
     // `/proc/swaps` after the totals: each swap area on its own (#1829).
-    CommandSpec { key: MEM, cmd: "cat /proc/meminfo | grep -E 'Mem|Swap'; echo __SBM_SWAPS__; cat /proc/swaps 2>/dev/null" },
+    CommandSpec {
+        key: MEM,
+        cmd: "cat /proc/meminfo | grep -E 'Mem|Swap'; echo __SBM_SWAPS__; cat /proc/swaps 2>/dev/null",
+    },
     // Quiet on purpose, unlike most of this table. The status function no
     // longer discards stderr — a command that could not run says so in its own
     // segment, and the page prints that where the reading would be (see
@@ -144,8 +165,14 @@ pub const LINUX: &[CommandSpec] = &[
     // too — unlike `hostname`, which OpenWrt leaves out). `grep` rather than
     // `cat`: it fails on a blank file as well as a missing one, and ends its
     // output with a newline the file may lack (see `script::split_marker`).
-    CommandSpec { key: HOST, cmd: "grep '[^[:space:]]' /etc/hostname 2>/dev/null || uname -n" },
-    CommandSpec { key: DISKIO, cmd: "cat /proc/diskstats" },
+    CommandSpec {
+        key: HOST,
+        cmd: "grep '[^[:space:]]' /etc/hostname 2>/dev/null || uname -n",
+    },
+    CommandSpec {
+        key: DISKIO,
+        cmd: "cat /proc/diskstats",
+    },
     CommandSpec {
         key: BATTERY,
         // Quiet for the same reason as the thermal zones above: a server has
@@ -176,7 +203,10 @@ pub const LINUX: &[CommandSpec] = &[
         // retain the same command ordering.
         cmd: ":",
     },
-    CommandSpec { key: SENSORS, cmd: "sensors" },
+    CommandSpec {
+        key: SENSORS,
+        cmd: "sensors",
+    },
     CommandSpec {
         key: DISK_SMART,
         // Most distros restrict raw ATA/NVMe ioctls to root, and this runs
@@ -224,10 +254,22 @@ pub const LINUX: &[CommandSpec] = &[
 
 /// BSD/macOS(App `BSDStatusCmdType`)
 pub const BSD: &[CommandSpec] = &[
-    CommandSpec { key: ECHO, cmd: "echo __bsd" },
-    CommandSpec { key: TIME, cmd: "date +%s" },
-    CommandSpec { key: NET, cmd: "netstat -ibn" },
-    CommandSpec { key: SYS, cmd: "uname -or" },
+    CommandSpec {
+        key: ECHO,
+        cmd: "echo __bsd",
+    },
+    CommandSpec {
+        key: TIME,
+        cmd: "date +%s",
+    },
+    CommandSpec {
+        key: NET,
+        cmd: "netstat -ibn",
+    },
+    CommandSpec {
+        key: SYS,
+        cmd: "uname -or",
+    },
     // `-l` (single-shot sample count) is macOS-only; FreeBSD's top has no
     // such flag and instead needs `-b -d 1 -P` for a one-shot per-core batch
     // read. One SystemType::Bsd manifest entry must work on either real OS,
@@ -240,7 +282,10 @@ pub const BSD: &[CommandSpec] = &[
         key: CPU,
         cmd: r#"if [ "$(uname)" = "Darwin" ]; then top -l 1 | grep "CPU usage"; sysctl -n hw.ncpu; else top -b -d 1 -P | grep "^CPU"; fi"#,
     },
-    CommandSpec { key: UPTIME, cmd: "uptime" },
+    CommandSpec {
+        key: UPTIME,
+        cmd: "uptime",
+    },
     // `mount` after a marker, for the filesystem type `df` does not print: it
     // is what tells the volumes of one APFS container, which all report the
     // container's numbers, from partitions that merely match (see
@@ -257,7 +302,10 @@ pub const BSD: &[CommandSpec] = &[
         key: MEM,
         cmd: r#"if [ "$(uname)" = "Darwin" ]; then top -l 1 | grep PhysMem; vm_stat; else top -b -d 1 | grep "^Mem:"; fi"#,
     },
-    CommandSpec { key: HOST, cmd: "hostname" },
+    CommandSpec {
+        key: HOST,
+        cmd: "hostname",
+    },
     CommandSpec {
         key: DISK_SMART,
         // `diskutil list` labels each device's role; only "internal,
@@ -282,7 +330,10 @@ pub const BSD: &[CommandSpec] = &[
     // No `ip` here: iproute2 is Linux-only, and `ifconfig` is the one command
     // both Darwin and FreeBSD have. Its output carries netmasks and MAC
     // addresses too, which the parser is written to discard.
-    CommandSpec { key: IP, cmd: "ifconfig 2>/dev/null" },
+    CommandSpec {
+        key: IP,
+        cmd: "ifconfig 2>/dev/null",
+    },
 ];
 
 pub fn commands(system: crate::SystemType) -> &'static [CommandSpec] {

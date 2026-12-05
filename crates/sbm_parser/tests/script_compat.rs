@@ -55,7 +55,11 @@ fn custom_cmd_installer_keeps_an_interrupted_installs_backup() {
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::write(bin.join("base64"), "#!/bin/sh\nexit 1\n").unwrap();
-    Command::new("chmod").arg("+x").arg(bin.join("base64")).status().unwrap();
+    Command::new("chmod")
+        .arg("+x")
+        .arg(bin.join("base64"))
+        .status()
+        .unwrap();
 
     let install = script::install_custom_cmds_script(
         SystemType::Linux,
@@ -64,12 +68,22 @@ fn custom_cmd_installer_keeps_an_interrupted_installs_backup() {
     let status = Command::new("sh")
         .args(["-c", &install])
         .env("HOME", &home)
-        .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()))
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                bin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
         .status()
         .unwrap();
 
     assert!(!status.success());
-    assert!(dir.join(&kept).is_file(), "the earlier set is back in place");
+    assert!(
+        dir.join(&kept).is_file(),
+        "the earlier set is back in place"
+    );
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -87,12 +101,23 @@ fn custom_cmd_listing_fails_when_base64_does() {
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::write(bin.join("base64"), "#!/bin/sh\nexit 127\n").unwrap();
-    Command::new("chmod").arg("+x").arg(bin.join("base64")).status().unwrap();
+    Command::new("chmod")
+        .arg("+x")
+        .arg(bin.join("base64"))
+        .status()
+        .unwrap();
 
     let out = Command::new("sh")
         .args(["-c", &script::read_custom_cmds_script(SystemType::Linux)])
         .env("HOME", &home)
-        .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()))
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                bin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
         .output()
         .unwrap();
     let _ = std::fs::remove_dir_all(&home);
@@ -113,7 +138,11 @@ fn custom_cmd_listing_reads_a_real_directory() {
     let dir = home.join(".config/server_box/custom_cmds");
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(script::custom_cmd_file_name(100, "up")), "uptime\necho hi").unwrap();
+    std::fs::write(
+        dir.join(script::custom_cmd_file_name(100, "up")),
+        "uptime\necho hi",
+    )
+    .unwrap();
 
     let out = Command::new("sh")
         .args(["-c", &script::read_custom_cmds_script(SystemType::Linux)])
@@ -227,7 +256,10 @@ fn custom_cmd_listing_tells_missing_from_unreadable() {
     );
     // Cut off after the start marker.
     assert_eq!(
-        script::parse_custom_cmds_listing(&format!("{}\n00100_eA ZWNobw==\n", script::CUSTOM_CMD_DIR_MARKER)),
+        script::parse_custom_cmds_listing(&format!(
+            "{}\n00100_eA ZWNobw==\n",
+            script::CUSTOM_CMD_DIR_MARKER
+        )),
         None,
     );
 }
@@ -743,9 +775,17 @@ fn e2e_unix_process_table_has_identity_and_load() {
             .position(|h| *h == name)
             .unwrap_or_else(|| panic!("no {name} in {header:?}"))
     };
-    let (pid, ppid, start_id, command) =
-        (column("PID"), column("PPID"), column("START_ID"), column("COMMAND"));
-    assert_eq!(command, header.len() - 1, "COMMAND must be last: {header:?}");
+    let (pid, ppid, start_id, command) = (
+        column("PID"),
+        column("PPID"),
+        column("START_ID"),
+        column("COMMAND"),
+    );
+    assert_eq!(
+        command,
+        header.len() - 1,
+        "COMMAND must be last: {header:?}"
+    );
     column("ELAPSED");
 
     let rows: Vec<Vec<&str>> = lines.map(|l| l.split_whitespace().collect()).collect();

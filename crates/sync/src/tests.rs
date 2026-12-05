@@ -36,7 +36,11 @@ struct MemHost {
 
 impl MemHost {
     fn new(device: u64) -> Arc<Self> {
-        Arc::new(Self { device, clock: Mutex::new(Clock::new(device)), s: Mutex::new(HostState::default()) })
+        Arc::new(Self {
+            device,
+            clock: Mutex::new(Clock::new(device)),
+            s: Mutex::new(HostState::default()),
+        })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HostState> {
@@ -50,11 +54,18 @@ impl MemHost {
     }
 
     fn value(&self, c: &str, id: &str) -> Option<Value> {
-        self.lock().records.get(&(c.to_string(), id.to_string())).and_then(|(_, d)| d.clone())
+        self.lock()
+            .records
+            .get(&(c.to_string(), id.to_string()))
+            .and_then(|(_, d)| d.clone())
     }
 
     fn values(&self) -> BTreeMap<(String, String), Value> {
-        self.lock().records.iter().filter_map(|(k, (_, d))| Some((k.clone(), d.clone()?))).collect()
+        self.lock()
+            .records
+            .iter()
+            .filter_map(|(k, (_, d))| Some((k.clone(), d.clone()?)))
+            .collect()
     }
 }
 
@@ -68,13 +79,27 @@ impl Host for MemHost {
     }
 
     async fn all(&self) -> Result<Vec<Stamped>> {
-        let mut all: Vec<_> = self.lock().records.iter().map(|((c, id), (h, _))| Stamped { c: c.clone(), id: id.clone(), h: *h }).collect();
+        let mut all: Vec<_> = self
+            .lock()
+            .records
+            .iter()
+            .map(|((c, id), (h, _))| Stamped {
+                c: c.clone(),
+                id: id.clone(),
+                h: *h,
+            })
+            .collect();
         all.sort_by_key(|r| r.h);
         Ok(all)
     }
 
     async fn pending(&self, after: Option<Hlc>) -> Result<Vec<Stamped>> {
-        Ok(self.all().await?.into_iter().filter(|r| r.h.device == self.device && after.is_none_or(|a| r.h > a)).collect())
+        Ok(self
+            .all()
+            .await?
+            .into_iter()
+            .filter(|r| r.h.device == self.device && after.is_none_or(|a| r.h > a))
+            .collect())
     }
 
     async fn read(&self, ids: Vec<(String, String)>) -> Result<Vec<Read>> {
@@ -95,8 +120,19 @@ impl Host for MemHost {
 
     async fn apply(&self, ops: Vec<Op>) -> Result<Vec<Op>> {
         let mut s = self.lock();
-        let (ops, unkept): (Vec<Op>, Vec<Op>) = ops.into_iter().partition(|op| !s.unkept.contains(&op.c));
-        let won: Vec<Op> = crate::winners(|c, id| s.records.get(&(c.to_string(), id.to_string())).map(|(h, _)| *h), &ops).into_iter().cloned().collect();
+        let (ops, unkept): (Vec<Op>, Vec<Op>) =
+            ops.into_iter().partition(|op| !s.unkept.contains(&op.c));
+        let won: Vec<Op> = crate::winners(
+            |c, id| {
+                s.records
+                    .get(&(c.to_string(), id.to_string()))
+                    .map(|(h, _)| *h)
+            },
+            &ops,
+        )
+        .into_iter()
+        .cloned()
+        .collect();
         for op in won {
             self.clock.lock().unwrap().observe(op.h);
             s.records.insert((op.c, op.id), (op.h, op.d));
@@ -119,7 +155,13 @@ impl Host for MemHost {
     }
 
     async fn state_prefixed(&self, prefix: String) -> Result<Vec<(String, String)>> {
-        Ok(self.lock().state.iter().filter(|(k, _)| k.starts_with(&prefix)).map(|(k, v)| (k.clone(), v.clone())).collect())
+        Ok(self
+            .lock()
+            .state
+            .iter()
+            .filter(|(k, _)| k.starts_with(&prefix))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect())
     }
 
     async fn set_state(&self, values: Vec<(String, Option<String>)>) -> Result<()> {
@@ -134,7 +176,9 @@ impl Host for MemHost {
     }
 
     async fn clear_state(&self, prefix: String, keep: Vec<String>) -> Result<()> {
-        self.lock().state.retain(|k, _| !k.starts_with(&prefix) || keep.contains(k));
+        self.lock()
+            .state
+            .retain(|k, _| !k.starts_with(&prefix) || keep.contains(k));
         Ok(())
     }
 
@@ -150,7 +194,13 @@ impl Host for MemHost {
     }
 
     async fn passed(&self, engine: String) -> Result<Vec<Op>> {
-        Ok(self.lock().passed.iter().filter(|((e, _, _), _)| *e == engine).map(|(_, op)| op.clone()).collect())
+        Ok(self
+            .lock()
+            .passed
+            .iter()
+            .filter(|((e, _, _), _)| *e == engine)
+            .map(|(_, op)| op.clone())
+            .collect())
     }
 
     async fn forget_passed(&self, engine: String) -> Result<()> {
@@ -188,7 +238,15 @@ struct MemLog {
 
 impl MemLog {
     fn new() -> Arc<Self> {
-        Arc::new(Self { s: Mutex::new(LogState { log: "log-1".into(), compact_after: 1000, ..Default::default() }), lose_answer: AtomicBool::new(false), page: 3 })
+        Arc::new(Self {
+            s: Mutex::new(LogState {
+                log: "log-1".into(),
+                compact_after: 1000,
+                ..Default::default()
+            }),
+            lose_answer: AtomicBool::new(false),
+            page: 3,
+        })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, LogState> {
@@ -219,7 +277,16 @@ impl BlobStore for MemLog {
     }
 
     async fn blobs(&self, prefix: String) -> Result<Vec<Listed>> {
-        Ok(self.lock().blobs.iter().filter(|(n, _)| n.starts_with(&prefix)).map(|(n, (_, at))| Listed { name: n.clone(), at: Some(*at) }).collect())
+        Ok(self
+            .lock()
+            .blobs
+            .iter()
+            .filter(|(n, _)| n.starts_with(&prefix))
+            .map(|(n, (_, at))| Listed {
+                name: n.clone(),
+                at: Some(*at),
+            })
+            .collect())
     }
 
     async fn delete_blob(&self, name: String) -> Result<()> {
@@ -232,17 +299,29 @@ impl LogTransport for MemLog {
     async fn append(&self, key: String, body: Vec<u8>) -> Result<Appended> {
         let mut s = self.lock();
         if let Some(&(seq, _, _)) = s.batches.iter().find(|(_, k, _)| *k == key) {
-            return Ok(Appended { log: s.log.clone(), seq, compact: false });
+            return Ok(Appended {
+                log: s.log.clone(),
+                seq,
+                compact: false,
+            });
         }
         let covered = s.snapshot.as_ref().map_or(0, |(seq, _)| *seq);
-        let live = s.batches.iter().filter(|(seq, _, _)| *seq > covered).count();
+        let live = s
+            .batches
+            .iter()
+            .filter(|(seq, _, _)| *seq > covered)
+            .count();
         if s.full_after.is_some_and(|n| live >= n) {
             return Err(Error::LogFull);
         }
         let seq = Self::head(&s) + 1;
         s.batches.push((seq, key, body));
         let compact = live + 1 >= s.compact_after;
-        let answer = Appended { log: s.log.clone(), seq, compact };
+        let answer = Appended {
+            log: s.log.clone(),
+            seq,
+            compact,
+        };
         drop(s);
         if self.lose_answer.swap(false, Ordering::SeqCst) {
             return Err(Error::Remote("no answer".into()));
@@ -253,11 +332,25 @@ impl LogTransport for MemLog {
     async fn read(&self, after: i64, log: Option<String>) -> Result<Page> {
         let s = self.lock();
         if log.as_ref().is_some_and(|l| *l != s.log) || after < s.dropped {
-            return Ok(Page::Compacted { log: Some(s.log.clone()) });
+            return Ok(Page::Compacted {
+                log: Some(s.log.clone()),
+            });
         }
-        let next: Vec<_> = s.batches.iter().filter(|(seq, _, _)| *seq > after).collect();
+        let next: Vec<_> = s
+            .batches
+            .iter()
+            .filter(|(seq, _, _)| *seq > after)
+            .collect();
         let more = next.len() > self.page;
-        Ok(Page::Batches { log: Some(s.log.clone()), batches: next.into_iter().take(self.page).map(|(seq, _, b)| (*seq, b.clone())).collect(), more })
+        Ok(Page::Batches {
+            log: Some(s.log.clone()),
+            batches: next
+                .into_iter()
+                .take(self.page)
+                .map(|(seq, _, b)| (*seq, b.clone()))
+                .collect(),
+            more,
+        })
     }
 
     async fn put_snapshot(&self, seq: i64, body: Vec<u8>) -> Result<bool> {
@@ -271,7 +364,11 @@ impl LogTransport for MemLog {
 
     async fn snapshot(&self) -> Result<Option<SnapshotBody>> {
         let s = self.lock();
-        Ok(s.snapshot.as_ref().map(|(seq, body)| SnapshotBody { log: s.log.clone(), seq: *seq, body: body.clone() }))
+        Ok(s.snapshot.as_ref().map(|(seq, body)| SnapshotBody {
+            log: s.log.clone(),
+            seq: *seq,
+            body: body.clone(),
+        }))
     }
 }
 
@@ -295,11 +392,26 @@ impl BlobStore for MemFiles {
     }
 
     async fn get_blob(&self, name: String) -> Result<Option<Vec<u8>>> {
-        Ok(self.files.lock().unwrap().get(&name).map(|(b, _)| b.clone()))
+        Ok(self
+            .files
+            .lock()
+            .unwrap()
+            .get(&name)
+            .map(|(b, _)| b.clone()))
     }
 
     async fn blobs(&self, prefix: String) -> Result<Vec<Listed>> {
-        Ok(self.files.lock().unwrap().iter().filter(|(n, _)| n.starts_with(&prefix)).map(|(n, (_, at))| Listed { name: n.clone(), at: Some(*at) }).collect())
+        Ok(self
+            .files
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(n, _)| n.starts_with(&prefix))
+            .map(|(n, (_, at))| Listed {
+                name: n.clone(),
+                at: Some(*at),
+            })
+            .collect())
     }
 
     async fn delete_blob(&self, name: String) -> Result<()> {
@@ -337,7 +449,11 @@ impl KeyFile for KeyFileOf {
         Box::pin(async { Ok(self.0.file.lock().unwrap().clone()) })
     }
 
-    fn write(&self, body: Vec<u8>, if_version: Option<String>) -> BoxFuture<'_, Result<Option<String>>> {
+    fn write(
+        &self,
+        body: Vec<u8>,
+        if_version: Option<String>,
+    ) -> BoxFuture<'_, Result<Option<String>>> {
         Box::pin(async move {
             let mut file = self.0.file.lock().unwrap();
             if file.as_ref().map(|(_, v)| v.clone()) != if_version {
@@ -421,19 +537,41 @@ static NEXT_DEVICE: AtomicU64 = AtomicU64::new(1);
 impl Device {
     fn new(password: &str) -> Self {
         let secrets = MemSecrets::with(password);
-        Self { host: MemHost::new(NEXT_DEVICE.fetch_add(1, Ordering::SeqCst)), secrets: secrets.clone(), ring: KeyRing::new(secrets, "Test sync key") }
+        Self {
+            host: MemHost::new(NEXT_DEVICE.fetch_add(1, Ordering::SeqCst)),
+            secrets: secrets.clone(),
+            ring: KeyRing::new(secrets, "Test sync key"),
+        }
     }
 
     async fn key(&self, file: &Arc<MemKeyFile>) -> Result<Arc<SyncKey>> {
-        self.ring.of(Arc::new(KeyFileOf(file.clone(), "account".into())), true).await
+        self.ring
+            .of(Arc::new(KeyFileOf(file.clone(), "account".into())), true)
+            .await
     }
 
-    async fn log(&self, log: &Arc<MemLog>, file: &Arc<MemKeyFile>) -> LogSync<MemHost, MemLog, SyncKey> {
-        LogSync::new(self.host.clone(), log.clone(), self.key(file).await.unwrap())
+    async fn log(
+        &self,
+        log: &Arc<MemLog>,
+        file: &Arc<MemKeyFile>,
+    ) -> LogSync<MemHost, MemLog, SyncKey> {
+        LogSync::new(
+            self.host.clone(),
+            log.clone(),
+            self.key(file).await.unwrap(),
+        )
     }
 
-    async fn segments(&self, files: &Arc<MemFiles>, file: &Arc<MemKeyFile>) -> SegmentSync<MemHost, MemFiles, SyncKey> {
-        SegmentSync::new(self.host.clone(), files.clone(), self.key(file).await.unwrap())
+    async fn segments(
+        &self,
+        files: &Arc<MemFiles>,
+        file: &Arc<MemKeyFile>,
+    ) -> SegmentSync<MemHost, MemFiles, SyncKey> {
+        SegmentSync::new(
+            self.host.clone(),
+            files.clone(),
+            self.key(file).await.unwrap(),
+        )
     }
 }
 
@@ -514,7 +652,11 @@ async fn many_records_split_into_batches_under_the_limit() {
     a.log(&log, &file).await.sync().await.unwrap();
     let batches = log.lock().batches.clone();
     assert!(batches.len() > 1);
-    assert!(batches.iter().all(|(_, _, b)| b.len() <= crate::engine::BATCH_MAX));
+    assert!(
+        batches
+            .iter()
+            .all(|(_, _, b)| b.len() <= crate::engine::BATCH_MAX)
+    );
     b.log(&log, &file).await.sync().await.unwrap();
     assert_eq!(a.host.values(), b.host.values());
 }
@@ -575,7 +717,9 @@ async fn a_newer_batch_stops_the_read_but_not_the_send() {
     la.sync().await.unwrap();
     // A build after this one's.
     let newer = crate::engine::gzip(br#"{"v":3,"ops":[]}"#).unwrap();
-    log.append("k".repeat(16), key.seal(&newer).unwrap()).await.unwrap();
+    log.append("k".repeat(16), key.seal(&newer).unwrap())
+        .await
+        .unwrap();
     let lb = b.log(&log, &file).await;
     b.host.edit("k", "x", Some(json!(1)));
     assert!(matches!(lb.sync().await, Err(Error::TooNew(_))));
@@ -589,12 +733,20 @@ async fn an_unreadable_batch_is_passed_over() {
     let (log, file) = (MemLog::new(), Arc::new(MemKeyFile::default()));
     let (a, b) = (Device::new("pw"), Device::new("pw"));
     let la = a.log(&log, &file).await;
-    log.append("j".repeat(16), b"not age".to_vec()).await.unwrap();
+    log.append("j".repeat(16), b"not age".to_vec())
+        .await
+        .unwrap();
     a.host.edit("k", "x", Some(json!(1)));
     la.sync().await.unwrap();
     b.log(&log, &file).await.sync().await.unwrap();
     assert_eq!(b.host.value("k", "x"), Some(json!(1)));
-    assert!(b.host.lock().warnings.iter().any(|w| w.contains("unreadable batch 1")));
+    assert!(
+        b.host
+            .lock()
+            .warnings
+            .iter()
+            .any(|w| w.contains("unreadable batch 1"))
+    );
 }
 
 #[tokio::test]
@@ -675,26 +827,48 @@ async fn a_rotated_key_reaches_a_device_that_holds_only_it() {
 #[tokio::test]
 async fn another_account_is_read_anew() {
     let host = MemHost::new(99);
-    host.set_state(vec![("log.cursor".into(), Some("5".into()))]).await.unwrap();
-    LogSync::<MemHost, MemLog, SyncKey>::bind(&host, "a").await.unwrap();
-    assert_eq!(host.state(vec!["log.cursor".into()]).await.unwrap(), vec![None]);
-    host.set_state(vec![("log.cursor".into(), Some("5".into()))]).await.unwrap();
-    LogSync::<MemHost, MemLog, SyncKey>::bind(&host, "a").await.unwrap();
-    assert_eq!(host.state(vec!["log.cursor".into()]).await.unwrap(), vec![Some("5".into())]);
+    host.set_state(vec![("log.cursor".into(), Some("5".into()))])
+        .await
+        .unwrap();
+    LogSync::<MemHost, MemLog, SyncKey>::bind(&host, "a")
+        .await
+        .unwrap();
+    assert_eq!(
+        host.state(vec!["log.cursor".into()]).await.unwrap(),
+        vec![None]
+    );
+    host.set_state(vec![("log.cursor".into(), Some("5".into()))])
+        .await
+        .unwrap();
+    LogSync::<MemHost, MemLog, SyncKey>::bind(&host, "a")
+        .await
+        .unwrap();
+    assert_eq!(
+        host.state(vec!["log.cursor".into()]).await.unwrap(),
+        vec![Some("5".into())]
+    );
 }
 
 // The segments.
 
 #[tokio::test]
 async fn devices_converge_on_segments() {
-    let (files, file) = (Arc::new(MemFiles::default()), Arc::new(MemKeyFile::default()));
+    let (files, file) = (
+        Arc::new(MemFiles::default()),
+        Arc::new(MemKeyFile::default()),
+    );
     let (a, b) = (Device::new("pw"), Device::new("pw"));
     for d in [&a, &b] {
-        SegmentSync::<MemHost, MemFiles, SyncKey>::bind(&*d.host, "dav").await.unwrap();
+        SegmentSync::<MemHost, MemFiles, SyncKey>::bind(&*d.host, "dav")
+            .await
+            .unwrap();
     }
     a.host.edit("k", "a", Some(json!(1)));
     b.host.edit("k", "b", Some(json!(2)));
-    let (sa, sb) = (a.segments(&files, &file).await, b.segments(&files, &file).await);
+    let (sa, sb) = (
+        a.segments(&files, &file).await,
+        b.segments(&files, &file).await,
+    );
     sa.sync().await.unwrap();
     sb.sync().await.unwrap();
     sa.sync().await.unwrap();
@@ -704,9 +878,14 @@ async fn devices_converge_on_segments() {
 
 #[tokio::test]
 async fn a_gap_is_read_from_a_snapshot_and_covered_segments_go() {
-    let (files, file) = (Arc::new(MemFiles::default()), Arc::new(MemKeyFile::default()));
+    let (files, file) = (
+        Arc::new(MemFiles::default()),
+        Arc::new(MemKeyFile::default()),
+    );
     let a = Device::new("pw");
-    SegmentSync::<MemHost, MemFiles, SyncKey>::bind(&*a.host, "dav").await.unwrap();
+    SegmentSync::<MemHost, MemFiles, SyncKey>::bind(&*a.host, "dav")
+        .await
+        .unwrap();
     let sa = a.segments(&files, &file).await;
     for i in 0..(crate::segment::COMPACT_EVERY + 2) {
         a.host.edit("k", &format!("r{i}"), Some(json!(i)));
@@ -718,23 +897,34 @@ async fn a_gap_is_read_from_a_snapshot_and_covered_segments_go() {
     let first = format!("seg-{mine}-1.age");
     files.delete_blob(first).await.unwrap();
     let b = Device::new("pw");
-    SegmentSync::<MemHost, MemFiles, SyncKey>::bind(&*b.host, "dav").await.unwrap();
+    SegmentSync::<MemHost, MemFiles, SyncKey>::bind(&*b.host, "dav")
+        .await
+        .unwrap();
     b.segments(&files, &file).await.sync().await.unwrap();
     assert_eq!(a.host.values(), b.host.values());
 }
 
 #[tokio::test]
 async fn a_blob_that_has_not_arrived_is_waited_for() {
-    let (files, file) = (Arc::new(MemFiles::default()), Arc::new(MemKeyFile::default()));
+    let (files, file) = (
+        Arc::new(MemFiles::default()),
+        Arc::new(MemKeyFile::default()),
+    );
     let (a, b) = (Device::new("pw"), Device::new("pw"));
     for d in [&a, &b] {
-        SegmentSync::<MemHost, MemFiles, SyncKey>::bind(&*d.host, "dav").await.unwrap();
+        SegmentSync::<MemHost, MemFiles, SyncKey>::bind(&*d.host, "dav")
+            .await
+            .unwrap();
     }
     let big = "y".repeat(200 << 10);
     a.host.edit("font", "f1", Some(json!(big)));
     a.segments(&files, &file).await.sync().await.unwrap();
     // The folder has the segment, not yet the blob it names.
-    let blob = files.names().into_iter().find(|n| n.starts_with("op-")).unwrap();
+    let blob = files
+        .names()
+        .into_iter()
+        .find(|n| n.starts_with("op-"))
+        .unwrap();
     let held = files.files.lock().unwrap().remove(&blob).unwrap();
     let sb = b.segments(&files, &file).await;
     sb.sync().await.unwrap();
@@ -746,13 +936,19 @@ async fn a_blob_that_has_not_arrived_is_waited_for() {
 
 #[tokio::test]
 async fn a_blob_its_device_removed_is_not_waited_for() {
-    let (files, file) = (Arc::new(MemFiles::default()), Arc::new(MemKeyFile::default()));
+    let (files, file) = (
+        Arc::new(MemFiles::default()),
+        Arc::new(MemKeyFile::default()),
+    );
     let (a, b) = (Device::new("pw"), Device::new("pw"));
     for d in [&a, &b] {
-        SegmentSync::<MemHost, MemFiles, SyncKey>::bind(&*d.host, "dav").await.unwrap();
+        SegmentSync::<MemHost, MemFiles, SyncKey>::bind(&*d.host, "dav")
+            .await
+            .unwrap();
     }
     let sa = a.segments(&files, &file).await;
-    a.host.edit("font", "f1", Some(json!("x".repeat(200 << 10))));
+    a.host
+        .edit("font", "f1", Some(json!("x".repeat(200 << 10))));
     sa.sync().await.unwrap();
     // Replaced, and a's snapshot written past it: the old blob goes.
     a.host.edit("font", "f1", Some(json!("new")));
@@ -760,7 +956,11 @@ async fn a_blob_its_device_removed_is_not_waited_for() {
         a.host.edit("k", &format!("r{i}"), Some(json!(i)));
         sa.sync().await.unwrap();
     }
-    let blob = files.names().into_iter().find(|n| n.starts_with("op-")).unwrap();
+    let blob = files
+        .names()
+        .into_iter()
+        .find(|n| n.starts_with("op-"))
+        .unwrap();
     files.delete_blob(blob).await.unwrap();
     b.segments(&files, &file).await.sync().await.unwrap();
     assert_eq!(b.host.value("font", "f1"), Some(json!("new")));
@@ -778,8 +978,14 @@ async fn the_key_opens_on_another_device_with_the_password() {
     assert_eq!(kb.open(&ka.seal(b"hi").unwrap()).unwrap(), b"hi");
     let (sealed, _) = file.file.lock().unwrap().clone().unwrap();
     assert!(String::from_utf8_lossy(&sealed).starts_with("-----BEGIN AGE ENCRYPTED FILE-----"));
-    let plain = crate::key::open_with_password(&sealed, "pw").unwrap().unwrap();
-    assert!(String::from_utf8(plain).unwrap().starts_with("# Test sync key, epoch 0\nAGE-SECRET-KEY-1"));
+    let plain = crate::key::open_with_password(&sealed, "pw")
+        .unwrap()
+        .unwrap();
+    assert!(
+        String::from_utf8(plain)
+            .unwrap()
+            .starts_with("# Test sync key, epoch 0\nAGE-SECRET-KEY-1")
+    );
 }
 
 #[tokio::test]
@@ -787,7 +993,10 @@ async fn another_password_syncs_nothing() {
     let file = Arc::new(MemKeyFile::default());
     let (a, b) = (Device::new("pw"), Device::new("other"));
     a.key(&file).await.unwrap();
-    assert!(matches!(b.key(&file).await, Err(Error::PasswordMismatch(_))));
+    assert!(matches!(
+        b.key(&file).await,
+        Err(Error::PasswordMismatch(_))
+    ));
     assert!(b.ring.mismatch().borrow().contains("account"));
 }
 
@@ -801,11 +1010,23 @@ async fn a_changed_password_seals_the_file_again() {
     *a.secrets.password.lock().unwrap() = Some("new".into());
     ka.check(true, true).await.unwrap();
     let (sealed, _) = file.file.lock().unwrap().clone().unwrap();
-    let plain = String::from_utf8(crate::key::open_with_password(&sealed, "new").unwrap().unwrap()).unwrap();
+    let plain = String::from_utf8(
+        crate::key::open_with_password(&sealed, "new")
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
     assert!(plain.starts_with("# Test sync key, epoch 1\n"));
     // b, still on the old one, is told; with the new one it opens the same key.
-    let kb = b.ring.of(Arc::new(KeyFileOf(file.clone(), "account".into())), true).await.unwrap();
-    assert!(matches!(kb.check(true, true).await, Err(Error::PasswordMismatch(_))));
+    let kb = b
+        .ring
+        .of(Arc::new(KeyFileOf(file.clone(), "account".into())), true)
+        .await
+        .unwrap();
+    assert!(matches!(
+        kb.check(true, true).await,
+        Err(Error::PasswordMismatch(_))
+    ));
     *b.secrets.password.lock().unwrap() = Some("new".into());
     kb.check(true, true).await.unwrap();
     assert_eq!(kb.open(&ka.seal(b"x").unwrap()).unwrap(), b"x");
@@ -820,10 +1041,18 @@ async fn keys_made_at_once_on_an_unordered_store_are_merged() {
     let sealed_by_a = ka.seal(b"from a").unwrap();
     // b made its own elsewhere first.
     let other = Arc::new(MemKeyFile::default());
-    let kb = b.ring.of(Arc::new(KeyFileOf(other, "account".into())), true).await.unwrap();
+    let kb = b
+        .ring
+        .of(Arc::new(KeyFileOf(other, "account".into())), true)
+        .await
+        .unwrap();
     let sealed_by_b = kb.seal(b"from b").unwrap();
     // Then b meets a's file: it puts its key in beside a's.
-    let kb = b.ring.of(Arc::new(KeyFileOf(file.clone(), "account".into())), true).await.unwrap();
+    let kb = b
+        .ring
+        .of(Arc::new(KeyFileOf(file.clone(), "account".into())), true)
+        .await
+        .unwrap();
     kb.check(true, true).await.unwrap();
     assert_eq!(kb.open(&sealed_by_a).unwrap(), b"from a");
     assert!(ka.refresh().await.unwrap());
@@ -832,22 +1061,45 @@ async fn keys_made_at_once_on_an_unordered_store_are_merged() {
 
 #[tokio::test]
 async fn none_is_made_where_one_may_only_not_have_arrived() {
-    let file = Arc::new(MemKeyFile { unordered: true, ..Default::default() });
+    let file = Arc::new(MemKeyFile {
+        unordered: true,
+        ..Default::default()
+    });
     let a = Device::new("pw");
     assert!(matches!(a.key(&file).await, Err(Error::KeyNotHere(_))));
 }
 
 #[test]
 fn a_key_sealed_file_is_told_from_a_password_sealed_one() {
-    assert!(crate::key::sealed_to_key(b"age-encryption.org/v1\n-> X25519 abc"));
-    assert!(!crate::key::sealed_to_key(b"age-encryption.org/v1\n-> scrypt abc"));
+    assert!(crate::key::sealed_to_key(
+        b"age-encryption.org/v1\n-> X25519 abc"
+    ));
+    assert!(!crate::key::sealed_to_key(
+        b"age-encryption.org/v1\n-> scrypt abc"
+    ));
 }
 
 #[test]
 fn a_batch_reads_back_and_a_bad_one_is_unreadable() {
-    let ops = vec![Op { c: "k".into(), id: "x".into(), h: Hlc { ms: 1, counter: 0, device: 2 }, d: Some(json!({"a": [1, 2]})) }];
-    let (back, _) = crate::engine::parse(&crate::engine::encode(&ops, Default::default()).unwrap()).unwrap();
+    let ops = vec![Op {
+        c: "k".into(),
+        id: "x".into(),
+        h: Hlc {
+            ms: 1,
+            counter: 0,
+            device: 2,
+        },
+        d: Some(json!({"a": [1, 2]})),
+    }];
+    let (back, _) =
+        crate::engine::parse(&crate::engine::encode(&ops, Default::default()).unwrap()).unwrap();
     assert_eq!(back, ops);
-    assert!(matches!(crate::engine::parse(&crate::engine::gzip(br#"{"v":0,"ops":[]}"#).unwrap()), Err(Error::Unreadable(_))));
-    assert!(matches!(crate::engine::parse(b"plain"), Err(Error::Unreadable(_))));
+    assert!(matches!(
+        crate::engine::parse(&crate::engine::gzip(br#"{"v":0,"ops":[]}"#).unwrap()),
+        Err(Error::Unreadable(_))
+    ));
+    assert!(matches!(
+        crate::engine::parse(b"plain"),
+        Err(Error::Unreadable(_))
+    ));
 }

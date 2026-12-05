@@ -77,15 +77,33 @@ pub(crate) struct Core<H, B, S> {
 }
 
 impl<H: Host, B: BlobStore, S: Seal> Core<H, B, S> {
-    pub fn new(host: Arc<H>, blobs: Arc<B>, seal: Arc<S>, prefix: &'static str, naming: Naming) -> Self {
-        Self { host, blobs, seal, prefix, naming, too_new: watch::Sender::new(false), serial: Mutex::new(()), refreshed: AtomicBool::new(false) }
+    pub fn new(
+        host: Arc<H>,
+        blobs: Arc<B>,
+        seal: Arc<S>,
+        prefix: &'static str,
+        naming: Naming,
+    ) -> Self {
+        Self {
+            host,
+            blobs,
+            seal,
+            prefix,
+            naming,
+            too_new: watch::Sender::new(false),
+            serial: Mutex::new(()),
+            refreshed: AtomicBool::new(false),
+        }
     }
 
     /// One run at a time.
     pub async fn run(&self) -> Result<Run<'_>> {
         let serial = self.serial.lock().await;
         let not_carried = self.host.not_carried().await?;
-        Ok(Run { _serial: serial, not_carried })
+        Ok(Run {
+            _serial: serial,
+            not_carried,
+        })
     }
 
     pub fn begin_read(&self) {
@@ -115,7 +133,12 @@ impl<H: Host, B: BlobStore, S: Seal> Core<H, B, S> {
     // State.
 
     pub async fn get(&self, k: &str) -> Result<Option<String>> {
-        Ok(self.host.state(vec![format!("{}{k}", self.prefix)]).await?.pop().flatten())
+        Ok(self
+            .host
+            .state(vec![format!("{}{k}", self.prefix)])
+            .await?
+            .pop()
+            .flatten())
     }
 
     pub async fn get_int(&self, k: &str) -> Result<i64> {
@@ -127,7 +150,14 @@ impl<H: Host, B: BlobStore, S: Seal> Core<H, B, S> {
     }
 
     pub async fn put(&self, values: Vec<(&str, Option<String>)>) -> Result<()> {
-        self.host.set_state(values.into_iter().map(|(k, v)| (format!("{}{k}", self.prefix), v)).collect()).await
+        self.host
+            .set_state(
+                values
+                    .into_iter()
+                    .map(|(k, v)| (format!("{}{k}", self.prefix), v))
+                    .collect(),
+            )
+            .await
     }
 
     // Records as ops.
@@ -138,9 +168,16 @@ impl<H: Host, B: BlobStore, S: Seal> Core<H, B, S> {
         let mut sender = Sender::default();
         let mut ops = Vec::new();
         for chunk in records.chunks(READ_CHUNK) {
-            let read = self.host.read(chunk.iter().map(|r| (r.c.clone(), r.id.clone())).collect()).await?;
+            let read = self
+                .host
+                .read(chunk.iter().map(|r| (r.c.clone(), r.id.clone())).collect())
+                .await?;
             if read.len() != chunk.len() {
-                return Err(Error::Host(format!("read {} of {} records", read.len(), chunk.len())));
+                return Err(Error::Host(format!(
+                    "read {} of {} records",
+                    read.len(),
+                    chunk.len()
+                )));
             }
             for (r, d) in chunk.iter().zip(read) {
                 let d = match d {
@@ -149,7 +186,19 @@ impl<H: Host, B: BlobStore, S: Seal> Core<H, B, S> {
                     Read::Gone => None,
                     Read::Value(v) => Some(v),
                 };
-                ops.push(sender.send(self, Op { c: r.c.clone(), id: r.id.clone(), h: r.h, d }).await?);
+                ops.push(
+                    sender
+                        .send(
+                            self,
+                            Op {
+                                c: r.c.clone(),
+                                id: r.id.clone(),
+                                h: r.h,
+                                d,
+                            },
+                        )
+                        .await?,
+                );
             }
         }
         Ok((ops, true))
@@ -214,17 +263,29 @@ impl<H: Host, B: BlobStore, S: Seal> Core<H, B, S> {
                 if wait {
                     return Err(Error::Pending(name));
                 }
-                self.host.warn(format!("Sync passed over {}/{}: its blob is gone", op.c, op.id));
+                self.host.warn(format!(
+                    "Sync passed over {}/{}: its blob is gone",
+                    op.c, op.id
+                ));
                 continue;
             };
             let d = match self.open(&sealed).await {
-                Ok(plain) => gunzip(&plain).and_then(|json| serde_json::from_slice::<Value>(&json).map_err(|e| Error::Unreadable(e.to_string()))),
+                Ok(plain) => gunzip(&plain).and_then(|json| {
+                    serde_json::from_slice::<Value>(&json)
+                        .map_err(|e| Error::Unreadable(e.to_string()))
+                }),
                 Err(e @ Error::Unreadable(_)) => Err(e),
                 Err(e) => return Err(e),
             };
             match d {
-                Ok(d) => out.push(Op { d: (!d.is_null()).then_some(d), ..op }),
-                Err(e) => self.host.warn(format!("Sync passed over {}/{}: its blob is unreadable: {e}", op.c, op.id)),
+                Ok(d) => out.push(Op {
+                    d: (!d.is_null()).then_some(d),
+                    ..op
+                }),
+                Err(e) => self.host.warn(format!(
+                    "Sync passed over {}/{}: its blob is unreadable: {e}",
+                    op.c, op.id
+                )),
             }
         }
         Ok(out)
@@ -253,14 +314,21 @@ impl<H: Host, B: BlobStore, S: Seal> Core<H, B, S> {
     /// could not be read.
     pub async fn snapshot_ops(&self, run: &Run<'_>) -> Result<Option<Vec<Op>>> {
         self.host.stamp().await?;
-        let all: Vec<Stamped> = self.host.all().await?.into_iter().filter(|r| run.carries(&r.c)).collect();
+        let all: Vec<Stamped> = self
+            .host
+            .all()
+            .await?
+            .into_iter()
+            .filter(|r| run.carries(&r.c))
+            .collect();
         let (mut ops, complete) = self.ops_of(&all).await?;
         if !complete {
             return Ok(None);
         }
         // Kept for the others: what this device does not sync, and what it
         // does not keep (a newer build's collections).
-        let held: HashSet<(&str, &str)> = all.iter().map(|r| (r.c.as_str(), r.id.as_str())).collect();
+        let held: HashSet<(&str, &str)> =
+            all.iter().map(|r| (r.c.as_str(), r.id.as_str())).collect();
         let mut sender = Sender::default();
         for op in self.host.passed(self.prefix.to_string()).await? {
             if !run.carries(&op.c) || !held.contains(&(op.c.as_str(), op.id.as_str())) {
@@ -274,9 +342,16 @@ impl<H: Host, B: BlobStore, S: Seal> Core<H, B, S> {
     /// [received] (nothing here reads the batch), only the state. With
     /// [wait_for_blobs], nothing is written while a blob is not there yet
     /// ([Error::Pending]).
-    pub async fn apply(&self, run: &Run<'_>, received: Option<Vec<Op>>, state: Vec<(String, Option<String>)>, wait_for_blobs: bool) -> Result<()> {
+    pub async fn apply(
+        &self,
+        run: &Run<'_>,
+        received: Option<Vec<Op>>,
+        state: Vec<(String, Option<String>)>,
+        wait_for_blobs: bool,
+    ) -> Result<()> {
         if let Some(received) = received {
-            let (carried, passed): (Vec<Op>, Vec<Op>) = received.into_iter().partition(|op| run.carries(&op.c));
+            let (carried, passed): (Vec<Op>, Vec<Op>) =
+                received.into_iter().partition(|op| run.carries(&op.c));
             // Kept for the others: a snapshot written here carries them on,
             // as content, not a blob's name, so a key rotated here seals them
             // again.
@@ -288,7 +363,9 @@ impl<H: Host, B: BlobStore, S: Seal> Core<H, B, S> {
             if !ops.is_empty() {
                 let unkept = self.host.apply(ops).await?;
                 if !unkept.is_empty() {
-                    self.host.pass(self.prefix.to_string(), Self::newest(unkept)).await?;
+                    self.host
+                        .pass(self.prefix.to_string(), Self::newest(unkept))
+                        .await?;
                 }
             }
         }
@@ -310,7 +387,12 @@ impl<H: Host, B: BlobStore, S: Seal> Core<H, B, S> {
                 continue;
             }
             if ops.len() == 1 {
-                self.host.warn(format!("Sync left out {}/{}: {} bytes", ops[0].c, ops[0].id, body.len()));
+                self.host.warn(format!(
+                    "Sync left out {}/{}: {} bytes",
+                    ops[0].c,
+                    ops[0].id,
+                    body.len()
+                ));
                 continue;
             }
             let mut first = ops;
@@ -343,7 +425,8 @@ impl<H: Host, B: BlobStore, S: Seal> Core<H, B, S> {
         let plain = match self.open(sealed).await {
             Ok(plain) => plain,
             Err(Error::Unreadable(e)) => {
-                self.host.warn(format!("Sync skipped unreadable {what}: {e}"));
+                self.host
+                    .warn(format!("Sync skipped unreadable {what}: {e}"));
                 return Ok(None);
             }
             Err(e) => return Err(e),
@@ -358,7 +441,8 @@ impl<H: Host, B: BlobStore, S: Seal> Core<H, B, S> {
             Ok(parsed) => Ok(Some(parsed)),
             Err(e @ Error::TooNew(_)) => Err(e),
             Err(e) => {
-                self.host.warn(format!("Sync skipped unreadable {what}: {e}"));
+                self.host
+                    .warn(format!("Sync skipped unreadable {what}: {e}"));
                 Ok(None)
             }
         }
@@ -373,21 +457,37 @@ struct Sender {
 }
 
 impl Sender {
-    async fn send<H: Host, B: BlobStore, S: Seal>(&mut self, core: &Core<H, B, S>, op: Op) -> Result<Op> {
+    async fn send<H: Host, B: BlobStore, S: Seal>(
+        &mut self,
+        core: &Core<H, B, S>,
+        op: Op,
+    ) -> Result<Op> {
         let json = serde_json::to_vec(&op.d).map_err(|e| Error::Host(e.to_string()))?;
         if json.len() <= INLINE_MAX {
             return Ok(op);
         }
         let name = core.blob_name(op.h);
         if self.there.is_none() {
-            self.there = Some(core.blobs.blobs(BLOB_PREFIX.to_string()).await?.into_iter().map(|b| b.name).collect());
+            self.there = Some(
+                core.blobs
+                    .blobs(BLOB_PREFIX.to_string())
+                    .await?
+                    .into_iter()
+                    .map(|b| b.name)
+                    .collect(),
+            );
         }
         let there = self.there.as_mut().expect("listed");
         if !there.contains(&name) {
-            core.blobs.put_blob(name.clone(), core.seal.seal(&gzip(&json)?)?).await?;
+            core.blobs
+                .put_blob(name.clone(), core.seal.seal(&gzip(&json)?)?)
+                .await?;
             there.insert(name.clone());
         }
-        Ok(Op { d: Some(json!({ BLOB_KEY: name })), ..op })
+        Ok(Op {
+            d: Some(json!({ BLOB_KEY: name })),
+            ..op
+        })
     }
 }
 
@@ -395,7 +495,10 @@ impl Sender {
 pub fn encode(ops: &[Op], extra: Map<String, Value>) -> Result<Vec<u8>> {
     let mut doc = Map::new();
     doc.insert("v".into(), json!(VERSION));
-    doc.insert("ops".into(), serde_json::to_value(ops).map_err(|e| Error::Host(e.to_string()))?);
+    doc.insert(
+        "ops".into(),
+        serde_json::to_value(ops).map_err(|e| Error::Host(e.to_string()))?,
+    );
     doc.extend(extra);
     gzip(&serde_json::to_vec(&doc).map_err(|e| Error::Host(e.to_string()))?)
 }
@@ -403,7 +506,8 @@ pub fn encode(ops: &[Op], extra: Map<String, Value>) -> Result<Vec<u8>> {
 /// [plain]'s ops and the rest of it.
 pub fn parse(plain: &[u8]) -> Result<Parsed> {
     let json = gunzip(plain)?;
-    let mut doc: Map<String, Value> = serde_json::from_slice(&json).map_err(|e| Error::Unreadable(e.to_string()))?;
+    let mut doc: Map<String, Value> =
+        serde_json::from_slice(&json).map_err(|e| Error::Unreadable(e.to_string()))?;
     let version = doc.get("v").cloned().unwrap_or(Value::Null);
     match version.as_i64() {
         Some(v) if v > VERSION => return Err(Error::TooNew(version)),
@@ -417,12 +521,16 @@ pub fn parse(plain: &[u8]) -> Result<Parsed> {
 
 pub fn gzip(data: &[u8]) -> Result<Vec<u8>> {
     let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    e.write_all(data).and_then(|_| e.finish()).map_err(|e| Error::Host(e.to_string()))
+    e.write_all(data)
+        .and_then(|_| e.finish())
+        .map_err(|e| Error::Host(e.to_string()))
 }
 
 pub fn gunzip(data: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    flate2::read::MultiGzDecoder::new(data).read_to_end(&mut out).map_err(|e| Error::Unreadable(format!("gzip: {e}")))?;
+    flate2::read::MultiGzDecoder::new(data)
+        .read_to_end(&mut out)
+        .map_err(|e| Error::Unreadable(format!("gzip: {e}")))?;
     Ok(out)
 }
 

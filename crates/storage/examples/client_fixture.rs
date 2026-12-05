@@ -8,8 +8,8 @@
 //! Usage: `cargo run -p ruserbox-storage --example client_fixture -- <new path>`
 
 use ruserbox_storage::{
-    ClientStore, Credential, CredentialKind, HostJump, HostProfile, KnownHostEndpoint, MonitorSettings, PortForward, PrivateKey, Setting, SshSettings,
-    ZellijSession,
+    ClientStore, Credential, CredentialKind, HostJump, HostProfile, KnownHostEndpoint,
+    MonitorSettings, PortForward, PrivateKey, Setting, SshSettings, ZellijSession,
 };
 use zeroize::Zeroizing;
 
@@ -17,7 +17,14 @@ use zeroize::Zeroizing;
 mod fixture_provider;
 use fixture_provider::FixtureProvider;
 
-fn host(id: &str, name: &str, address: &str, password: Option<&str>, key: Option<&str>, tags: &[&str]) -> HostProfile {
+fn host(
+    id: &str,
+    name: &str,
+    address: &str,
+    password: Option<&str>,
+    key: Option<&str>,
+    tags: &[&str],
+) -> HostProfile {
     HostProfile {
         id: id.into(),
         name: name.into(),
@@ -42,7 +49,9 @@ fn host(id: &str, name: &str, address: &str, password: Option<&str>, key: Option
 }
 
 fn main() {
-    let path = std::env::args_os().nth(1).expect("usage: client_fixture <new path>");
+    let path = std::env::args_os()
+        .nth(1)
+        .expect("usage: client_fixture <new path>");
     let store = ClientStore::create(std::path::Path::new(&path), &FixtureProvider).unwrap();
     store
         .put_setting(
@@ -69,22 +78,56 @@ fn main() {
         rev: 1,
     };
     store
-        .create_host_profile(&host("host-bastion", "Bastion", "bastion.example", Some("cred-shared"), None, &["edge"]), Some(&shared))
+        .create_host_profile(
+            &host(
+                "host-bastion",
+                "Bastion",
+                "bastion.example",
+                Some("cred-shared"),
+                None,
+                &["edge"],
+            ),
+            Some(&shared),
+        )
         .unwrap();
     store
-        .create_host_profile(&host("host-web", "Web", "web.internal", Some("cred-shared"), None, &["prod", "web"]), None)
+        .create_host_profile(
+            &host(
+                "host-web",
+                "Web",
+                "web.internal",
+                Some("cred-shared"),
+                None,
+                &["prod", "web"],
+            ),
+            None,
+        )
         .unwrap();
     store
         .create_host_profile_with_route(
-            &host("host-db", "Database", "db.internal", None, Some("key-1"), &["prod"]),
+            &host(
+                "host-db",
+                "Database",
+                "db.internal",
+                None,
+                Some("key-1"),
+                &["prod"],
+            ),
             None,
             Some(&key),
-            &[HostJump { ordinal: 0, target_id: "host-bastion".into() }],
+            &[HostJump {
+                ordinal: 0,
+                target_id: "host-bastion".into(),
+            }],
         )
         .unwrap();
     store
         .remember_host_key(
-            KnownHostEndpoint { profile_id: "host-bastion", address: "bastion.example", port: 22 },
+            KnownHostEndpoint {
+                profile_id: "host-bastion",
+                address: "bastion.example",
+                port: 22,
+            },
             "ssh-ed25519",
             b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20fixture-host-key-material-32byte",
         )

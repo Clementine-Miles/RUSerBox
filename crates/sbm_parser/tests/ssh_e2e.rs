@@ -17,11 +17,11 @@
 //! Destructive shell functions (shutdown/reboot/suspend) are NEVER executed
 //! against real hosts — they are covered by text assertions in script_compat.
 
+use sbm_parser::SystemType;
 use sbm_parser::commands;
 use sbm_parser::output::CommandOutput;
-use sbm_parser::{service, zellij};
 use sbm_parser::script::{self, ScriptOptions, ShellFunc};
-use sbm_parser::SystemType;
+use sbm_parser::{service, zellij};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -139,7 +139,10 @@ fn run_ssh(host: &str, arg: &str, stdin: Option<&str>) -> Result<std::process::O
                 }
                 return Err(match waited {
                     Err(e) => format!("ssh wait failed: {e}"),
-                    _ => format!("ssh command {arg:?} killed after {}s", SSH_TIMEOUT.as_secs()),
+                    _ => format!(
+                        "ssh command {arg:?} killed after {}s",
+                        SSH_TIMEOUT.as_secs()
+                    ),
                 });
             }
         }
@@ -331,8 +334,8 @@ fn ssh_e2e_script_parse_matches_direct_commands() {
 
     if system == SystemType::Linux {
         // Quoted regex, passed through script generation verbatim (#1685).
-        let direct_brand = ssh(&host, manifest_cmd(system, commands::CPU_BRAND), None)
-            .expect("direct cpu brand");
+        let direct_brand =
+            ssh(&host, manifest_cmd(system, commands::CPU_BRAND), None).expect("direct cpu brand");
         assert_eq!(
             status.cpu_brand,
             sbm_parser::linux::parse_cpu_brand(&direct_brand),
@@ -639,40 +642,58 @@ fn ssh_e2e_unix_process_function() {
 fn ssh_e2e_unix_service_listing() {
     let host =
         ssh_host().expect("SBM_E2E_SSH_HOST must be set in the environment or workspace-root .env");
-    let probe = service::parse_probe(&ssh(&host, service::DETECT_SCRIPT, None).expect("run the detector"));
+    let probe =
+        service::parse_probe(&ssh(&host, service::DETECT_SCRIPT, None).expect("run the detector"));
     let manager = probe
         .select(None)
         .cloned()
         .unwrap_or_else(|| panic!("no manager this build lists: {:?}", probe.description()));
 
-    let outputs: std::collections::HashMap<String, CommandOutput> = service::listing_commands(&manager)
-        .into_iter()
-        .map(|(name, command)| {
-            let output = match run_ssh(&host, &command, None) {
-                Ok(out) => CommandOutput {
-                    stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-                    stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-                    succeeded: out.status.success(),
-                },
-                Err(e) => CommandOutput::failed(e),
-            };
-            (name.to_string(), output)
-        })
-        .collect();
-    let listing = service::parse_listing(&manager, &outputs).unwrap_or_else(|e| panic!("listing: {}", e.detail));
+    let outputs: std::collections::HashMap<String, CommandOutput> =
+        service::listing_commands(&manager)
+            .into_iter()
+            .map(|(name, command)| {
+                let output = match run_ssh(&host, &command, None) {
+                    Ok(out) => CommandOutput {
+                        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                        succeeded: out.status.success(),
+                    },
+                    Err(e) => CommandOutput::failed(e),
+                };
+                (name.to_string(), output)
+            })
+            .collect();
+    let listing = service::parse_listing(&manager, &outputs)
+        .unwrap_or_else(|e| panic!("listing: {}", e.detail));
     let manager = manager.kind;
-    assert!(!listing.units.is_empty(), "a machine with no units: {:?}", listing.notice);
+    assert!(
+        !listing.units.is_empty(),
+        "a machine with no units: {:?}",
+        listing.notice
+    );
     if manager == service::ServiceManagerType::Systemd {
-        assert!(listing.sampled_at_millis.is_some(), "the machine's clock comes with the timestamps");
         assert!(
-            listing.units.iter().any(|u| u.state == service::ServiceState::Running),
+            listing.sampled_at_millis.is_some(),
+            "the machine's clock comes with the timestamps"
+        );
+        assert!(
+            listing
+                .units
+                .iter()
+                .any(|u| u.state == service::ServiceState::Running),
             "a systemd machine runs something"
         );
     }
     // Every offered action has a command.
     for unit in &listing.units {
         for action in &unit.actions {
-            assert!(manager.command_for(unit, *action).is_some(), "{} {}", unit.full_name, action.as_str());
+            assert!(
+                manager.command_for(unit, *action).is_some(),
+                "{} {}",
+                unit.full_name,
+                action.as_str()
+            );
         }
     }
 }
@@ -693,6 +714,9 @@ fn ssh_e2e_unix_zellij_discovery() {
         &String::from_utf8_lossy(&out.stderr),
         out.status.code().expect("remote exit status"),
     );
-    assert!(sessions.is_some(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        sessions.is_some(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
-

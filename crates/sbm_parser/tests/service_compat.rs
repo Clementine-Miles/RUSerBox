@@ -21,10 +21,7 @@ fn fixture(name: &str) -> String {
 
 /// The systemd fixture's listing and details, as the agent would have them.
 fn systemd_outputs(list: &str, details: &str) -> (CommandOutput, CommandOutput) {
-    (
-        CommandOutput::ok(list),
-        CommandOutput::ok(details),
-    )
+    (CommandOutput::ok(list), CommandOutput::ok(details))
 }
 
 fn listing_of(
@@ -55,7 +52,11 @@ fn the_systemd_fixture_reads_as_one_listing() {
     assert_eq!(listing.sampled_at_millis, Some(1_789_578_763_000));
 
     // Running first, then by name; the two scopes are the same here.
-    let names: Vec<&str> = listing.units.iter().map(|unit| unit.name.as_str()).collect();
+    let names: Vec<&str> = listing
+        .units
+        .iter()
+        .map(|unit| unit.name.as_str())
+        .collect();
     assert_eq!(
         names,
         [
@@ -109,12 +110,19 @@ fn the_systemd_fixture_reads_as_one_listing() {
     assert_eq!(journald.startup(), Some("enabled"));
     assert_eq!(
         journald.actions,
-        [ServiceAction::Stop, ServiceAction::Restart, ServiceAction::Disable]
+        [
+            ServiceAction::Stop,
+            ServiceAction::Restart,
+            ServiceAction::Disable
+        ]
     );
 
     // `[not set]` is not zero bytes.
     assert_eq!(by_key["system:dbus.socket"].memory_bytes, None);
-    assert_eq!(by_key["system:dbus.socket"].unit_type, ServiceUnitType::Socket);
+    assert_eq!(
+        by_key["system:dbus.socket"].unit_type,
+        ServiceUnitType::Socket
+    );
     assert_eq!(by_key["system:dbus.socket"].enabled, None);
     assert_eq!(by_key["system:dbus.socket"].startup(), Some("linked"));
 
@@ -142,7 +150,8 @@ fn the_details_sweep_reports_the_server_clock_it_was_taken_on() {
     // The fixture's own timestamps are 17 s behind the clock line above, which
     // is what a caller differences against.
     assert_eq!(
-        details.sampled_at_millis.unwrap() - details.units["sbfail.service"].active_enter_millis.unwrap(),
+        details.sampled_at_millis.unwrap()
+            - details.units["sbfail.service"].active_enter_millis.unwrap(),
         17_000
     );
 
@@ -196,7 +205,10 @@ fn a_listing_that_failed_is_a_failure_and_a_details_sweep_that_failed_is_a_notic
     let user_failed = CommandOutput::new("", "channel closed\n", false);
     let listing = listing_of(&list, &details, &user_failed, &empty).expect("listed");
     assert_eq!(listing.units.len(), 11);
-    assert_eq!(listing.notice, Some(ServiceListingNotice::UserScopeUnavailable));
+    assert_eq!(
+        listing.notice,
+        Some(ServiceListingNotice::UserScopeUnavailable)
+    );
     assert_eq!(listing.detail.as_deref(), Some("channel closed"));
 
     // The details sweep is a notice too: the units are listed but not
@@ -204,7 +216,10 @@ fn a_listing_that_failed_is_a_failure_and_a_details_sweep_that_failed_is_a_notic
     let details_failed = CommandOutput::new("", "no such property\n", false);
     let listing = listing_of(&list, &details_failed, &empty, &empty).expect("listed");
     assert_eq!(listing.units.len(), 11);
-    assert_eq!(listing.notice, Some(ServiceListingNotice::DetailsUnavailable));
+    assert_eq!(
+        listing.notice,
+        Some(ServiceListingNotice::DetailsUnavailable)
+    );
     // Nothing was read about them, so nothing is invented about them.
     let sshd = &listing.units[0];
     assert_eq!(sshd.enabled, None);
@@ -252,7 +267,11 @@ fn the_commands_are_the_ones_the_app_runs() {
             .contains("systemctl --user show")
     );
     // Not a systemd question at all.
-    assert!(ServiceManagerType::Openrc.list_command(ServiceScope::System).is_none());
+    assert!(
+        ServiceManagerType::Openrc
+            .list_command(ServiceScope::System)
+            .is_none()
+    );
 
     // A system unit, and the user unit beside it: the second is the one that
     // must not be wrapped in sudo.
@@ -291,7 +310,9 @@ fn the_commands_are_the_ones_the_app_runs() {
     );
     assert_eq!(user_unit.full_name, "gpg-agent.socket");
     assert_eq!(
-        system.command_for(&user_unit, ServiceAction::Restart).unwrap(),
+        system
+            .command_for(&user_unit, ServiceAction::Restart)
+            .unwrap(),
         "systemctl --user restart 'gpg-agent.socket'"
     );
     assert!(!system.needs_root(&user_unit));
@@ -302,20 +323,34 @@ fn the_commands_are_the_ones_the_app_runs() {
     user_unit.full_name = "nginx.service".to_string();
     assert!(ServiceManagerType::Openrc.needs_root(&user_unit));
     assert_eq!(
-        ServiceManagerType::Openrc.command_for(&user_unit, ServiceAction::Start).unwrap(),
+        ServiceManagerType::Openrc
+            .command_for(&user_unit, ServiceAction::Start)
+            .unwrap(),
         "rc-service 'nginx' start"
     );
     assert_eq!(
-        ServiceManagerType::Openrc.command_for(&user_unit, ServiceAction::Stop).unwrap(),
+        ServiceManagerType::Openrc
+            .command_for(&user_unit, ServiceAction::Stop)
+            .unwrap(),
         "rc-service 'nginx' stop"
     );
     assert_eq!(
-        ServiceManagerType::Openrc.command_for(&user_unit, ServiceAction::Enable).unwrap(),
+        ServiceManagerType::Openrc
+            .command_for(&user_unit, ServiceAction::Enable)
+            .unwrap(),
         "rc-update add 'nginx' default"
     );
-    let disable = ServiceManagerType::Openrc.command_for(&user_unit, ServiceAction::Disable).unwrap();
-    assert!(disable.starts_with("sh -c ") && disable.contains("rc-update delete"), "{disable}");
-    assert!(!disable.contains("--all"), "--all fails for every runlevel without the service");
+    let disable = ServiceManagerType::Openrc
+        .command_for(&user_unit, ServiceAction::Disable)
+        .unwrap();
+    assert!(
+        disable.starts_with("sh -c ") && disable.contains("rc-update delete"),
+        "{disable}"
+    );
+    assert!(
+        !disable.contains("--all"),
+        "--all fails for every runlevel without the service"
+    );
 }
 
 #[test]
@@ -339,7 +374,11 @@ fn openrc_merges_its_catalog_its_statuses_and_its_runlevels() {
     .expect("listed");
 
     assert_eq!(listing.notice, None);
-    let names: Vec<&str> = listing.units.iter().map(|unit| unit.name.as_str()).collect();
+    let names: Vec<&str> = listing
+        .units
+        .iter()
+        .map(|unit| unit.name.as_str())
+        .collect();
     // Every name either source knows, running first. `sshd` is in the catalog
     // with no state, which is unknown rather than absent.
     assert_eq!(
@@ -389,11 +428,17 @@ fn a_machine_that_cannot_report_its_runlevels_offers_no_switch() {
     })
     .expect("listed");
 
-    assert_eq!(listing.notice, Some(ServiceListingNotice::DetailsUnavailable));
+    assert_eq!(
+        listing.notice,
+        Some(ServiceListingNotice::DetailsUnavailable)
+    );
     // Not `Some(false)`: "could not read it" is not "not registered", and a
     // false would offer to enable what may already be enabled.
     assert_eq!(listing.units[0].enabled, None);
-    assert_eq!(listing.units[0].actions, [ServiceAction::Stop, ServiceAction::Restart]);
+    assert_eq!(
+        listing.units[0].actions,
+        [ServiceAction::Stop, ServiceAction::Restart]
+    );
     assert!(listing.detail.unwrap().contains("rc-update: not found"));
 
     // The statuses are the page, as systemd's listing is.
@@ -434,26 +479,69 @@ fn the_timestamp_and_memory_parsers_refuse_what_they_cannot_read() {
 fn dinit_list_rows_read_as_captured() {
     let rows = [
         ("[[+]     ] boot", "boot", ServiceState::Running, None),
-        ("[{+}     ] rbx-web (pid: 7844)", "rbx-web", ServiceState::Running, Some("pid: 7844")),
-        ("[     {X}] rbx-broken (exit status: 1)", "rbx-broken", ServiceState::Failed, Some("exit status: 1")),
-        ("[     {-}] rbx-idle", "rbx-idle", ServiceState::Stopped, None),
-        ("[{ }<<   ] rbx-slow", "rbx-slow", ServiceState::Starting, None),
-        ("[   >>{ }] rbx-going", "rbx-going", ServiceState::Stopping, None),
+        (
+            "[{+}     ] rbx-web (pid: 7844)",
+            "rbx-web",
+            ServiceState::Running,
+            Some("pid: 7844"),
+        ),
+        (
+            "[     {X}] rbx-broken (exit status: 1)",
+            "rbx-broken",
+            ServiceState::Failed,
+            Some("exit status: 1"),
+        ),
+        (
+            "[     {-}] rbx-idle",
+            "rbx-idle",
+            ServiceState::Stopped,
+            None,
+        ),
+        (
+            "[{ }<<   ] rbx-slow",
+            "rbx-slow",
+            ServiceState::Starting,
+            None,
+        ),
+        (
+            "[   >>{ }] rbx-going",
+            "rbx-going",
+            ServiceState::Stopping,
+            None,
+        ),
     ];
     for (line, name, state, detail) in rows {
-        let (read_name, read_state, read_detail) = parse_dinit_row(line).unwrap_or_else(|| panic!("{line}"));
-        assert_eq!((read_name.as_str(), read_state, read_detail.as_deref()), (name, state, detail), "{line}");
+        let (read_name, read_state, read_detail) =
+            parse_dinit_row(line).unwrap_or_else(|| panic!("{line}"));
+        assert_eq!(
+            (read_name.as_str(), read_state, read_detail.as_deref()),
+            (name, state, detail),
+            "{line}"
+        );
     }
-    for line in ["", "dinitctl: service not loaded.", "[+] short", "[{+}     ]"] {
+    for line in [
+        "",
+        "dinitctl: service not loaded.",
+        "[+] short",
+        "[{+}     ]",
+    ] {
         assert_eq!(parse_dinit_row(line), None, "{line:?}");
     }
 }
 
 #[test]
 fn a_dinit_listing_merges_loaded_services_with_the_catalog() {
-    let list = CommandOutput::ok("[[+]     ] boot\n[{+}     ] web (pid: 12)\n[     {X}] db (exit status: 1)\n");
-    let catalog = CommandOutput::ok("svc\tboot\nsvc\tweb\nsvc\tdb\nsvc\tidle\nbootd\t/etc/dinit.d/boot.d\nenabled\tweb\n");
-    let user_failed = CommandOutput::new("", "dinitctl: connecting to socket: No such file or directory\n", false);
+    let list = CommandOutput::ok(
+        "[[+]     ] boot\n[{+}     ] web (pid: 12)\n[     {X}] db (exit status: 1)\n",
+    );
+    let catalog = CommandOutput::ok(
+        "svc\tboot\nsvc\tweb\nsvc\tdb\nsvc\tidle\nbootd\t/etc/dinit.d/boot.d\nenabled\tweb\n",
+    );
+    let user_failed = CommandOutput::new(
+        "",
+        "dinitctl: connecting to socket: No such file or directory\n",
+        false,
+    );
     let listing = parse_dinit_listing(&DinitOutputs {
         system_list: &list,
         system_catalog: &catalog,
@@ -461,13 +549,30 @@ fn a_dinit_listing_merges_loaded_services_with_the_catalog() {
         user_catalog: &CommandOutput::ok(""),
     })
     .expect("listed");
-    assert_eq!(listing.notice, Some(ServiceListingNotice::UserScopeUnavailable));
-    let by_name: HashMap<&str, &ServiceUnit> = listing.units.iter().map(|unit| (unit.name.as_str(), unit)).collect();
+    assert_eq!(
+        listing.notice,
+        Some(ServiceListingNotice::UserScopeUnavailable)
+    );
+    let by_name: HashMap<&str, &ServiceUnit> = listing
+        .units
+        .iter()
+        .map(|unit| (unit.name.as_str(), unit))
+        .collect();
     assert_eq!(by_name["web"].enabled, Some(true));
-    assert_eq!(by_name["web"].actions, [ServiceAction::Stop, ServiceAction::Restart, ServiceAction::Disable]);
+    assert_eq!(
+        by_name["web"].actions,
+        [
+            ServiceAction::Stop,
+            ServiceAction::Restart,
+            ServiceAction::Disable
+        ]
+    );
     assert_eq!(by_name["db"].state, ServiceState::Failed);
     assert_eq!(by_name["idle"].state, ServiceState::Stopped);
-    assert_eq!(by_name["idle"].actions, [ServiceAction::Start, ServiceAction::Enable]);
+    assert_eq!(
+        by_name["idle"].actions,
+        [ServiceAction::Start, ServiceAction::Enable]
+    );
     assert_eq!(by_name["boot"].enabled, None);
 
     // Without a boot waits-for.d there is nowhere to enable into.
@@ -481,7 +586,11 @@ fn a_dinit_listing_merges_loaded_services_with_the_catalog() {
     assert!(listing.units.iter().all(|unit| unit.enabled.is_none()));
 
     // Neither daemon: a failure.
-    let system_failed = CommandOutput::new("", "dinitctl: connecting to socket /run/dinitctl: Permission denied\n", false);
+    let system_failed = CommandOutput::new(
+        "",
+        "dinitctl: connecting to socket /run/dinitctl: Permission denied\n",
+        false,
+    );
     let error = parse_dinit_listing(&DinitOutputs {
         system_list: &system_failed,
         system_catalog: &catalog,
@@ -492,18 +601,39 @@ fn a_dinit_listing_merges_loaded_services_with_the_catalog() {
     assert!(error.detail.contains("Permission denied"));
 
     let unit = &by_name["web"];
-    assert_eq!(ServiceManagerType::Dinit.command_for(unit, ServiceAction::Restart).unwrap(), "dinitctl -s restart 'web'");
+    assert_eq!(
+        ServiceManagerType::Dinit
+            .command_for(unit, ServiceAction::Restart)
+            .unwrap(),
+        "dinitctl -s restart 'web'"
+    );
     assert!(ServiceManagerType::Dinit.needs_root(unit));
 }
 
 #[test]
 fn s6_status_words_read_as_captured() {
     let cases = [
-        ("true true true 7867 -1 NA", ServiceState::Running, Some(true)),
-        ("false false true -1 -1 SIGTERM", ServiceState::Stopped, Some(true)),
-        ("false false false -1 -1 NA", ServiceState::Stopped, Some(false)),
+        (
+            "true true true 7867 -1 NA",
+            ServiceState::Running,
+            Some(true),
+        ),
+        (
+            "false false true -1 -1 SIGTERM",
+            ServiceState::Stopped,
+            Some(true),
+        ),
+        (
+            "false false false -1 -1 NA",
+            ServiceState::Stopped,
+            Some(false),
+        ),
         ("false true true -1 3 NA", ServiceState::Failed, Some(true)),
-        ("false true true -1 0 NA", ServiceState::Starting, Some(true)),
+        (
+            "false true true -1 0 NA",
+            ServiceState::Starting,
+            Some(true),
+        ),
         ("unknown", ServiceState::Unknown, None),
     ];
     for (fields, state, normally) in cases {
@@ -511,15 +641,32 @@ fn s6_status_words_read_as_captured() {
     }
     let listing = parse_s6_listing(
         "/run/service",
-        &CommandOutput::ok("web\ttrue true true 12 -1 NA\nidle\tfalse false false -1 -1 NA\nghost\tunknown\n"),
+        &CommandOutput::ok(
+            "web\ttrue true true 12 -1 NA\nidle\tfalse false false -1 -1 NA\nghost\tunknown\n",
+        ),
     )
     .expect("listed");
-    assert_eq!(listing.notice, Some(ServiceListingNotice::DetailsUnavailable));
-    let web = listing.units.iter().find(|unit| unit.name == "web").unwrap();
+    assert_eq!(
+        listing.notice,
+        Some(ServiceListingNotice::DetailsUnavailable)
+    );
+    let web = listing
+        .units
+        .iter()
+        .find(|unit| unit.name == "web")
+        .unwrap();
     assert_eq!(web.control.as_deref(), Some("/run/service/web"));
     assert_eq!(web.actions, [ServiceAction::Stop, ServiceAction::Restart]);
-    assert_eq!(ServiceManagerType::S6.command_for(web, ServiceAction::Restart).unwrap(), "s6-svc -r '/run/service/web'");
-    assert_eq!(ServiceManagerType::S6.command_for(web, ServiceAction::Enable), None);
+    assert_eq!(
+        ServiceManagerType::S6
+            .command_for(web, ServiceAction::Restart)
+            .unwrap(),
+        "s6-svc -r '/run/service/web'"
+    );
+    assert_eq!(
+        ServiceManagerType::S6.command_for(web, ServiceAction::Enable),
+        None
+    );
 }
 
 #[test]
@@ -528,23 +675,43 @@ fn s6_rc_lists_atomic_services_without_its_internals() {
         "#longruns\ns6rc-oneshot-runner\ns6rc-fdholder\nrbx-lr\n#oneshots\nrbx-os\n#active\nrbx-lr\ns6rc-oneshot-runner\n",
     );
     let listing = parse_s6rc_listing("/run/s6-rc", &output).expect("listed");
-    let names: Vec<&str> = listing.units.iter().map(|unit| unit.name.as_str()).collect();
+    let names: Vec<&str> = listing
+        .units
+        .iter()
+        .map(|unit| unit.name.as_str())
+        .collect();
     assert_eq!(names, ["rbx-lr", "rbx-os"]);
     let lr = &listing.units[0];
-    assert_eq!((lr.state, lr.unit_type), (ServiceState::Running, ServiceUnitType::Service));
+    assert_eq!(
+        (lr.state, lr.unit_type),
+        (ServiceState::Running, ServiceUnitType::Service)
+    );
     assert_eq!(lr.actions, [ServiceAction::Stop, ServiceAction::Restart]);
     let os = &listing.units[1];
-    assert_eq!((os.state, os.unit_type), (ServiceState::Stopped, ServiceUnitType::Oneshot));
+    assert_eq!(
+        (os.state, os.unit_type),
+        (ServiceState::Stopped, ServiceUnitType::Oneshot)
+    );
     assert_eq!(os.actions, [ServiceAction::Start]);
     assert_eq!(
-        ServiceManagerType::S6Rc.command_for(lr, ServiceAction::Stop).unwrap(),
+        ServiceManagerType::S6Rc
+            .command_for(lr, ServiceAction::Stop)
+            .unwrap(),
         "s6-rc -l '/run/s6-rc' -d change 'rbx-lr'"
     );
     assert_eq!(
-        ServiceManagerType::S6Rc.command_for(lr, ServiceAction::Restart).unwrap(),
+        ServiceManagerType::S6Rc
+            .command_for(lr, ServiceAction::Restart)
+            .unwrap(),
         "s6-svc -r '/run/s6-rc/servicedirs/rbx-lr'"
     );
-    assert!(parse_s6rc_listing("/run/s6-rc", &CommandOutput::failed("s6-rc-db: fatal: unable to take lock")).is_err());
+    assert!(
+        parse_s6rc_listing(
+            "/run/s6-rc",
+            &CommandOutput::failed("s6-rc-db: fatal: unable to take lock")
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -553,15 +720,29 @@ fn detection_reports_every_manager_and_pid1_decides_the_default() {
     let probe = parse_probe(raw);
     assert_eq!(probe.available.len(), 2);
     assert_eq!(probe.manager_type(), Some(ServiceManagerType::Systemd));
-    assert_eq!(probe.description(), "systemd (Debian GNU/Linux 13 (trixie))");
+    assert_eq!(
+        probe.description(),
+        "systemd (Debian GNU/Linux 13 (trixie))"
+    );
     // An explicit choice wins when the machine offers it, and only then.
-    assert_eq!(probe.select(Some(ServiceManagerType::Dinit)).unwrap().kind, ServiceManagerType::Dinit);
-    assert_eq!(probe.select(Some(ServiceManagerType::S6)).unwrap().kind, ServiceManagerType::Systemd);
+    assert_eq!(
+        probe.select(Some(ServiceManagerType::Dinit)).unwrap().kind,
+        ServiceManagerType::Dinit
+    );
+    assert_eq!(
+        probe.select(Some(ServiceManagerType::S6)).unwrap().kind,
+        ServiceManagerType::Systemd
+    );
 
     // An s6-based init with s6-rc: s6-rc, then the bare scan directory.
-    let probe = parse_probe("pid1\ts6-svscan\ncap\ts6\t/run/service\ncap\ts6-rc\t/run/s6-rc\ncap\topenrc\n");
+    let probe = parse_probe(
+        "pid1\ts6-svscan\ncap\ts6\t/run/service\ncap\ts6-rc\t/run/s6-rc\ncap\topenrc\n",
+    );
     assert_eq!(probe.manager_type(), Some(ServiceManagerType::S6Rc));
-    assert_eq!(probe.select(None).unwrap().location.as_deref(), Some("/run/s6-rc"));
+    assert_eq!(
+        probe.select(None).unwrap().location.as_deref(),
+        Some("/run/s6-rc")
+    );
 
     // PID 1 is unknown (a container's shell): the fixed preference.
     let probe = parse_probe("pid1\tsh\ncap\ts6\t/run/service\ncap\topenrc\n");

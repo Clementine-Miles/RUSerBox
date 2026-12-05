@@ -11,7 +11,7 @@
 //! answers "does this platform have a way to collect this," not "is today's
 //! dispatch code wired up correctly."
 
-use crate::{commands, SystemType};
+use crate::{SystemType, commands};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
