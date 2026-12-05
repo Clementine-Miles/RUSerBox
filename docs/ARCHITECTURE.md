@@ -12,9 +12,7 @@ and independent Linux Monitor. [Building](BUILDING.md) · [Current evidence](TES
 | `crates/terminal` | Deterministic parser, grid, scrollback, selection, input encoding and replies |
 | `crates/fonts` | HarfRust and Fontations shaping and outlines, including MSDF edge coloring |
 | `crates/ssh` | Transport, host trust, authentication and channels |
-| `crates/storage` | Client redb transactions, versioned rkyv archives and record AEAD |
-| `crates/sync` | Hybrid-clock merge rules, encrypted segments and passphrase-protected backup envelopes |
-| `assets/locales` | TOML translation source catalogs |
+| `crates/storage` | Client redb transactions, versioned rkyv archives, record AEAD and passphrase-sealed age backup envelopes |
 | `crates/protocol` | Monitor wire types, capability responses and version negotiation |
 | `crates/sbm_parser` | Remote command generators and parsers: status, service managers (systemd, OpenRC, Dinit, s6, s6-rc), libvirt through `virsh` |
 | `crates/sbm_native` and `monitor` | Linux collection, authentication, metrics retention and HTTP service |

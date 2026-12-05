@@ -32,10 +32,13 @@ Ubuntu, Noto Emoji and emoji icon font notices. [egui](https://github.com/emilk/
 `russh-sftp` 4.0.0 carries the Apache License, Version 2.0.
 [License](third_party/licenses/russh-sftp/LICENSE) · [Source](https://github.com/AspectUnk/russh-sftp)
 
-## Sync and backup
+## Backup envelope
 
-The portable sync crate retains the GPL-3.0-only license of the original
-`fl_lib` Rust components. [License](crates/sync/LICENSE)
+`crates/storage/src/envelope.rs` derives from the backup envelope of the
+former `crates/sync`, which retained the GPL-3.0-only license of the original
+`fl_lib` Rust components. That file keeps GPL-3.0-only terms; GPL-3.0 section 13
+permits its combination with the AGPL-3.0-only storage crate. The rest of the
+sync crate was removed in Stage II. [License](third_party/licenses/fl_lib/LICENSE)
 
 ## JNI macro generation
 
