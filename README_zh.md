@@ -8,4 +8,4 @@ Android 开发版本面向 ARM64 和 API 33 及以上设备，使用 NativeActiv
 
 Monitor 可独立构建，通过现有 HTTP 协议提供需验证身份的实时指标和历史查询，并使用 redb 持久化。[Monitor API](docs/monitor-api.md) · [部署](docs/BUILDING.md#independent-linux-monitor)
 
-[历史版本](https://github.com/Clementine-Miles/RUSerBox/releases) · [测试](docs/TESTING.md) · [安全](SECURITY.md) · [AGPL-3.0](LICENSE) · [第三方许可](THIRD_PARTY_NOTICES.md)
+[历史版本](https://github.com/Clementine-Miles/RUSerBox/releases) · [规范](docs/SPECIFICATION.md) · [报告](docs/REPORT.md) · [测试](docs/TESTING.md) · [安全](SECURITY.md) · [AGPL-3.0](LICENSE) · [第三方许可](THIRD_PARTY_NOTICES.md)

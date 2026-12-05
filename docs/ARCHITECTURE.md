@@ -1,7 +1,7 @@
 # Implementation map
 
 The primary workspace builds the ARM64 Android development app, portable cores
-and independent Linux Monitor. [Building](BUILDING.md) · [Current evidence](TESTING.md)
+and independent Linux Monitor. [Specification](SPECIFICATION.md) · [Building](BUILDING.md) · [Current evidence](TESTING.md)
 
 | Source | Responsibility |
 | --- | --- |
