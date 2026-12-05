@@ -26,4 +26,4 @@ mod sdf;
 #[cfg(all(test, target_os = "linux", feature = "sdf-validation"))]
 mod sdf_validation;
 #[cfg(all(test, target_os = "linux"))]
-mod validation;
+pub(crate) mod validation;

@@ -20,7 +20,7 @@ impl Screen {
             return;
         }
         let row = self.cursor.row;
-        let cells = &mut self.cells[row * columns..][..columns];
+        let cells = &mut self.cells[self.rows[row] * columns..][..columns];
         let split = if insert {
             columns - count
         } else {
@@ -77,12 +77,13 @@ impl Screen {
         }
         let history = self.history.as_mut();
         let wraps = &mut self.wraps[region.clone()];
-        let cells = &mut self.cells[region.start * columns..region.end * columns];
+        let rows = &mut self.rows[region.clone()];
+        let cells = &mut self.cells;
         if up {
-            cells.rotate_left(count * columns);
+            rows.rotate_left(count);
             wraps.rotate_left(count);
             let clear_from = wraps.len() - count;
-            let removed = &mut cells[clear_from * columns..];
+            let removed = &rows[clear_from..];
             let removed_wraps = &mut wraps[clear_from..];
             if let Some(history) = history {
                 if region.start != 0
@@ -91,12 +92,12 @@ impl Screen {
                     previous.wrapped_at = None;
                 }
                 let capacity = history_capacity(columns);
-                for (row, wrap) in removed.chunks_exact_mut(columns).zip(removed_wraps) {
+                for (&row, wrap) in removed.iter().zip(removed_wraps) {
                     if history.len() == capacity {
                         history.pop_front();
                     }
                     history.push_back(HistoryRow {
-                        cells: row
+                        cells: cells[row * columns..][..columns]
                             .iter_mut()
                             .map(|cell| std::mem::replace(cell, Cell::blank(background)))
                             .collect(),
@@ -104,7 +105,9 @@ impl Screen {
                     });
                 }
             } else {
-                removed.fill_with(|| Cell::blank(background));
+                for &row in removed {
+                    cells[row * columns..][..columns].fill_with(|| Cell::blank(background));
+                }
                 removed_wraps.fill(None);
             }
         } else {
@@ -113,9 +116,11 @@ impl Screen {
             {
                 previous.wrapped_at = None;
             }
-            cells.rotate_right(count * columns);
+            rows.rotate_right(count);
             wraps.rotate_right(count);
-            cells[..count * columns].fill_with(|| Cell::blank(background));
+            for &row in &rows[..count] {
+                cells[row * columns..][..columns].fill_with(|| Cell::blank(background));
+            }
             wraps[..count].fill(None);
             // The last retained row has lost its original successor.
             wraps[region.len() - 1] = None;

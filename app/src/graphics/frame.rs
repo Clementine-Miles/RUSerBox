@@ -121,8 +121,8 @@ pub struct Renderer {
     surface: Surface,
     frame: usize,
     poisoned: bool,
-    /// Presents enqueued without a presentation fence since the last drain.
-    unfenced_presents: bool,
+    /// Presents enqueued since the swapchain was last retired.
+    presents_enqueued: bool,
 }
 
 impl Renderer {
@@ -162,7 +162,7 @@ impl Renderer {
             surface,
             frame: 0,
             poisoned: false,
-            unfenced_presents: false,
+            presents_enqueued: false,
         };
         Ok(renderer)
     }
@@ -210,13 +210,16 @@ impl Renderer {
     fn release_swapchain(&mut self) -> std::result::Result<(), vk::Result> {
         if self.chain.is_some() {
             self.drain()?;
-            if self.unfenced_presents {
+            if self.presents_enqueued {
                 // Without swapchain_maintenance1 no fence reports that a
-                // presentation consumed its wait semaphore. Waiting for the
+                // presentation consumed its wait semaphore; waiting for the
                 // present queue at retirement (never per frame) is the
-                // remaining portable guarantee before destroying them.
+                // remaining portable guarantee before destroying them. With
+                // present fences the wait is redundant but cheap, and it also
+                // covers validation layers (1.3.275) that intermittently kept
+                // a fenced present's semaphore marked in use.
                 unsafe { self.ctx.device.queue_wait_idle(self.ctx.present)? };
-                self.unfenced_presents = false;
+                self.presents_enqueued = false;
             }
             self.chain = None;
         }
@@ -491,7 +494,7 @@ impl Renderer {
             );
             frame.present_pending = enqueued && self.ctx.present_fences;
             if enqueued {
-                self.unfenced_presents |= !self.ctx.present_fences;
+                self.presents_enqueued = true;
                 frame.acquired = None;
                 self.poisoned = false;
             }

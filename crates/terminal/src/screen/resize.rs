@@ -60,8 +60,7 @@ impl Screen {
         let copied_rows = self.dimensions.rows.min(dimensions.rows);
         for row in 0..copied_rows {
             let source = self.row(row).expect("in bounds");
-            let start = row * dimensions.columns;
-            let target = &mut screen.cells[start..start + copied_columns];
+            let target = &mut screen.row_mut(row)[..copied_columns];
             target.clone_from_slice(&source[..copied_columns]);
             if let Some(cell) = target.last_mut().filter(|cell| cell.width == 2) {
                 *cell = Cell::blank(cell.rendition.background);
@@ -73,7 +72,9 @@ impl Screen {
         screen.previous_cell = self.previous_cell.filter(|&position| {
             position.row < copied_rows
                 && position.column < copied_columns
-                && !screen.cells[screen.index(position)].text.is_empty()
+                && !screen.row(position.row).expect("in bounds")[position.column]
+                    .text
+                    .is_empty()
         });
         (screen, saved.clipped(dimensions))
     }
@@ -87,11 +88,15 @@ impl Screen {
         saved: Position,
         history: &VecDeque<HistoryRow>,
     ) -> (Self, Position) {
-        let last_content = self
-            .cells
-            .rchunks_exact(self.dimensions.columns)
-            .position(|row| row.iter().any(|cell| !cell.is_default_blank()))
-            .map_or(0, |offset| self.dimensions.rows - offset - 1);
+        let last_content = (0..self.dimensions.rows)
+            .rev()
+            .find(|&row| {
+                self.row(row)
+                    .expect("in bounds")
+                    .iter()
+                    .any(|cell| !cell.is_default_blank())
+            })
+            .unwrap_or(0);
         let last_row = last_content.max(live.cursor.row).max(saved.cursor.row);
         let previous_cell = self.previous_cell.map(|cursor| Position {
             cursor,
@@ -174,10 +179,7 @@ impl Screen {
         let mut screen = Screen::new(dimensions, true);
         for (row, entry) in visible.into_iter().enumerate() {
             screen.wraps[row] = entry.wrapped_at;
-            for (dest, cell) in screen.cells[row * columns..][..columns]
-                .iter_mut()
-                .zip(entry.cells)
-            {
+            for (dest, cell) in screen.row_mut(row)[..columns].iter_mut().zip(entry.cells) {
                 *dest = cell;
             }
         }
