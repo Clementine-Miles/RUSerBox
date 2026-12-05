@@ -564,7 +564,7 @@ impl AppUi {
                                     let source = match self.workspace.page {
                                         Page::Machines => {
                                             self.workspace.selected_file_login(ui.ctx()).map(
-                                                |(host, secret)| FileSource::Machine(host, secret),
+                                                |(host, secret)| FileSource::Machine(Box::new(host), secret),
                                             )
                                         }
                                         Page::Workspace => Some(FileSource::Focused),
@@ -620,7 +620,7 @@ impl AppUi {
                 if self.workspace.client.prompt.is_some() {
                     self.workspace.host_key_dialog(ui);
                 } else {
-                    self.workspace.password_dialog(ui);
+                    self.workspace.machine_dialogs(ui);
                 }
             });
             if !matches!(

@@ -23,6 +23,13 @@ pub trait KnownHosts: Send + Sync + 'static {
     fn remember(&self, scope: &PinScope, wire_key: &[u8]) -> Result<(), Error>;
 }
 
+/// SHA256 fingerprint of a pinned SSH wire public key, as prompts display it.
+pub fn wire_key_fingerprint(wire_key: &[u8]) -> Result<String, Error> {
+    PublicKey::from_bytes(wire_key)
+        .map(|key| key.fingerprint(HashAlg::Sha256).to_string())
+        .map_err(|_| Error::Protocol)
+}
+
 pub struct HostKeyPrompt {
     pub attempt: AttemptId,
     pub scope: PinScope,

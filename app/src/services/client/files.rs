@@ -18,7 +18,7 @@ use crate::services::{
 };
 
 pub(crate) enum FileSource {
-    Machine(SavedHost, Option<Zeroizing<String>>),
+    Machine(Box<SavedHost>, Option<Zeroizing<String>>),
     Focused,
 }
 
@@ -105,7 +105,7 @@ impl Client {
             let prepared = (|| {
                 let from_focused = matches!(source, FileSource::Focused);
                 let (host, entered) = match source {
-                    FileSource::Machine(host, entered) => (host, entered),
+                    FileSource::Machine(host, entered) => (*host, entered),
                     FileSource::Focused => {
                         let focused = focused.ok_or("Select a terminal tab to open its files")?;
                         let profile = store

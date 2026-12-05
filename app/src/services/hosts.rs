@@ -9,6 +9,8 @@ use ruserbox_storage::{
 };
 use zeroize::Zeroizing;
 
+pub(crate) mod edit;
+
 const PAGE_SIZE: usize = 16;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -62,6 +64,9 @@ pub(crate) struct SavedHost {
     pub id: String,
     pub name: String,
     pub ssh: Option<SavedSsh>,
+    pub tags: Vec<String>,
+    /// Stable IDs of the saved jump route, in connection order.
+    pub jumps: Vec<String>,
     revision: i64,
 }
 
@@ -92,6 +97,7 @@ pub(crate) struct HostPage {
 pub(crate) struct NewHost {
     pub endpoint: Endpoint,
     pub name: String,
+    pub tags: Vec<String>,
     pub password: Option<Zeroizing<String>>,
     pub jumps: Vec<String>,
 }
@@ -103,8 +109,24 @@ impl SavedHost {
             id: profile.id,
             name: profile.name,
             ssh,
+            tags: profile.tags,
+            jumps: Vec::new(),
             revision: profile.rev,
         }
+    }
+
+    /// Include the stored jump route, for display and editing.
+    pub(crate) fn with_route(profile: HostProfile, store: &ClientStore) -> Result<Self, String> {
+        let jumps = store
+            .host_jumps(&profile.id)
+            .map_err(storage_error)?
+            .into_iter()
+            .map(|jump| jump.target_id)
+            .collect();
+        Ok(Self {
+            jumps,
+            ..Self::from_profile(profile)
+        })
     }
 }
 
@@ -157,7 +179,10 @@ pub(crate) fn page(store: &ClientStore, after: Option<String>) -> Result<HostPag
         None
     };
     Ok(HostPage {
-        hosts: profiles.into_iter().map(SavedHost::from_profile).collect(),
+        hosts: profiles
+            .into_iter()
+            .map(|profile| SavedHost::with_route(profile, store))
+            .collect::<Result<_, _>>()?,
         after,
         next,
     })
@@ -225,7 +250,7 @@ pub(crate) fn save_with_key(
             ..Default::default()
         },
         monitor: Default::default(),
-        tags: Vec::new(),
+        tags: new.tags,
         updated_at,
         rev: 1,
     };
@@ -241,7 +266,7 @@ pub(crate) fn save_with_key(
     store
         .create_host_profile_with_route(&host, credential.as_ref(), private_key.as_ref(), &jumps)
         .map_err(storage_error)?;
-    Ok(SavedHost::from_profile(host))
+    SavedHost::with_route(host, store)
 }
 
 pub(crate) fn login(

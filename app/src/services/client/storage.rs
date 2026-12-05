@@ -16,7 +16,10 @@ use zeroize::Zeroizing;
 use super::Repaint;
 use crate::{
     services::{
-        hosts::{self, HostPage, NewHost, ResolvedLogin, SavedHost},
+        hosts::{
+            self, HostPage, NewHost, ResolvedLogin, SavedHost,
+            edit::{self as host_edit, HostDraft, HostFilter, TrustReview},
+        },
         preferences,
         terminal::font::FontProfile,
         workspace::Program,
@@ -25,8 +28,19 @@ use crate::{
 };
 
 pub(super) enum Work {
-    List(Option<String>),
+    List(Option<String>, HostFilter),
     Save(NewHost),
+    Update(SavedHost, HostDraft),
+    Delete(SavedHost),
+    ReviewTrust(SavedHost),
+    ReplaceTrust(TrustReview),
+    Sessions(String),
+    RememberSession {
+        host_id: String,
+        session: String,
+        working_directory: Option<String>,
+    },
+    ForgetSession(String, String),
     ForgetPassword(SavedHost),
     Connect(SavedHost, Option<Zeroizing<String>>, Program),
     SaveAppearance(Theme),
@@ -44,6 +58,10 @@ pub(super) enum Update {
     ),
     List(HostPage),
     HostUpdated(SavedHost),
+    HostDeleted(String),
+    TrustReview(TrustReview),
+    TrustReplaced(usize),
+    Sessions(String, Vec<ruserbox_storage::ZellijSession>),
     Connect(String, Box<ResolvedLogin>, Program),
     AppearanceSaved(Theme),
     TerminalFontSaved(FontProfile),
@@ -116,8 +134,41 @@ impl Repository {
         let store = self.store.clone().ok_or("Client storage is locked")?;
         let preparing_connection = matches!(work, Work::Connect(..));
         self.launch(preparing_connection, move || match work {
-            Work::List(after) => hosts::page(&store, after).map(Update::List),
+            Work::List(after, filter) => {
+                host_edit::search(&store, after, &filter).map(Update::List)
+            }
             Work::Save(new) => hosts::save(&store, new).map(Update::HostUpdated),
+            Work::Update(host, draft) => {
+                host_edit::update(&store, &host, draft).map(Update::HostUpdated)
+            }
+            Work::Delete(host) => {
+                host_edit::delete(&store, &host).map(|()| Update::HostDeleted(host.id))
+            }
+            Work::ReviewTrust(host) => {
+                host_edit::trust_review(&store, host).map(Update::TrustReview)
+            }
+            Work::ReplaceTrust(review) => {
+                host_edit::replace_trust(&store, review).map(Update::TrustReplaced)
+            }
+            Work::Sessions(host_id) => host_edit::sessions(&store, &host_id)
+                .map(|sessions| Update::Sessions(host_id, sessions)),
+            Work::RememberSession {
+                host_id,
+                session,
+                working_directory,
+            } => host_edit::remember_session(
+                &store,
+                &host_id,
+                &session,
+                working_directory.as_deref(),
+            )
+            .and_then(|()| host_edit::sessions(&store, &host_id))
+            .map(|sessions| Update::Sessions(host_id, sessions)),
+            Work::ForgetSession(host_id, session) => {
+                host_edit::forget_session(&store, &host_id, &session)
+                    .and_then(|()| host_edit::sessions(&store, &host_id))
+                    .map(|sessions| Update::Sessions(host_id, sessions))
+            }
             Work::ForgetPassword(host) => {
                 hosts::forget_password(&store, host).map(Update::HostUpdated)
             }
@@ -138,6 +189,29 @@ impl Repository {
     }
 
     pub fn save_with_key(&mut self, app: &AndroidApp, host: NewHost) -> Result<(), String> {
+        self.with_key_document(app, move |store, key| {
+            hosts::save_with_key(store, host, Some(key)).map(Update::HostUpdated)
+        })
+    }
+
+    /// Replace a saved machine's credential with a key read through SAF.
+    pub fn update_with_key(
+        &mut self,
+        app: &AndroidApp,
+        host: SavedHost,
+        mut draft: HostDraft,
+    ) -> Result<(), String> {
+        self.with_key_document(app, move |store, key| {
+            draft.authentication = host_edit::AuthChange::ImportKey(key);
+            host_edit::update(store, &host, draft).map(Update::HostUpdated)
+        })
+    }
+
+    fn with_key_document(
+        &mut self,
+        app: &AndroidApp,
+        apply: impl FnOnce(&ClientStore, Zeroizing<String>) -> Result<Update, String> + Send + 'static,
+    ) -> Result<(), String> {
         if self.busy() {
             return Err("Client storage is busy".into());
         }
@@ -181,9 +255,7 @@ impl Repository {
                 .map_err(|_| "The key document provider did not respond in time")?
                 .map_err(|_| "The key document reader stopped")?
                 .map_err(|error| format!("Could not read key: {error}"))?;
-            tokio::task::spawn_blocking(move || {
-                hosts::save_with_key(&store, host, Some(key)).map(Update::HostUpdated)
-            })
+            tokio::task::spawn_blocking(move || apply(&store, key))
             .await
             .map_err(|_| "Client storage worker stopped")?
         });

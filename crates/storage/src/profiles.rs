@@ -11,9 +11,13 @@ use crate::{
     record::{RecordType, validate_name},
 };
 
+mod edit;
 mod forwards;
 mod jumps;
 mod passwords;
+mod sessions;
+pub use edit::{HostEdit, HostRemoval, MAX_HOST_SCAN};
+pub use sessions::{MAX_ZELLIJ_SESSIONS_PER_HOST, ZellijSession};
 pub use forwards::PortForward;
 pub use jumps::{HostJump, MAX_HOST_JUMPS};
 pub(crate) use forwards::FORWARDS;
@@ -36,7 +40,7 @@ const CREDENTIAL: RecordType = RecordType {
 
 /// Persisted SSH configuration. Transport and authentication policies are
 /// resolved by the application before dialing a profile.
-#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Default, PartialEq, Eq)]
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Default, PartialEq, Eq)]
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SshSettings {
@@ -56,7 +60,7 @@ pub struct SshSettings {
     pub enabled: bool,
 }
 
-#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Default, PartialEq, Eq)]
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, Default, PartialEq, Eq)]
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MonitorSettings {
@@ -71,7 +75,7 @@ pub struct MonitorSettings {
 
 /// Client repository record. The caller supplies its stable ID and
 /// modification metadata. Disabled transports can retain their settings.
-#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, PartialEq, Eq)]
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Clone, PartialEq, Eq)]
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostProfile {

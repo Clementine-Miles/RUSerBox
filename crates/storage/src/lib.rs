@@ -4,12 +4,14 @@ mod known_hosts;
 mod private_keys;
 mod profiles;
 mod record;
-pub use known_hosts::KnownHostEndpoint;
+pub use known_hosts::{KnownHostEndpoint, PinnedHostKey};
 pub use private_keys::PrivateKey;
 pub use profiles::{
-    Credential, CredentialKind, HostJump, HostProfile, MAX_HOST_FIELD_BYTES, MAX_HOST_JUMPS,
-    MAX_HOST_PROFILE_PAGE_SIZE, MAX_HOST_TAGS, MAX_SSH_ROUTE_HOPS, MonitorSettings, PortForward,
-    SshLoginProfile, SshRouteProfile, SshSettings, StoredSshCredential,
+    Credential, CredentialKind, HostEdit, HostJump, HostProfile, HostRemoval,
+    MAX_HOST_FIELD_BYTES, MAX_HOST_JUMPS, MAX_HOST_PROFILE_PAGE_SIZE, MAX_HOST_SCAN,
+    MAX_HOST_TAGS, MAX_SSH_ROUTE_HOPS, MAX_ZELLIJ_SESSIONS_PER_HOST, MonitorSettings,
+    PortForward, SshLoginProfile, SshRouteProfile, SshSettings, StoredSshCredential,
+    ZellijSession,
 };
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition, TableError};
@@ -97,6 +99,12 @@ pub enum Error {
     HostMissing,
     #[error("host profile changed during review")]
     HostRevisionChanged,
+    #[error("host profile is another machine's jump host")]
+    HostInUse,
+    #[error("too many remembered Zellij sessions for this host")]
+    SessionLimit,
+    #[error("the pinned host keys changed during review")]
+    HostKeysChanged,
     #[error("host profile revision is exhausted")]
     HostRevisionExhausted,
     #[error("credential ID already exists")]
