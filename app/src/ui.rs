@@ -183,6 +183,10 @@ impl AppUi {
     }
 
     fn drain_editor(&mut self) -> bool {
+        let rejected = self.editor.take_rejection();
+        if let Some(error) = rejected {
+            self.workspace.client.error = Some(error.into());
+        }
         if let Some(target) = self.edit_target
             && let Some(event) = self.editor.take_visual()
         {
@@ -203,7 +207,7 @@ impl AppUi {
             };
             true
         } else {
-            false
+            rejected.is_some()
         }
     }
 

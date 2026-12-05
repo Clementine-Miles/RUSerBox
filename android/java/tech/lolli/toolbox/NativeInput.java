@@ -27,6 +27,7 @@ final class NativeInput extends View {
     private static final int COMMIT = 3;
     private static final int DELETE = 4;
     private static final int ENTER = 5;
+    private static final int REJECTED = 6;
     private static final int PASSWORD = 2;
     private static final int TERMINAL = 3;
     private static final int MULTILINE = 4;
@@ -140,6 +141,8 @@ final class NativeInput extends View {
         // Android can rebind the IME within one native generation. The old
         // binder's late finish/close calls must not mutate the shared Editable.
         Connection previous = connection;
+        previous.finishComposingText();
+        previous.finishBatch();
         previous.valid = false;
         connection = new Connection(previous.generation, previous.mode, previous.limit, previous.buffer);
         int mode = connection.mode;
@@ -201,6 +204,9 @@ final class NativeInput extends View {
         final int limit;
         private boolean valid = true;
         private int accent;
+        private int batchDepth;
+        private boolean selectionPending;
+        private boolean visualPending;
 
         Connection(long generation, int mode, int limit, Editable buffer) {
             super(NativeInput.this, true);
@@ -270,6 +276,8 @@ final class NativeInput extends View {
                 wipe();
                 changed();
             }
+            // A disconnected or hidden IME may never end an open batch.
+            finishBatch();
         }
 
         @Override
@@ -278,6 +286,7 @@ final class NativeInput extends View {
             // A retired binder cannot touch the editor that replaced it.
             if (valid) {
                 super.closeConnection();
+                finishBatch();
                 valid = false;
                 if (connection == this) {
                     connection = new Connection(generation, mode, limit, buffer);
@@ -301,18 +310,59 @@ final class NativeInput extends View {
         }
 
         void notifySelection() {
-            InputMethodManager manager = manager();
-            if (valid && manager != null) {
-                manager.updateSelection(NativeInput.this, Selection.getSelectionStart(buffer),
-                    Selection.getSelectionEnd(buffer), getComposingSpanStart(buffer),
-                    getComposingSpanEnd(buffer));
+            if (valid) {
+                selectionPending = true;
+                if (batchDepth == 0) flushUpdates();
             }
         }
 
-        private boolean publish(int kind, CharSequence text, int anchor, int cursor, int start, int end) {
-            if (!valid || !validSize(text, limit)) {
-                return false;
+        @Override
+        public boolean beginBatchEdit() {
+            if (!valid || batchDepth == Integer.MAX_VALUE) return false;
+            ++batchDepth;
+            return true;
+        }
+
+        @Override
+        public boolean endBatchEdit() {
+            if (!valid || batchDepth == 0) return false;
+            if (--batchDepth == 0) flushUpdates();
+            return batchDepth > 0;
+        }
+
+        void finishBatch() {
+            batchDepth = 0;
+            flushUpdates();
+        }
+
+        private boolean flushUpdates() {
+            if (!valid) return false;
+            if (selectionPending) {
+                selectionPending = false;
+                InputMethodManager manager = manager();
+                if (manager != null) {
+                    manager.updateSelection(NativeInput.this, Selection.getSelectionStart(buffer),
+                        Selection.getSelectionEnd(buffer), getComposingSpanStart(buffer),
+                        getComposingSpanEnd(buffer));
+                }
             }
+            if (!visualPending) return true;
+            visualPending = false;
+            return publish(terminal() ? PREEDIT : EDIT, buffer, Selection.getSelectionStart(buffer),
+                Selection.getSelectionEnd(buffer), getComposingSpanStart(buffer), getComposingSpanEnd(buffer));
+        }
+
+        private boolean rejectEdit() {
+            if (valid) deliver(generation, REJECTED, new char[0], 0, 0, -1, -1);
+            return false;
+        }
+
+        private boolean publish(int kind, CharSequence text, int anchor, int cursor, int start, int end) {
+            if (!valid) return false;
+            // Only the focused terminal may submit explicit input. A still-live
+            // binder can outlast the framework's window focus callback.
+            if (kind >= COMMIT && (!hasFocus() || !hasWindowFocus())) return false;
+            if (!validSize(text, limit)) return kind >= COMMIT ? rejectEdit() : false;
             char[] units = new char[text.length()];
             for (int index = 0; index < units.length; ++index) {
                 units[index] = text.charAt(index);
@@ -326,9 +376,9 @@ final class NativeInput extends View {
 
         private boolean changed() {
             moveSelection(Selection.getSelectionStart(buffer), Selection.getSelectionEnd(buffer));
-            notifySelection();
-            return publish(terminal() ? PREEDIT : EDIT, buffer, Selection.getSelectionStart(buffer),
-                Selection.getSelectionEnd(buffer), getComposingSpanStart(buffer), getComposingSpanEnd(buffer));
+            visualPending = true;
+            selectionPending = true;
+            return batchDepth != 0 || flushUpdates();
         }
 
         private boolean fits(CharSequence text, int first, int last) {
@@ -380,11 +430,11 @@ final class NativeInput extends View {
                     return false;
                 }
                 wipe();
-                notifySelection();
+                changed();
                 return true;
             }
-            return fitsComposition(text)
-                && super.commitText(text, cursorDelta(position)) && changed();
+            if (!fitsComposition(text)) return rejectEdit();
+            return super.commitText(text, cursorDelta(position)) && changed();
         }
 
         @Override
@@ -401,7 +451,7 @@ final class NativeInput extends View {
             }
             int first = Math.min(start, end);
             int last = Math.max(start, end);
-            if (!fits(text, first, last)) return false;
+            if (!fits(text, first, last)) return rejectEdit();
             removeComposingSpans(buffer);
             buffer.replace(first, last, text);
             int cursor = first + cursorDelta(position) + (position > 0 ? text.length() - 1 : 0);
@@ -422,8 +472,8 @@ final class NativeInput extends View {
         }
 
         private boolean deleteRemote(int before, int after) {
-            return before <= MAX_REMOTE_DELETE && after <= MAX_REMOTE_DELETE
-                && publish(DELETE, "", before, after, -1, -1);
+            if (before > MAX_REMOTE_DELETE || after > MAX_REMOTE_DELETE) return rejectEdit();
+            return publish(DELETE, "", before, after, -1, -1);
         }
 
         @Override
@@ -521,7 +571,7 @@ final class NativeInput extends View {
         }
 
         private boolean replaceSelection(CharSequence text, int start, int end) {
-            if (!fits(text, start, end)) return false;
+            if (!fits(text, start, end)) return rejectEdit();
             removeComposingSpans(buffer);
             buffer.replace(start, end, text);
             Selection.setSelection(buffer, start + text.length());

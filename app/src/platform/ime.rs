@@ -18,7 +18,7 @@ pub(crate) mod android {
     use android_activity::{AndroidApp, AndroidAppWaker};
     use jni::{
         EnvUnowned,
-        errors::{Result, ThrowRuntimeExAndDefault},
+        errors::{Error, Result, ThrowRuntimeExAndDefault},
         jni_sig, jni_str,
         objects::{JCharArray, JString},
         sys,
@@ -34,7 +34,10 @@ pub(crate) mod android {
     use zeroize::Zeroizing;
 
     use super::super::jni_activity;
-    use crate::services::client::{TerminalEditor, TerminalInput};
+    use crate::services::{
+        client::{TerminalEditor, TerminalInput},
+        terminal::InteractionError,
+    };
 
     use super::char_index;
 
@@ -56,7 +59,32 @@ pub(crate) mod android {
         token: i64,
         waker: AndroidAppWaker,
         visual: Option<Event>,
+        rejection: Option<&'static str>,
         terminal: Option<TerminalEditor>,
+    }
+
+    impl Inbox {
+        fn reject(&mut self, message: &'static str) -> bool {
+            self.rejection = Some(message);
+            self.waker.wake();
+            false
+        }
+
+        fn submit(&mut self, input: TerminalInput) -> bool {
+            let Some(terminal) = &self.terminal else {
+                return false;
+            };
+            match terminal.send(input) {
+                Ok(()) => true,
+                Err(InteractionError::Busy) => {
+                    self.reject("Terminal input was not sent because its queue is full.")
+                }
+                Err(InteractionError::Closed) => {
+                    self.reject("Terminal input was not sent because the session closed.")
+                }
+                Err(_) => self.reject("The terminal did not accept this keyboard input."),
+            }
+        }
     }
 
     #[derive(Default)]
@@ -73,6 +101,20 @@ pub(crate) mod android {
             terminal: Option<TerminalEditor>,
         ) -> Result<()> {
             self.close(app);
+            if !(0..=4).contains(&mode)
+                || !(1..=MAX_UNITS).contains(&limit)
+                || text.chars().take(limit + 1).count() > limit
+            {
+                return Err(Error::ParseFailed(
+                    "editor field exceeds its input limit".into(),
+                ));
+            }
+            let units = Zeroizing::new(text.encode_utf16().take(MAX_UNITS + 1).collect::<Vec<_>>());
+            if units.len() > MAX_UNITS {
+                return Err(Error::ParseFailed(
+                    "editor text exceeds its UTF-16 limit".into(),
+                ));
+            }
             let token = GENERATION
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
                 .expect("IME generation IDs exhausted");
@@ -80,10 +122,10 @@ pub(crate) mod android {
                 token,
                 waker: app.create_waker(),
                 visual: None,
+                rejection: None,
                 terminal,
             });
             self.0 = Some(token);
-            let units = Zeroizing::new(text.encode_utf16().collect::<Vec<_>>());
             let result = jni_activity::call(app, |env, activity| {
                 let input = env.new_char_array(units.len())?;
                 input.set_region(env, 0, &units)?;
@@ -133,6 +175,16 @@ pub(crate) mod android {
                 .as_mut()
                 .filter(|queue| self.0 == Some(queue.token))?
                 .visual
+                .take()
+        }
+
+        pub fn take_rejection(&self) -> Option<&'static str> {
+            INPUT
+                .lock()
+                .unwrap()
+                .as_mut()
+                .filter(|queue| self.0 == Some(queue.token))?
+                .rejection
                 .take()
         }
 
@@ -229,8 +281,8 @@ pub(crate) mod android {
                 return Ok(false);
             };
             let mut text = Zeroizing::new(text);
-            let visual = match (kind, &queue.terminal) {
-                (1, None) => {
+            let visual = match (kind, queue.terminal.is_some()) {
+                (1, false) => {
                     let from_unit = |offset: i32| char_index(&text, usize::try_from(offset).ok()?);
                     let (Some(anchor), Some(cursor)) = (from_unit(anchor), from_unit(cursor))
                     else {
@@ -245,27 +297,30 @@ pub(crate) mod android {
                         composition,
                     }
                 }
-                (2, Some(_)) => Event::Preedit(std::mem::take(&mut *text)),
-                (3, Some(terminal)) => {
+                (2, true) => Event::Preedit(std::mem::take(&mut *text)),
+                (3, true) => {
                     let input = match text.as_str() {
                         "\r" | "\n" => TerminalInput::Key(Key::Enter, Modifiers::default()),
                         "\t" => TerminalInput::Key(Key::Tab, Modifiers::default()),
-                        _ if text.chars().any(char::is_control) => return Ok(false),
+                        _ if text.chars().any(char::is_control) => {
+                            return Ok(queue
+                                .reject("The keyboard committed unsupported control characters."));
+                        }
                         _ => TerminalInput::Commit(std::mem::take(&mut *text)),
                     };
-                    if !terminal.send(input) {
-                        return Ok(false);
-                    }
-                    Event::Preedit(String::new())
+                    return Ok(queue.submit(input));
                 }
-                (4, Some(terminal)) if (0..=64).contains(&anchor) && (0..=64).contains(&cursor) => {
-                    return Ok(terminal.send(TerminalInput::Delete {
+                (4, true) if (0..=64).contains(&anchor) && (0..=64).contains(&cursor) => {
+                    return Ok(queue.submit(TerminalInput::Delete {
                         before: anchor as usize,
                         after: cursor as usize,
                     }));
                 }
-                (5, Some(terminal)) => {
-                    return Ok(terminal.send(TerminalInput::Key(Key::Enter, Modifiers::default())));
+                (5, true) => {
+                    return Ok(queue.submit(TerminalInput::Key(Key::Enter, Modifiers::default())));
+                }
+                (6, _) => {
+                    return Ok(queue.reject("The keyboard input exceeded the editor bounds."));
                 }
                 _ => return Ok(false),
             };

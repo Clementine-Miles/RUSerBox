@@ -47,14 +47,16 @@ pub(crate) struct TerminalEditor {
 }
 
 impl TerminalEditor {
-    pub fn send(&self, input: TerminalInput) -> bool {
-        let accepted = self
-            .modifiers
-            .submit(input, |input| self.control.try_input(input).is_ok());
-        if accepted {
+    pub fn send(&self, input: TerminalInput) -> Result<(), InteractionError> {
+        let mut result = Ok(());
+        self.modifiers.submit(input, |input| {
+            result = self.control.try_input(input);
+            result.is_ok()
+        });
+        if result.is_ok() {
             self.repaint.signal();
         }
-        accepted
+        result
     }
 }
 
