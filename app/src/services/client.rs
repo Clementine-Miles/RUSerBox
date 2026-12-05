@@ -31,16 +31,16 @@ pub(crate) use files::{FileSource, PendingFiles};
 use storage::{Repository, Update, Work};
 
 use super::{
+    connections::ConnectionPool,
     hosts::{
         HostPage, NewHost, ResolvedLogin, SavedHost,
         edit::{HostDraft, HostFilter, TrustReview},
     },
+    remote,
     terminal::{
         InteractionError, Phase, Snapshot, TerminalControl, android_input::KeyModifiers,
         font::FontProfile,
     },
-    connections::ConnectionPool,
-    remote,
     workspace::{OpenTab, Program, TabId, TabState, Workspace, ZellijMode},
 };
 

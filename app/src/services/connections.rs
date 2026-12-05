@@ -177,13 +177,16 @@ impl ConnectionPool {
     /// deleted, the next operation authenticates afresh. An operation in
     /// progress is cancelled.
     pub fn forget_profile(&self, profile_id: &str) {
-        self.entries.lock().expect("pool lock").retain(|key, pooled| {
-            let keep = !key.involves(profile_id);
-            if !keep {
-                pooled.slot.cancel();
-            }
-            keep
-        });
+        self.entries
+            .lock()
+            .expect("pool lock")
+            .retain(|key, pooled| {
+                let keep = !key.involves(profile_id);
+                if !keep {
+                    pooled.slot.cancel();
+                }
+                keep
+            });
     }
 
     /// Identities with an open connection, for diagnostics and tests.

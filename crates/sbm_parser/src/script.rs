@@ -936,7 +936,13 @@ fn unix_command(func: ShellFunc, opts: &ScriptOptions) -> String {
     }
 }
 
-pub fn replace_file_script(file: &str, content: &str, check: &str, tag: &str, refused: i32) -> String {
+pub fn replace_file_script(
+    file: &str,
+    content: &str,
+    check: &str,
+    tag: &str,
+    refused: i32,
+) -> String {
     format!(
         "set -e; f={f}; mkdir -p \"$(dirname \"$f\")\"; [ -f \"$f\" ] && cp \"$f\" \"$f.sbm-bak\" || rm -f \"$f.sbm-bak\"; \
          cat > \"$f.new\" <<'{tag}'\n{content}{tag}\n\

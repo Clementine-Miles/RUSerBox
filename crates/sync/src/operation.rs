@@ -27,14 +27,22 @@ pub struct Hlc {
 }
 
 impl Hlc {
-    pub const ZERO: Hlc = Hlc { ms: 0, counter: 0, device: 0 };
+    pub const ZERO: Hlc = Hlc {
+        ms: 0,
+        counter: 0,
+        device: 0,
+    };
 }
 
 /// Fixed-width lowercase hex (`ms` 12, `counter` 4, `device` 16 digits), so
 /// stamps sort as text in the order they sort as stamps.
 impl fmt::Display for Hlc {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:012x}{:04x}{:016x}", self.ms, self.counter, self.device)
+        write!(
+            f,
+            "{:012x}{:04x}{:016x}",
+            self.ms, self.counter, self.device
+        )
     }
 }
 
@@ -53,11 +61,19 @@ impl FromStr for Hlc {
     type Err = BadHlc;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if s.len() != 32 || !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        if s.len() != 32
+            || !s
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
             return Err(BadHlc);
         }
         let hex = |r: std::ops::Range<usize>| u64::from_str_radix(&s[r], 16).map_err(|_| BadHlc);
-        Ok(Hlc { ms: hex(0..12)?, counter: hex(12..16)? as u16, device: hex(16..32)? })
+        Ok(Hlc {
+            ms: hex(0..12)?,
+            counter: hex(12..16)? as u16,
+            device: hex(16..32)?,
+        })
     }
 }
 
@@ -69,7 +85,9 @@ impl Serialize for Hlc {
 
 impl<'de> Deserialize<'de> for Hlc {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        String::deserialize(d)?.parse().map_err(serde::de::Error::custom)
+        String::deserialize(d)?
+            .parse()
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -85,7 +103,11 @@ pub struct Clock {
 impl Clock {
     /// [device] is made once per install and kept on the device.
     pub fn new(device: u64) -> Self {
-        Clock { device, ms: 0, counter: 0 }
+        Clock {
+            device,
+            ms: 0,
+            counter: 0,
+        }
     }
 
     /// A clock that resumes after [last], this device's newest stamp or the
@@ -118,7 +140,11 @@ impl Clock {
         } else {
             self.counter += 1;
         }
-        Hlc { ms: self.ms, counter: self.counter, device: self.device }
+        Hlc {
+            ms: self.ms,
+            counter: self.counter,
+            device: self.device,
+        }
     }
 
     /// [h] came from elsewhere: the next local stamp goes after it, so a

@@ -162,7 +162,10 @@ impl ClientStore {
                 if current.host_id != forward.host_id {
                     return Err(Error::PortForwardHost);
                 }
-                stored.rev = current.rev.checked_add(1).ok_or(Error::HostRevisionExhausted)?;
+                stored.rev = current
+                    .rev
+                    .checked_add(1)
+                    .ok_or(Error::HostRevisionExhausted)?;
             }
             (Some(_), None) => return Err(Error::CredentialAlreadyExists),
             _ => return Err(Error::HostRevisionChanged),

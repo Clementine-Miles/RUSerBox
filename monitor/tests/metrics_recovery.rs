@@ -40,10 +40,16 @@ fn a_later_schema_is_refused() {
     {
         let db = redb::Database::open(&path).unwrap();
         let tx = db.begin_write().unwrap();
-        tx.open_table(redb::TableDefinition::<&str, u64>::new("metrics_schema")).unwrap().insert("schema", 3).unwrap();
+        tx.open_table(redb::TableDefinition::<&str, u64>::new("metrics_schema"))
+            .unwrap()
+            .insert("schema", 3)
+            .unwrap();
         tx.commit().unwrap();
     }
-    assert!(matches!(MetricsStore::open(&path, budget()), Err(Error::Version)));
+    assert!(matches!(
+        MetricsStore::open(&path, budget()),
+        Err(Error::Version)
+    ));
 }
 
 #[test]
@@ -75,14 +81,18 @@ fn damaged_files_are_refused_without_panicking_or_being_replaced() {
 #[test]
 #[ignore = "child process of a_killed_sampler_loses_at_most_the_sample_in_flight"]
 fn sampler_child() {
-    let Some(path) = std::env::var_os("RBX_METRICS_DB") else { return };
+    let Some(path) = std::env::var_os("RBX_METRICS_DB") else {
+        return;
+    };
     let store = MetricsStore::open(Path::new(&path), budget()).unwrap();
     use std::io::Write;
     let mut out = std::io::stdout().lock();
     // Runs until the parent kills this process.
     #[allow(clippy::for_unbounded_range)]
     for n in 0i64.. {
-        store.store_sample(1_000_000 + n * 1000, aggregate(n)).unwrap();
+        store
+            .store_sample(1_000_000 + n * 1000, aggregate(n))
+            .unwrap();
         writeln!(out, "{n}").unwrap();
         out.flush().unwrap();
     }
@@ -94,7 +104,13 @@ fn a_killed_sampler_loses_at_most_the_sample_in_flight() {
     let path = dir.path().join("metrics.redb");
     drop(MetricsStore::create(&path, budget()).unwrap());
     let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "sampler_child", "--ignored", "--nocapture", "--test-threads=1"])
+        .args([
+            "--exact",
+            "sampler_child",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env("RBX_METRICS_DB", &path)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -113,10 +129,20 @@ fn a_killed_sampler_loses_at_most_the_sample_in_flight() {
     child.wait().unwrap();
     let last = last.unwrap();
     let store = MetricsStore::open(&path, budget()).unwrap();
-    let history = store.sample_history(1_000_000, 1_000_000 + 1_000_000, 1000, 300).unwrap();
+    let history = store
+        .sample_history(1_000_000, 1_000_000 + 1_000_000, 1000, 300)
+        .unwrap();
     let count = history.len() as i64;
-    assert!(count > last && count <= last + 2, "acknowledged {} samples, found {count}", last + 1);
+    assert!(
+        count > last && count <= last + 2,
+        "acknowledged {} samples, found {count}",
+        last + 1
+    );
     for (n, bucket) in history.iter().enumerate() {
-        assert_eq!(bucket.timestamp_ms, 1_000_000 + n as i64 * 1000, "a gap in committed samples");
+        assert_eq!(
+            bucket.timestamp_ms,
+            1_000_000 + n as i64 * 1000,
+            "a gap in committed samples"
+        );
     }
 }

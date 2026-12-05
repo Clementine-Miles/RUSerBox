@@ -1,9 +1,9 @@
 #![cfg(target_os = "linux")]
 
-#[path = "velocity/cases.rs"]
-mod velocity;
 #[path = "terminal/cases.rs"]
 mod terminal;
+#[path = "velocity/cases.rs"]
+mod velocity;
 
 use std::{
     fs,

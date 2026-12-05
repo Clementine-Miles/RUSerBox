@@ -9,7 +9,11 @@ use sbm_parser::common::parse_hostname;
 use std::process::Command;
 
 fn host_command() -> &'static str {
-    LINUX.iter().find(|c| c.key == commands::HOST).expect("Linux has a host command").cmd
+    LINUX
+        .iter()
+        .find(|c| c.key == commands::HOST)
+        .expect("Linux has a host command")
+        .cmd
 }
 
 /// What `sh` prints for the command with `/etc/hostname` read from [file].
@@ -26,8 +30,14 @@ fn run_with(file: &std::path::Path) -> String {
 }
 
 fn uname_n() -> String {
-    let out = Command::new("uname").arg("-n").output().expect("uname runs");
-    String::from_utf8(out.stdout).expect("utf-8").trim().to_string()
+    let out = Command::new("uname")
+        .arg("-n")
+        .output()
+        .expect("uname runs");
+    String::from_utf8(out.stdout)
+        .expect("utf-8")
+        .trim()
+        .to_string()
 }
 
 #[test]
@@ -73,6 +83,9 @@ fn a_path_with_a_space_is_one_argument() {
 #[test]
 fn this_machine_has_a_name_either_way() {
     // macOS has no /etc/hostname and a Linux runner has one: both answer.
-    let out = Command::new("sh").args(["-c", host_command()]).output().unwrap();
+    let out = Command::new("sh")
+        .args(["-c", host_command()])
+        .output()
+        .unwrap();
     assert!(parse_hostname(&String::from_utf8_lossy(&out.stdout)).is_some());
 }

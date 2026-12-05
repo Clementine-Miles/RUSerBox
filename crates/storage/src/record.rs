@@ -327,7 +327,10 @@ mod tests {
     #[test]
     fn envelope_versions_key_ids_and_cross_table_substitution_are_refused() {
         let cipher = Cipher::new([9; 16], 3, Zeroizing::new([6; 32])).unwrap();
-        let setting = Setting { toml: "a = 1\n".into(), updated_at: 1 };
+        let setting = Setting {
+            toml: "a = 1\n".into(),
+            updated_at: 1,
+        };
         let record = cipher.seal("name", &setting).unwrap();
         let with = |offset: usize, bytes: &[u8]| {
             let mut changed = record.clone();
@@ -336,28 +339,64 @@ mod tests {
         };
         // Header fields are checked before authentication, so a newer
         // format reads as unsupported rather than as tampering.
-        assert!(matches!(cipher.open("name", &with(0, b"RBXD")), Err(Error::Envelope)));
-        assert!(matches!(cipher.open("name", &with(4, &[2])), Err(Error::Version)));
-        assert!(matches!(cipher.open("name", &with(5, &[1])), Err(Error::Version)));
-        assert!(matches!(cipher.open("name", &with(6, &2u16.to_be_bytes())), Err(Error::Version)));
-        assert!(matches!(cipher.open("name", &with(8, &4u32.to_be_bytes())), Err(Error::KeyId(4))));
-        assert!(matches!(cipher.open("name", &with(56, &u32::MAX.to_be_bytes())), Err(Error::Bounds)));
+        assert!(matches!(
+            cipher.open("name", &with(0, b"RBXD")),
+            Err(Error::Envelope)
+        ));
+        assert!(matches!(
+            cipher.open("name", &with(4, &[2])),
+            Err(Error::Version)
+        ));
+        assert!(matches!(
+            cipher.open("name", &with(5, &[1])),
+            Err(Error::Version)
+        ));
+        assert!(matches!(
+            cipher.open("name", &with(6, &2u16.to_be_bytes())),
+            Err(Error::Version)
+        ));
+        assert!(matches!(
+            cipher.open("name", &with(8, &4u32.to_be_bytes())),
+            Err(Error::KeyId(4))
+        ));
+        assert!(matches!(
+            cipher.open("name", &with(56, &u32::MAX.to_be_bytes())),
+            Err(Error::Bounds)
+        ));
         // A rotated-key reader refuses old records by ID rather than guessing.
         let rotated = Cipher::new([9; 16], 4, Zeroizing::new([6; 32])).unwrap();
-        assert!(matches!(rotated.open("name", &record), Err(Error::KeyId(3))));
+        assert!(matches!(
+            rotated.open("name", &record),
+            Err(Error::KeyId(3))
+        ));
 
         // A record moved to another table or row does not authenticate there.
         let pin = cipher.seal_pin(b"name", b"wire").unwrap();
-        assert!(matches!(cipher.open("name", &pin), Err(Error::Authentication)));
-        assert!(matches!(cipher.open_pin(b"name", &record), Err(Error::Authentication)));
-        assert!(matches!(cipher.open("other-name", &record), Err(Error::Authentication)));
+        assert!(matches!(
+            cipher.open("name", &pin),
+            Err(Error::Authentication)
+        ));
+        assert!(matches!(
+            cipher.open_pin(b"name", &record),
+            Err(Error::Authentication)
+        ));
+        assert!(matches!(
+            cipher.open("other-name", &record),
+            Err(Error::Authentication)
+        ));
         // Two writers (different salts) never produce interchangeable records.
         let second = Cipher::new([9; 16], 3, Zeroizing::new([6; 32])).unwrap();
         assert_eq!(second.open("name", &record).unwrap().toml, setting.toml);
-        assert_ne!(second.seal("name", &setting).unwrap()[12..44], record[12..44]);
+        assert_ne!(
+            second.seal("name", &setting).unwrap()[12..44],
+            record[12..44]
+        );
         // Wrong master key.
         let wrong = Cipher::new([9; 16], 3, Zeroizing::new([7; 32])).unwrap();
-        assert!(matches!(wrong.open("name", &record), Err(Error::Authentication)));
+        assert!(matches!(
+            wrong.open("name", &record),
+            Err(Error::Authentication)
+        ));
     }
 
     #[test]

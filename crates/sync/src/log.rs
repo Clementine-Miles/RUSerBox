@@ -39,7 +39,11 @@ pub struct Appended {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Page {
-    Batches { log: Option<String>, batches: Vec<(i64, Vec<u8>)>, more: bool },
+    Batches {
+        log: Option<String>,
+        batches: Vec<(i64, Vec<u8>)>,
+        more: bool,
+    },
     /// The batches after the cursor are gone, or it was of another log: the
     /// snapshot is read, then the log after it.
     Compacted { log: Option<String> },
@@ -84,7 +88,11 @@ fn hlc_text(h: Option<Hlc>) -> String {
 
 impl<H: Host, T: LogTransport, S: Seal> LogSync<H, T, S> {
     pub fn new(host: Arc<H>, transport: Arc<T>, seal: Arc<S>) -> Self {
-        Self { core: Core::new(host, transport.clone(), seal, PREFIX, Naming::Keyed), transport, unanswered: Mutex::new(None) }
+        Self {
+            core: Core::new(host, transport.clone(), seal, PREFIX, Naming::Keyed),
+            transport,
+            unanswered: Mutex::new(None),
+        }
     }
 
     /// Whether the last read stopped at a newer build's batch: this device
@@ -134,7 +142,15 @@ impl<H: Host, T: LogTransport, S: Seal> LogSync<H, T, S> {
         // A snapshot goes past the last one: a batch makes room for it.
         let body = self.core.seal.seal(&engine::encode(&[], Map::new())?)?;
         let last = self.core.get_hlc(SENT).await?;
-        self.append(&run, Batch { key: engine::new_key(), body, last }).await?;
+        self.append(
+            &run,
+            Batch {
+                key: engine::new_key(),
+                body,
+                last,
+            },
+        )
+        .await?;
         self.pull_in(&run).await?;
         if !self.write_snapshot(&run).await? {
             return Err(Error::Host("no snapshot written".into()));
@@ -151,25 +167,54 @@ impl<H: Host, T: LogTransport, S: Seal> LogSync<H, T, S> {
         self.core.begin_read();
         loop {
             let cursor = self.core.get_int(CURSOR).await?;
-            let log = if cursor == 0 { None } else { self.core.get(LOG).await? };
+            let log = if cursor == 0 {
+                None
+            } else {
+                self.core.get(LOG).await?
+            };
             match self.transport.read(cursor, log).await? {
                 Page::Compacted { log } => {
                     let Some(snapshot) = self.transport.snapshot().await? else {
                         // A log made anew, with nothing covering it: read it
                         // from its start.
-                        self.core.put(vec![(LOG, log), (CURSOR, Some("0".into()))]).await?;
+                        self.core
+                            .put(vec![(LOG, log), (CURSOR, Some("0".into()))])
+                            .await?;
                         if cursor == 0 {
                             return Ok(());
                         }
                         continue;
                     };
-                    let ops = self.core.decode(&snapshot.body, &format!("snapshot {}", snapshot.seq)).await?;
-                    self.core.apply(run, ops, self.state(vec![(LOG, Some(snapshot.log)), (CURSOR, Some(snapshot.seq.to_string()))]), false).await?;
+                    let ops = self
+                        .core
+                        .decode(&snapshot.body, &format!("snapshot {}", snapshot.seq))
+                        .await?;
+                    self.core
+                        .apply(
+                            run,
+                            ops,
+                            self.state(vec![
+                                (LOG, Some(snapshot.log)),
+                                (CURSOR, Some(snapshot.seq.to_string())),
+                            ]),
+                            false,
+                        )
+                        .await?;
                 }
                 Page::Batches { log, batches, more } => {
                     for (seq, body) in batches {
                         let ops = self.core.decode(&body, &format!("batch {seq}")).await?;
-                        self.core.apply(run, ops, self.state(vec![(LOG, log.clone()), (CURSOR, Some(seq.to_string()))]), false).await?;
+                        self.core
+                            .apply(
+                                run,
+                                ops,
+                                self.state(vec![
+                                    (LOG, log.clone()),
+                                    (CURSOR, Some(seq.to_string())),
+                                ]),
+                                false,
+                            )
+                            .await?;
                     }
                     if !more {
                         return Ok(());
@@ -180,7 +225,10 @@ impl<H: Host, T: LogTransport, S: Seal> LogSync<H, T, S> {
     }
 
     fn state(&self, values: Vec<(&str, Option<String>)>) -> Vec<(String, Option<String>)> {
-        values.into_iter().map(|(k, v)| (format!("{PREFIX}{k}"), v)).collect()
+        values
+            .into_iter()
+            .map(|(k, v)| (format!("{PREFIX}{k}"), v))
+            .collect()
     }
 
     async fn push(&self, run: &Run<'_>) -> Result<()> {
@@ -195,7 +243,10 @@ impl<H: Host, T: LogTransport, S: Seal> LogSync<H, T, S> {
             let mut held = self.unanswered.lock().unwrap_or_else(|e| e.into_inner());
             // Not sent as far as this device knows: what was sent did not
             // move, so its records are read and sent again below.
-            if held.as_ref().is_some_and(|(_, at)| now_ms() - at > UNANSWERED_MAX_MS) {
+            if held
+                .as_ref()
+                .is_some_and(|(_, at)| now_ms() - at > UNANSWERED_MAX_MS)
+            {
                 *held = None;
             }
             held.as_ref().map(|(b, _)| b.clone())
@@ -205,13 +256,23 @@ impl<H: Host, T: LogTransport, S: Seal> LogSync<H, T, S> {
         }
         core.host.stamp().await?;
         let sent = core.get_hlc(SENT).await?;
-        let all = if joining { core.host.all().await? } else { core.host.pending(sent).await? };
+        let all = if joining {
+            core.host.all().await?
+        } else {
+            core.host.pending(sent).await?
+        };
         let carried: Vec<_> = all.iter().filter(|r| run.carries(&r.c)).cloned().collect();
         let (ops, complete) = core.ops_of(&carried).await?;
         // A record that could not be read stops the send just before it, so it
         // and what follows are read again next time.
         let stopped = ops.last().map(|op| op.h);
-        let stamped: Vec<_> = if complete { all } else { all.into_iter().filter(|r| stopped.is_some_and(|h| r.h <= h)).collect() };
+        let stamped: Vec<_> = if complete {
+            all
+        } else {
+            all.into_iter()
+                .filter(|r| stopped.is_some_and(|h| r.h <= h))
+                .collect()
+        };
         let mine = core.device().await?;
         let mut last = sent;
         for (chunk, body) in core.batches(ops)? {
@@ -220,10 +281,23 @@ impl<H: Host, T: LogTransport, S: Seal> LogSync<H, T, S> {
                     last = Some(op.h);
                 }
             }
-            compact |= self.append(run, Batch { key: engine::new_key(), body, last }).await?;
+            compact |= self
+                .append(
+                    run,
+                    Batch {
+                        key: engine::new_key(),
+                        body,
+                        last,
+                    },
+                )
+                .await?;
         }
         // Past what was left out too, so it is not looked at again.
-        let newest = stamped.iter().map(|r| r.h).filter(|h| h.device == mine).fold(last, |a, h| if Some(h) > a { Some(h) } else { a });
+        let newest = stamped
+            .iter()
+            .map(|r| r.h)
+            .filter(|h| h.device == mine)
+            .fold(last, |a, h| if Some(h) > a { Some(h) } else { a });
         if newest != last {
             core.put(vec![(SENT, Some(hlc_text(newest)))]).await?;
         }
@@ -251,7 +325,11 @@ impl<H: Host, T: LogTransport, S: Seal> LogSync<H, T, S> {
                 };
                 *held = Some((batch.clone(), at));
             }
-            let appended = match self.transport.append(batch.key.clone(), batch.body.clone()).await {
+            let appended = match self
+                .transport
+                .append(batch.key.clone(), batch.body.clone())
+                .await
+            {
                 Err(Error::LogFull) if !compacted => {
                     self.pull_in(run).await?;
                     if !self.write_snapshot(run).await? {
@@ -271,7 +349,9 @@ impl<H: Host, T: LogTransport, S: Seal> LogSync<H, T, S> {
             }
             // Right after the cursor: nothing between to read, and this batch
             // is what is here already.
-            if (log.is_none() || log.as_deref() == Some(&appended.log)) && appended.seq == cursor + 1 {
+            if (log.is_none() || log.as_deref() == Some(&appended.log))
+                && appended.seq == cursor + 1
+            {
                 state.push((CURSOR, Some(appended.seq.to_string())));
             }
             core.put(state).await?;
@@ -287,15 +367,21 @@ impl<H: Host, T: LogTransport, S: Seal> LogSync<H, T, S> {
             return Ok(false);
         }
         let Some(ops) = core.snapshot_ops(run).await? else {
-            core.host.warn("Sync snapshot left: a record could not be read".into());
+            core.host
+                .warn("Sync snapshot left: a record could not be read".into());
             return Ok(false);
         };
         let body = core.seal.seal(&engine::encode(&ops, Map::new())?)?;
         if !self.transport.put_snapshot(cursor, body).await? {
-            core.host.warn(format!("Sync snapshot at {cursor}: another is there already"));
+            core.host.warn(format!(
+                "Sync snapshot at {cursor}: another is there already"
+            ));
             return Ok(true);
         }
-        let named: HashSet<String> = ops.iter().filter_map(|op| Core::<H, T, S>::blob_of(&op.d).map(str::to_string)).collect();
+        let named: HashSet<String> = ops
+            .iter()
+            .filter_map(|op| Core::<H, T, S>::blob_of(&op.d).map(str::to_string))
+            .collect();
         core.sweep_blobs(named).await;
         Ok(true)
     }
@@ -303,14 +389,27 @@ impl<H: Host, T: LogTransport, S: Seal> LogSync<H, T, S> {
     /// Forgets the log: the next sync reads it from its start and joins it
     /// again. For another account, or what is carried changing.
     pub async fn forget(host: &H) -> Result<()> {
-        host.set_state([LOG, CURSOR, SENT, JOINED].iter().map(|k| (format!("{PREFIX}{k}"), None)).collect()).await?;
+        host.set_state(
+            [LOG, CURSOR, SENT, JOINED]
+                .iter()
+                .map(|k| (format!("{PREFIX}{k}"), None))
+                .collect(),
+        )
+        .await?;
         host.forget_passed(PREFIX.to_string()).await
     }
 
     /// The log of [account] from now on: another account's is forgotten.
     pub async fn bind(host: &H, account: &str) -> Result<()> {
         let key = format!("{PREFIX}{ACCOUNT}");
-        if host.state(vec![key.clone()]).await?.pop().flatten().as_deref() == Some(account) {
+        if host
+            .state(vec![key.clone()])
+            .await?
+            .pop()
+            .flatten()
+            .as_deref()
+            == Some(account)
+        {
             return Ok(());
         }
         Self::forget(host).await?;

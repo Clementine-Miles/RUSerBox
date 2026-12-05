@@ -16,11 +16,11 @@ use zeroize::Zeroizing;
 use super::Repaint;
 use crate::{
     services::{
+        forwards::{self, ForwardRule, HostForwards},
         hosts::{
             self, HostPage, NewHost, ResolvedLogin, SavedHost,
             edit::{self as host_edit, HostDraft, HostFilter, TrustReview},
         },
-        forwards::{self, ForwardRule, HostForwards},
         preferences, remote,
         terminal::font::FontProfile,
         workspace::Program,
@@ -288,8 +288,8 @@ impl Repository {
                 .map_err(|_| "The key document reader stopped")?
                 .map_err(|error| format!("Could not read key: {error}"))?;
             tokio::task::spawn_blocking(move || apply(&store, key))
-            .await
-            .map_err(|_| "Client storage worker stopped")?
+                .await
+                .map_err(|_| "Client storage worker stopped")?
         });
         Ok(())
     }

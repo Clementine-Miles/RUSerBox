@@ -42,6 +42,9 @@ mod tests {
 
     #[test]
     fn names_on_the_wire_are_snake_case() {
-        assert_eq!(serde_json::to_string(&SudoEntry::SudoNoPassword).unwrap(), "\"sudo_no_password\"");
+        assert_eq!(
+            serde_json::to_string(&SudoEntry::SudoNoPassword).unwrap(),
+            "\"sudo_no_password\""
+        );
     }
 }

@@ -11,9 +11,9 @@ use std::collections::HashMap;
 use ruserbox_ssh::{ExecError, ExecOutput};
 use sbm_parser::{
     ServerStatus, SystemType,
+    libvirt::{self, Guest, PowerAction, VirtError},
     output::CommandOutput,
     script::{parse_script_output, shell_quote_unix, status_program, sudo_password_rejected},
-    libvirt::{self, Guest, PowerAction, VirtError},
     service::{
         self, DetectedManager, ServiceAction, ServiceListing, ServiceManagerType, ServiceUnit,
         listing_commands, parse_listing, parse_probe,

@@ -70,7 +70,11 @@ pub fn cpu_used_percent(pre: &CpuCore, now: &CpuCore) -> f64 {
     }
     let idle_delta = now.idle as i64 - pre.idle as i64;
     let used = idle_delta as f64 / total_delta as f64;
-    if used.is_nan() { 0.0 } else { 100.0 - used * 100.0 }
+    if used.is_nan() {
+        0.0
+    } else {
+        100.0 - used * 100.0
+    }
 }
 
 /// Memory in KiB (Dart `Memory`, from meminfo)
@@ -87,7 +91,11 @@ impl Memory {
         if self.total == 0 {
             return 0.0;
         }
-        let avail = if self.avail == 0 { self.free } else { self.avail };
+        let avail = if self.avail == 0 {
+            self.free
+        } else {
+            self.avail
+        };
         avail as f64 / self.total as f64
     }
 
@@ -663,7 +671,11 @@ pub fn disk_total(disks: &[Disk], count_network: bool) -> DiskTotal {
             }
             return;
         }
-        let unique = format!("{}:{}", disk.path, disk.kname.as_deref().unwrap_or("unknown"));
+        let unique = format!(
+            "{}:{}",
+            disk.path,
+            disk.kname.as_deref().unwrap_or("unknown")
+        );
         if !t.seen.contains(&unique) {
             t.seen.push(unique);
             t.used += disk.used;
@@ -698,7 +710,14 @@ pub fn disk_total(disks: &[Disk], count_network: bool) -> DiskTotal {
 pub struct Temperatures(pub BTreeMap<String, f64>);
 
 /// CPU temperature device priority (Dart `_cpuTemp`)
-const CPU_TEMP_KEYS: [&str; 6] = ["x86_pkg_temp", "coretemp", "k10temp", "zenpower", "cpu_thermal", "soc"];
+const CPU_TEMP_KEYS: [&str; 6] = [
+    "x86_pkg_temp",
+    "coretemp",
+    "k10temp",
+    "zenpower",
+    "cpu_thermal",
+    "soc",
+];
 
 impl Temperatures {
     pub fn is_empty(&self) -> bool {

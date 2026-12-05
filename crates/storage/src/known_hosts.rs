@@ -155,8 +155,7 @@ impl ClientStore {
         &self,
         endpoint: KnownHostEndpoint<'_>,
     ) -> Result<Vec<PinnedHostKey>, Error> {
-        endpoint
-            .prefix()?;
+        endpoint.prefix()?;
         self.host_key_algorithms(endpoint)?
             .into_iter()
             .filter_map(|algorithm| match self.host_key(endpoint, &algorithm) {
@@ -201,8 +200,7 @@ impl ClientStore {
                 ));
             }
         }
-        if current.len() != reviewed.len()
-            || !current.iter().all(|(_, pin)| reviewed.contains(pin))
+        if current.len() != reviewed.len() || !current.iter().all(|(_, pin)| reviewed.contains(pin))
         {
             return Err(Error::HostKeysChanged);
         }

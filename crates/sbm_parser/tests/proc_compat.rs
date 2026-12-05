@@ -12,8 +12,8 @@ use std::fs;
 
 use sbm_parser::SystemType;
 use sbm_parser::proc::{
-    Proc, ProcKillOutcome, ProcLoad, ProcSignal, ProcSortMode, PsParseFailure, PsResult, kill_command,
-    kill_outcome, kill_supported, signals_for,
+    Proc, ProcKillOutcome, ProcLoad, ProcSignal, ProcSortMode, PsParseFailure, PsResult,
+    kill_command, kill_outcome, kill_supported, signals_for,
 };
 
 /// What the process function printed, one file per platform.
@@ -309,7 +309,6 @@ PID %CPU %MEM RSS COMMAND
     assert_eq!(unix_proc.cpu, None);
     assert_eq!(unix_proc.mem, None);
     assert_eq!(unix_proc.rss_kb(), None);
-
 }
 
 #[test]
@@ -383,10 +382,19 @@ fn sorted_by_reorders_processes_and_keeps_metadata() {
     assert_eq!(order(ProcSortMode::User), [1, 2, 3]);
     assert_eq!(order(ProcSortMode::Name), [1, 2, 3]);
 
-    assert_eq!(pids(&original.sorted_by(ProcSortMode::Cpu, Some(true))), [3, 2, 1]);
-    assert_eq!(pids(&original.sorted_by(ProcSortMode::Pid, Some(false))), [3, 2, 1]);
+    assert_eq!(
+        pids(&original.sorted_by(ProcSortMode::Cpu, Some(true))),
+        [3, 2, 1]
+    );
+    assert_eq!(
+        pids(&original.sorted_by(ProcSortMode::Pid, Some(false))),
+        [3, 2, 1]
+    );
     // An absent RSS is last either way round.
-    assert_eq!(pids(&original.sorted_by(ProcSortMode::Rss, Some(true))), [2, 3, 1]);
+    assert_eq!(
+        pids(&original.sorted_by(ProcSortMode::Rss, Some(true))),
+        [2, 3, 1]
+    );
 
     let sorted = original.sorted_by(ProcSortMode::Pid, None);
     assert_eq!(sorted.issue, original.issue);
@@ -495,8 +503,14 @@ fn macos_lstart_is_the_identity_and_etime_counts_days() {
     );
     let launchd = find(&result, 1);
     assert_eq!(launchd.ppid, Some(0));
-    assert_eq!(launchd.start_id.as_deref(), Some("Tue_Sep_15_02:35:59_2026"));
-    assert_eq!(launchd.elapsed_seconds, Some(86400 + 22 * 3600 + 19 * 60 + 56));
+    assert_eq!(
+        launchd.start_id.as_deref(),
+        Some("Tue_Sep_15_02:35:59_2026")
+    );
+    assert_eq!(
+        launchd.elapsed_seconds,
+        Some(86400 + 22 * 3600 + 19 * 60 + 56)
+    );
     assert_eq!(launchd.name(), "launchd");
     assert_eq!(launchd.threads, None);
 }
@@ -537,8 +551,8 @@ fn load_line_absent_or_malformed_means_no_load_and_the_table_still_parses() {
 
 #[test]
 fn load_line_is_kept_by_sorted_by() {
-    let result = parse(&format!("SrvBoxProc.Load 1 2 3\n{LOAD_TABLE}"))
-        .sorted_by(ProcSortMode::Pid, None);
+    let result =
+        parse(&format!("SrvBoxProc.Load 1 2 3\n{LOAD_TABLE}")).sorted_by(ProcSortMode::Pid, None);
     assert_eq!(
         result.load,
         Some(ProcLoad {
@@ -552,9 +566,7 @@ fn load_line_is_kept_by_sorted_by() {
 #[test]
 fn elapsed_time_reads_every_etime_form_and_refuses_nonsense() {
     let elapsed = |value: &str| {
-        parse(&format!("PID ELAPSED COMMAND\n1 {value} init\n"))
-            .procs[0]
-            .elapsed_seconds
+        parse(&format!("PID ELAPSED COMMAND\n1 {value} init\n")).procs[0].elapsed_seconds
     };
     assert_eq!(elapsed("05:03"), Some(303));
     assert_eq!(elapsed("1:02:03"), Some(3723));
@@ -579,8 +591,10 @@ fn kernel_row(line: &str) -> Proc {
 
 #[test]
 fn kthreadd_and_its_children_are_kernel_threads() {
-    assert!(kernel_row("2 0 root 0.0 0.0 0 0 ? S 0 1 00:00:00 31-00:00:00 2 - - [kthreadd]")
-        .is_kernel_thread());
+    assert!(
+        kernel_row("2 0 root 0.0 0.0 0 0 ? S 0 1 00:00:00 31-00:00:00 2 - - [kthreadd]")
+            .is_kernel_thread()
+    );
     assert!(
         kernel_row(
             "48 2 root 0.0 0.0 0 0 ? I< -20 1 00:00:00 31-00:00:00 9 - - [kworker/0:1H-kblockd]"
@@ -619,8 +633,14 @@ fn a_stop_is_offered_only_where_there_is_an_identity_to_check() {
 
 #[test]
 fn the_outcome_is_what_the_command_printed() {
-    assert_eq!(kill_outcome("SrvBoxKill.Succeeded"), ProcKillOutcome::Succeeded);
-    assert_eq!(kill_outcome("SrvBoxKill.TargetChanged"), ProcKillOutcome::TargetChanged);
+    assert_eq!(
+        kill_outcome("SrvBoxKill.Succeeded"),
+        ProcKillOutcome::Succeeded
+    );
+    assert_eq!(
+        kill_outcome("SrvBoxKill.TargetChanged"),
+        ProcKillOutcome::TargetChanged
+    );
     assert_eq!(kill_outcome("SrvBoxKill.Denied"), ProcKillOutcome::Denied);
     assert_eq!(kill_outcome("SrvBoxKill.Failed"), ProcKillOutcome::Failed);
     // Nothing printed is not success.

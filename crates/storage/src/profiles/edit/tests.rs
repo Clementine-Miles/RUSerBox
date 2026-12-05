@@ -404,8 +404,12 @@ use crate::MAX_ZELLIJ_SESSIONS_PER_HOST;
 #[test]
 fn forward_rules_are_listed_per_host_and_revision_checked() {
     let (_dir, _path, store) = store(38);
-    store.create_host_profile(&profile("a", "a.test"), None).unwrap();
-    store.create_host_profile(&profile("b", "b.test"), None).unwrap();
+    store
+        .create_host_profile(&profile("a", "a.test"), None)
+        .unwrap();
+    store
+        .create_host_profile(&profile("b", "b.test"), None)
+        .unwrap();
     let rule = |id: &str, host: &str| PortForward {
         id: id.into(),
         host_id: host.into(),

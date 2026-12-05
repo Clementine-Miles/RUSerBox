@@ -1,8 +1,8 @@
 //! Status and services of a saved machine, read through the shared parsers.
 
 use egui::{Button, Ui};
-use sbm_parser::service::{ServiceAction, ServiceManagerType, ServiceUnit};
 use sbm_parser::libvirt::{Guest, PowerAction};
+use sbm_parser::service::{ServiceAction, ServiceManagerType, ServiceUnit};
 
 use crate::services::{
     admin::{MAX_SHOWN_DISKS, Services, StatusSummary},
@@ -199,7 +199,11 @@ impl WorkspaceUi {
                 // systemd, s6-rc over s6): the person picks which to list.
                 ui.horizontal_wrapped(|ui| {
                     ui.weak("Also on this machine:");
-                    for other in services.available.iter().filter(|other| **other != services.manager) {
+                    for other in services
+                        .available
+                        .iter()
+                        .filter(|other| **other != services.manager)
+                    {
                         let label = match &other.location {
                             Some(location) => format!("{} ({location})", other.kind.display_name()),
                             None => other.kind.display_name().to_owned(),

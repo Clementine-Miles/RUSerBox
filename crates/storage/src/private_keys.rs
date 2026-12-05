@@ -139,7 +139,9 @@ impl ClientStore {
             .map_err(db_error)?
             .map(|row| {
                 check_record_size(row.value())?;
-                self.cipher.open_private_key(id, row.value()).map(|key| key.name)
+                self.cipher
+                    .open_private_key(id, row.value())
+                    .map(|key| key.name)
             })
             .transpose()?
         else {

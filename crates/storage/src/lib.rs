@@ -7,11 +7,10 @@ mod record;
 pub use known_hosts::{KnownHostEndpoint, PinnedHostKey};
 pub use private_keys::PrivateKey;
 pub use profiles::{
-    Credential, CredentialKind, HostEdit, HostJump, HostProfile, HostRemoval,
-    MAX_HOST_FIELD_BYTES, MAX_HOST_JUMPS, MAX_HOST_PROFILE_PAGE_SIZE, MAX_HOST_SCAN,
-    MAX_HOST_TAGS, MAX_PORT_FORWARDS_PER_HOST, MAX_SSH_ROUTE_HOPS, MAX_ZELLIJ_SESSIONS_PER_HOST, MonitorSettings,
-    PortForward, SshLoginProfile, SshRouteProfile, SshSettings, StoredSshCredential,
-    ZellijSession,
+    Credential, CredentialKind, HostEdit, HostJump, HostProfile, HostRemoval, MAX_HOST_FIELD_BYTES,
+    MAX_HOST_JUMPS, MAX_HOST_PROFILE_PAGE_SIZE, MAX_HOST_SCAN, MAX_HOST_TAGS,
+    MAX_PORT_FORWARDS_PER_HOST, MAX_SSH_ROUTE_HOPS, MAX_ZELLIJ_SESSIONS_PER_HOST, MonitorSettings,
+    PortForward, SshLoginProfile, SshRouteProfile, SshSettings, StoredSshCredential, ZellijSession,
 };
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition, TableError};
@@ -145,9 +144,14 @@ const STALE_STAGING: std::time::Duration = std::time::Duration::from_secs(15 * 6
 /// hold only an unpublished database and the wrapped key of a master key
 /// that was never used. Recent ones may belong to a `create` in progress.
 fn remove_stale_staging(parent: &Path) {
-    let Ok(entries) = fs::read_dir(parent) else { return };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
     for entry in entries.flatten() {
-        let stale = entry.file_name().to_str().is_some_and(|name| name.starts_with(STAGING_PREFIX))
+        let stale = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(STAGING_PREFIX))
             && entry.file_type().is_ok_and(|kind| kind.is_dir())
             && entry
                 .metadata()
@@ -205,16 +209,31 @@ impl Metadata {
         let schema = get("schema")?;
         if schema.value() != SCHEMA {
             // A later schema is refused, never downgraded or rewritten.
-            return Err(if schema.value().starts_with(SCHEMA_FAMILY) { Error::Version } else { Error::Metadata });
+            return Err(if schema.value().starts_with(SCHEMA_FAMILY) {
+                Error::Version
+            } else {
+                Error::Metadata
+            });
         }
-        let id = get("database_id")?.value().try_into().map_err(|_| Error::Metadata)?;
-        let key_id =
-            u32::from_be_bytes(get("active_key")?.value().try_into().map_err(|_| Error::Metadata)?);
+        let id = get("database_id")?
+            .value()
+            .try_into()
+            .map_err(|_| Error::Metadata)?;
+        let key_id = u32::from_be_bytes(
+            get("active_key")?
+                .value()
+                .try_into()
+                .map_err(|_| Error::Metadata)?,
+        );
         let wrapped = get("wrapped_key")?.value().to_vec();
         if key_id == 0 || wrapped.is_empty() || wrapped.len() > MAX_WRAPPED_KEY {
             return Err(Error::Metadata);
         }
-        Ok(Self { id, key_id, wrapped })
+        Ok(Self {
+            id,
+            key_id,
+            wrapped,
+        })
     }
 }
 
@@ -291,11 +310,9 @@ impl ClientStore {
     /// and happens before the key is checked. Nothing here ever creates a
     /// file: a missing path is an I/O error.
     pub fn open(path: &Path, provider: &impl KeyProvider) -> Result<Self, Error> {
-        let verified = match contain(|| {
-            match redb::Builder::new().open_read_only(path) {
-                Ok(read_only) => Metadata::read(&read_only).map(Ok),
-                Err(error) => Ok(Err(error)),
-            }
+        let verified = match contain(|| match redb::Builder::new().open_read_only(path) {
+            Ok(read_only) => Metadata::read(&read_only).map(Ok),
+            Err(error) => Ok(Err(error)),
         }) {
             Ok(Ok(metadata)) => {
                 let master = provider.unwrap(&metadata.id, metadata.key_id, &metadata.wrapped)?;
@@ -305,11 +322,9 @@ impl ClientStore {
             Ok(Err(error)) => return Err(db_error(error)),
             Err(error) => return Err(error),
         };
-        let (db, metadata) = contain(|| {
-            match Database::open(path) {
-                Ok(db) => Metadata::read(&db).map(|metadata| Ok((db, metadata))),
-                Err(error) => Ok(Err(error)),
-            }
+        let (db, metadata) = contain(|| match Database::open(path) {
+            Ok(db) => Metadata::read(&db).map(|metadata| Ok((db, metadata))),
+            Err(error) => Ok(Err(error)),
         })?
         .map_err(db_error)?;
         let master = match verified {
@@ -489,7 +504,10 @@ mod tests {
         }
         let old = std::time::SystemTime::now() - STALE_STAGING - std::time::Duration::from_secs(60);
         fs::File::open(&stale).unwrap().set_modified(old).unwrap();
-        fs::File::open(&unrelated).unwrap().set_modified(old).unwrap();
+        fs::File::open(&unrelated)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         drop(ClientStore::create(&dir.path().join("client.redb"), &HostProvider([5; 32])).unwrap());
         assert!(!stale.exists());
         assert!(recent.exists() && unrelated.exists());

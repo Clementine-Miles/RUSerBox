@@ -562,11 +562,12 @@ impl AppUi {
                                     .clicked()
                                 {
                                     let source = match self.workspace.page {
-                                        Page::Machines => {
-                                            self.workspace.selected_file_login(ui.ctx()).map(
-                                                |(host, secret)| FileSource::Machine(Box::new(host), secret),
-                                            )
-                                        }
+                                        Page::Machines => self
+                                            .workspace
+                                            .selected_file_login(ui.ctx())
+                                            .map(|(host, secret)| {
+                                                FileSource::Machine(Box::new(host), secret)
+                                            }),
                                         Page::Workspace => Some(FileSource::Focused),
                                         Page::Settings => None,
                                     };

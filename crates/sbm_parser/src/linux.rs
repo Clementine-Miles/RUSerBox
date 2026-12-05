@@ -28,7 +28,15 @@ pub fn parse_cpu(raw: &str) -> Vec<CpuCore> {
         // under the `sys` label in the UI (near zero on most machines) and left
         // real system time displayed nowhere. `total()` sums every field, so
         // nothing that aggregates could notice.
-        match (parse(1), parse(2), parse(3), parse(4), parse(5), parse(6), parse(7)) {
+        match (
+            parse(1),
+            parse(2),
+            parse(3),
+            parse(4),
+            parse(5),
+            parse(6),
+            parse(7),
+        ) {
             (Ok(user), Ok(nice), Ok(sys), Ok(idle), Ok(iowait), Ok(irq), Ok(softirq)) => {
                 cores.push(CpuCore {
                     id: id.to_string(),
@@ -52,14 +60,16 @@ pub const MEM_SWAPS_MARKER: &str = "__SBM_SWAPS__";
 
 /// The `/proc/meminfo` part of [commands::MEM]'s output.
 fn meminfo(raw: &str) -> &str {
-    raw.split_once(MEM_SWAPS_MARKER).map_or(raw, |(meminfo, _)| meminfo)
+    raw.split_once(MEM_SWAPS_MARKER)
+        .map_or(raw, |(meminfo, _)| meminfo)
 }
 
 /// The `/proc/swaps` part of [commands::MEM]'s output: one row per active
 /// swap area, KiB converted to bytes. Empty for output from before the
 /// marker, and where no swap is on.
 pub fn parse_swap_areas(raw: &str) -> Vec<SwapArea> {
-    raw.split_once(MEM_SWAPS_MARKER).map_or_else(Vec::new, |(_, swaps)| parse_proc_swaps(swaps))
+    raw.split_once(MEM_SWAPS_MARKER)
+        .map_or_else(Vec::new, |(_, swaps)| parse_proc_swaps(swaps))
 }
 
 /// `/proc/swaps` itself.
@@ -92,7 +102,9 @@ fn unescape_octal(s: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'\\'
-            && let Some(code) = s.get(i + 1..i + 4).and_then(|o| u8::from_str_radix(o, 8).ok())
+            && let Some(code) = s
+                .get(i + 1..i + 4)
+                .and_then(|o| u8::from_str_radix(o, 8).ok())
         {
             out.push(code);
             i += 4;
@@ -151,7 +163,9 @@ pub const LSBLK_ARGS: [&str; 4] = [
 /// reads `df` alone. The older output, one or the other, is read as before.
 pub fn parse_disk(raw: &str) -> Vec<Disk> {
     if let Some((_, df)) = raw.split_once(DISK_DF_MARKER) {
-        let lsblk = lsblk_json(raw).map(|json| parse_lsblk(&json)).unwrap_or_default();
+        let lsblk = lsblk_json(raw)
+            .map(|json| parse_lsblk(&json))
+            .unwrap_or_default();
         return merge_disks(lsblk, parse_df(df));
     }
     let raw = raw.trim();
@@ -192,8 +206,15 @@ fn lsblk_json(raw: &str) -> Option<serde_json::Value> {
 /// `_tdata`, an md array on each member) is listed by `lsblk` under each of
 /// them; here only under the first, so every device appears once.
 pub fn parse_block_devices(raw: &str) -> Vec<BlockDevice> {
-    fn device(d: &storage::BlockDevice, top: bool, seen: &mut HashSet<String>) -> Option<BlockDevice> {
-        if d.kind.is_empty() || matches!(d.kind.as_str(), "loop" | "ram") || !seen.insert(d.path.clone()) {
+    fn device(
+        d: &storage::BlockDevice,
+        top: bool,
+        seen: &mut HashSet<String>,
+    ) -> Option<BlockDevice> {
+        if d.kind.is_empty()
+            || matches!(d.kind.as_str(), "loop" | "ram")
+            || !seen.insert(d.path.clone())
+        {
             return None;
         }
         let mount = d.mountpoints.first().cloned();
@@ -215,8 +236,15 @@ pub fn parse_block_devices(raw: &str) -> Vec<BlockDevice> {
             children: list(&d.children, false, seen),
         })
     }
-    fn list(devices: &[storage::BlockDevice], top: bool, seen: &mut HashSet<String>) -> Vec<BlockDevice> {
-        devices.iter().filter_map(|d| device(d, top, seen)).collect()
+    fn list(
+        devices: &[storage::BlockDevice],
+        top: bool,
+        seen: &mut HashSet<String>,
+    ) -> Vec<BlockDevice> {
+        devices
+            .iter()
+            .filter_map(|d| device(d, top, seen))
+            .collect()
     }
     lsblk_json(raw).map_or_else(Vec::new, |json| {
         list(&storage::block_devices(&json), true, &mut HashSet::new())
@@ -284,7 +312,10 @@ fn parse_lsblk(json: &serde_json::Value) -> Vec<Disk> {
     for device in devices {
         let fstype = device["fstype"].as_str();
         let mount = device["mountpoint"].as_str().unwrap_or("");
-        let children = device["children"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let children = device["children"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         let (size, used, avail, _) = lsblk_fs_fields(device);
         let has_stats = size != 0 || used != 0 || avail != 0;
         let has_own_fs = fstype.is_some_and(|fs| disk_type_should_calc(fs, mount));
@@ -391,8 +422,13 @@ fn parse_df(raw: &str) -> Vec<Disk> {
     let mut path_cache: Option<&str> = None;
 
     let mut lines = raw.trim().split('\n');
-    let header: Vec<&str> = lines.next().unwrap_or_default().split_whitespace().collect();
-    let header_typed = (header.first() == Some(&"Filesystem")).then(|| header.get(1) == Some(&"Type"));
+    let header: Vec<&str> = lines
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect();
+    let header_typed =
+        (header.first() == Some(&"Filesystem")).then(|| header.get(1) == Some(&"Type"));
 
     for line in lines {
         let mut fields: Vec<&str> = line.split_whitespace().collect();
@@ -416,7 +452,9 @@ fn parse_df(raw: &str) -> Vec<Disk> {
 
     for mut fields in rows {
         let typed = header_typed.unwrap_or_else(|| df_row_typed(&fields));
-        let fs_type = typed.then(|| fields.get(1).map(|t| t.to_string())).flatten();
+        let fs_type = typed
+            .then(|| fields.get(1).map(|t| t.to_string()))
+            .flatten();
         if typed && fields.len() > 1 {
             fields.remove(1);
         }
@@ -527,7 +565,10 @@ pub fn parse_net(raw: &str) -> Vec<NetIface> {
 pub fn parse_temps(types_raw: &str, values_raw: &str, divisor: f64) -> Temperatures {
     let mut temps = Temperatures::default();
     let types: Vec<&str> = types_raw.lines().filter(|l| !l.trim().is_empty()).collect();
-    let values: Vec<&str> = values_raw.lines().filter(|l| !l.trim().is_empty()).collect();
+    let values: Vec<&str> = values_raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .collect();
     if types.len() != values.len() {
         return temps;
     }
@@ -613,13 +654,17 @@ fn parse_battery_block(lines: &[&str]) -> Option<Battery> {
         }
     }
     Some(Battery {
-        percent: map.get("POWER_SUPPLY_CAPACITY").and_then(|v| v.parse().ok()),
+        percent: map
+            .get("POWER_SUPPLY_CAPACITY")
+            .and_then(|v| v.parse().ok()),
         status: BatteryStatus::parse(map.get("POWER_SUPPLY_STATUS").copied()),
         name: map
             .get("POWER_SUPPLY_MODEL_NAME")
             .or_else(|| map.get("POWER_SUPPLY_NAME"))
             .map(|s| s.to_string()),
-        cycle: map.get("POWER_SUPPLY_CYCLE_COUNT").and_then(|v| v.parse().ok()),
+        cycle: map
+            .get("POWER_SUPPLY_CYCLE_COUNT")
+            .and_then(|v| v.parse().ok()),
         tech: map.get("POWER_SUPPLY_TECHNOLOGY").map(|s| s.to_string()),
     })
 }
@@ -644,7 +689,12 @@ pub fn parse_sensors(raw: &str) -> Vec<SensorItem> {
         // not a device.
         .filter(|lines| lines.len() >= 3 && lines[1].trim_start().starts_with("Adapter:"))
         .map(|lines| {
-            let adapter = lines[1].split(':').next_back().unwrap_or("").trim().to_string();
+            let adapter = lines[1]
+                .split(':')
+                .next_back()
+                .unwrap_or("")
+                .trim()
+                .to_string();
             let details = lines[2..]
                 .iter()
                 .filter_map(|line| {

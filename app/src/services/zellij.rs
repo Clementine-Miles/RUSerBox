@@ -124,7 +124,13 @@ impl<'a> Zellij<'a> {
     ) -> Result<(), Error> {
         let output = self
             .factory
-            .execute(slot, login, route, self.policy, &kill_command(binary, name)?)
+            .execute(
+                slot,
+                login,
+                route,
+                self.policy,
+                &kill_command(binary, name)?,
+            )
             .await
             .map_err(Error::Exec)?;
         terminated(&output)

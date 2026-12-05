@@ -19,8 +19,8 @@ use std::future::Future;
 pub use operation::{BadHlc, Clock, Hlc, MAX_MS, Op, blob_name, compact, newest, winners};
 use serde_json::Value;
 
-mod engine;
 pub mod backup;
+mod engine;
 pub mod key;
 pub mod log;
 mod operation;
@@ -69,7 +69,9 @@ impl std::fmt::Display for Error {
             Error::LogFull => f.write_str("the log is full"),
             Error::TooNew(v) => write!(f, "batch version {v}"),
             Error::Unreadable(e) => write!(f, "unreadable: {e}"),
-            Error::PasswordMismatch(id) => write!(f, "the backup password does not open the sync key of {id}"),
+            Error::PasswordMismatch(id) => {
+                write!(f, "the backup password does not open the sync key of {id}")
+            }
             Error::KeyNotHere(id) => write!(f, "the sync key of {id} is not here yet"),
             Error::PasswordMissing => f.write_str("no backup password"),
             Error::SignedOut => f.write_str("signed out"),
@@ -144,13 +146,23 @@ pub trait Host: Send + Sync + 'static {
     fn state(&self, keys: Vec<String>) -> impl Future<Output = Result<Vec<Option<String>>>> + Send;
 
     /// The state keys starting with [prefix], and their values.
-    fn state_prefixed(&self, prefix: String) -> impl Future<Output = Result<Vec<(String, String)>>> + Send;
+    fn state_prefixed(
+        &self,
+        prefix: String,
+    ) -> impl Future<Output = Result<Vec<(String, String)>>> + Send;
 
     /// Sets each key to its value, or removes it (`None`), in one transaction.
-    fn set_state(&self, values: Vec<(String, Option<String>)>) -> impl Future<Output = Result<()>> + Send;
+    fn set_state(
+        &self,
+        values: Vec<(String, Option<String>)>,
+    ) -> impl Future<Output = Result<()>> + Send;
 
     /// Removes every state key starting with [prefix] but [keep].
-    fn clear_state(&self, prefix: String, keep: Vec<String>) -> impl Future<Output = Result<()>> + Send;
+    fn clear_state(
+        &self,
+        prefix: String,
+        keep: Vec<String>,
+    ) -> impl Future<Output = Result<()>> + Send;
 
     /// Keeps [ops], of collections not carried here, for [engine]'s
     /// snapshots (`sync_passed`): each replaces one of its record kept before
@@ -207,5 +219,7 @@ pub struct Listed {
 }
 
 pub(crate) fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
 }

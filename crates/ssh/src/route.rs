@@ -148,7 +148,9 @@ impl RouteIdentity {
     /// change to its credentials or trust must not be served by a connection
     /// authenticated before the change.
     pub fn involves(&self, profile_id: &str) -> bool {
-        self.hops.iter().any(|(host, _)| host.profile_id() == profile_id)
+        self.hops
+            .iter()
+            .any(|(host, _)| host.profile_id() == profile_id)
     }
 }
 

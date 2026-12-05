@@ -247,7 +247,11 @@ pub fn classify_error(text: &str) -> VirtError {
         "unable to connect",
     ]) {
         VirtError::ConnectFailed { message }
-    } else if has(&["failed to get domain", "domain not found", "no domain with matching"]) {
+    } else if has(&[
+        "failed to get domain",
+        "domain not found",
+        "no domain with matching",
+    ]) {
         VirtError::DomainNotFound { message }
     } else if has(&[
         "requested operation is not valid",
@@ -354,19 +358,47 @@ fn take<'a>(
 /// `unknown` for a code this build does not know.
 pub fn reason_name(state: i32, reason: i32) -> &'static str {
     const RUNNING: &[&str] = &[
-        "unknown", "booted", "migrated", "restored", "from_snapshot", "unpaused",
-        "migration_canceled", "save_canceled", "wakeup", "crashed", "postcopy",
+        "unknown",
+        "booted",
+        "migrated",
+        "restored",
+        "from_snapshot",
+        "unpaused",
+        "migration_canceled",
+        "save_canceled",
+        "wakeup",
+        "crashed",
+        "postcopy",
         "postcopy_failed",
     ];
     const PAUSED: &[&str] = &[
-        "unknown", "user", "migration", "save", "dump", "ioerror", "watchdog",
-        "from_snapshot", "shutting_down", "snapshot", "crashed", "starting_up",
-        "postcopy", "postcopy_failed", "api_error",
+        "unknown",
+        "user",
+        "migration",
+        "save",
+        "dump",
+        "ioerror",
+        "watchdog",
+        "from_snapshot",
+        "shutting_down",
+        "snapshot",
+        "crashed",
+        "starting_up",
+        "postcopy",
+        "postcopy_failed",
+        "api_error",
     ];
     const SHUTDOWN: &[&str] = &["unknown", "user"];
     const SHUTOFF: &[&str] = &[
-        "unknown", "shutdown", "destroyed", "crashed", "migrated", "saved", "failed",
-        "from_snapshot", "daemon",
+        "unknown",
+        "shutdown",
+        "destroyed",
+        "crashed",
+        "migrated",
+        "saved",
+        "failed",
+        "from_snapshot",
+        "daemon",
     ];
     const CRASHED: &[&str] = &["unknown", "panicked"];
     let table: &[&str] = match state {
@@ -540,14 +572,21 @@ pub fn parse_overview(raw: &str) -> Result<VirtOverview, VirtError> {
             let record = stats
                 .iter()
                 .find(|record| record.name == listed)
-                .or_else(|| stats.iter().find(|record| record.name.trim_end() == listed.trim_end()));
+                .or_else(|| {
+                    stats
+                        .iter()
+                        .find(|record| record.name.trim_end() == listed.trim_end())
+                });
             let (state_code, reason_code) = record
                 .and_then(|record| Some((record.state_code?, record.reason_code.unwrap_or(0))))
                 .unwrap_or((-1, 0));
             VirtDomain {
                 autostart: autostart.contains(&uuid),
                 persistent: persistent.contains(&uuid),
-                name: record.map_or_else(|| listed.trim_end().to_string(), |record| record.name.clone()),
+                name: record.map_or_else(
+                    || listed.trim_end().to_string(),
+                    |record| record.name.clone(),
+                ),
                 uuid,
                 state_code,
                 reason_code,
@@ -570,8 +609,16 @@ pub fn parse_action(raw: &str) -> Result<(), VirtError> {
 /// Container kinds [`parse_probe`] recognizes, as the various checks print
 /// them.
 const CONTAINER_KINDS: &[&str] = &[
-    "lxc", "lxc-libvirt", "docker", "podman", "openvz", "systemd-nspawn", "rkt", "wsl",
-    "proot", "container-other",
+    "lxc",
+    "lxc-libvirt",
+    "docker",
+    "podman",
+    "openvz",
+    "systemd-nspawn",
+    "rkt",
+    "wsl",
+    "proot",
+    "container-other",
 ];
 
 /// What [`probe_script`] found.
@@ -753,7 +800,10 @@ impl Guest {
             state,
             state_reason,
             vcpu: domain.vcpu_current.or(domain.vcpu_max),
-            mem_bytes: domain.mem_max_kib.or(domain.mem_current_kib).map(|kib| kib * 1024),
+            mem_bytes: domain
+                .mem_max_kib
+                .or(domain.mem_current_kib)
+                .map(|kib| kib * 1024),
             autostart: domain.autostart,
             persistent: domain.persistent,
             actions,

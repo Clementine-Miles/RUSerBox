@@ -27,9 +27,9 @@ use crate::{
     theme::{Palette, Rgb},
 };
 
+mod forwarding;
 mod machine_edit;
 mod machines;
-mod forwarding;
 mod navigation;
 mod remote_zellij;
 mod review;

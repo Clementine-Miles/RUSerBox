@@ -13,7 +13,9 @@ pub struct FixtureProvider;
 
 impl FixtureProvider {
     fn key() -> aead::LessSafeKey {
-        aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, &FIXTURE_WRAP_KEY).unwrap())
+        aead::LessSafeKey::new(
+            aead::UnboundKey::new(&aead::AES_256_GCM, &FIXTURE_WRAP_KEY).unwrap(),
+        )
     }
     fn aad(database: &[u8; 16], id: u32) -> Vec<u8> {
         [b"fixture/wrap/v1".as_slice(), database, &id.to_be_bytes()].concat()
@@ -36,8 +38,15 @@ impl KeyProvider for FixtureProvider {
         Ok([nonce.as_slice(), &sealed].concat())
     }
 
-    fn unwrap(&self, database: &[u8; 16], id: u32, wrapped: &[u8]) -> Result<Zeroizing<[u8; 32]>, KeyError> {
-        let (nonce, sealed) = wrapped.split_at_checked(12).ok_or(KeyError::Authentication)?;
+    fn unwrap(
+        &self,
+        database: &[u8; 16],
+        id: u32,
+        wrapped: &[u8],
+    ) -> Result<Zeroizing<[u8; 32]>, KeyError> {
+        let (nonce, sealed) = wrapped
+            .split_at_checked(12)
+            .ok_or(KeyError::Authentication)?;
         let mut data = sealed.to_vec();
         let plain = Self::key()
             .open_in_place(
@@ -46,7 +55,8 @@ impl KeyProvider for FixtureProvider {
                 &mut data,
             )
             .map_err(|_| KeyError::Authentication)?;
-        Ok(Zeroizing::new(plain.try_into().map_err(|_| KeyError::Authentication)?))
+        Ok(Zeroizing::new(
+            plain.try_into().map_err(|_| KeyError::Authentication)?,
+        ))
     }
 }
-

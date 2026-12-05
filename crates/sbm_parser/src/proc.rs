@@ -46,15 +46,14 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::SystemType;
-use crate::script::shell_quote_unix as single_quote;
 use crate::script::PROCESS_LOAD_MARKER;
+use crate::script::shell_quote_unix as single_quote;
 
 /// First line of the process function's output, minus its marker.
 ///
 /// `PROCESS_LOAD_MARKER` is the whole line prefix; this is what is left once
 /// it is taken off, split on whitespace into three numbers.
-static NON_WHITESPACE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\S+").expect("valid regex"));
+static NON_WHITESPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\S+").expect("valid regex"));
 
 /// Beyond this an elapsed time is not a measurement. A container whose boot
 /// time disagrees with its host's makes procps print a start date thousands of
@@ -273,13 +272,7 @@ impl PsResult {
         sampled_at_millis: i64,
     ) -> PsResult {
         let previous_by_pid: HashMap<i64, &Proc> = previous
-            .map(|previous| {
-                previous
-                    .procs
-                    .iter()
-                    .map(|proc| (proc.pid, proc))
-                    .collect()
-            })
+            .map(|previous| previous.procs.iter().map(|proc| (proc.pid, proc)).collect())
             .unwrap_or_default();
         // An interval that is not positive is not an interval: the same
         // timestamp twice (a page repolled inside one millisecond) divides by
@@ -437,7 +430,10 @@ struct ValIdxMap {
 /// command is part of the command, and the command is the tail of the raw line
 /// from its column on — see [`Proc::command`].
 fn row_columns(raw: &str) -> Vec<&str> {
-    NON_WHITESPACE.find_iter(raw).map(|found| found.as_str()).collect()
+    NON_WHITESPACE
+        .find_iter(raw)
+        .map(|found| found.as_str())
+        .collect()
 }
 
 /// The PID a row says it is.
@@ -466,10 +462,7 @@ fn positive_pid(raw: &str) -> Result<i64, String> {
 /// and the row is too short to have it — a row that is missing a column it
 /// should have is a row this parser is not reading correctly, and dropping it
 /// with a note beats reading the next column's value into it.
-fn column_value<'a>(
-    columns: &[&'a str],
-    column: Option<usize>,
-) -> Result<Option<&'a str>, String> {
+fn column_value<'a>(columns: &[&'a str], column: Option<usize>) -> Result<Option<&'a str>, String> {
     match column {
         None => Ok(None),
         Some(index) => columns
@@ -703,7 +696,11 @@ fn take_load(lines: &mut Vec<&str>) -> Option<ProcLoad> {
         .split_whitespace()
         .map(|value| value.parse::<f64>().ok())
         .collect();
-    if values.len() != 3 || values.iter().any(|value| value.is_none_or(|value| value < 0.0)) {
+    if values.len() != 3
+        || values
+            .iter()
+            .any(|value| value.is_none_or(|value| value < 0.0))
+    {
         return None;
     }
     Some(ProcLoad {
@@ -766,10 +763,9 @@ fn compare_nullable<T: PartialOrd>(
         (None, None) => Ordering::Equal,
         (None, Some(_)) => Ordering::Greater,
         (Some(_), None) => Ordering::Less,
-        (Some(a), Some(b)) => apply_direction(
-            a.partial_cmp(&b).unwrap_or(Ordering::Equal),
-            ascending,
-        ),
+        (Some(a), Some(b)) => {
+            apply_direction(a.partial_cmp(&b).unwrap_or(Ordering::Equal), ascending)
+        }
     }
 }
 
@@ -1066,22 +1062,37 @@ impl ProcColumns {
             (ProcSortMode::Read, self.read_speed),
             (ProcSortMode::Write, self.write_speed),
         ];
-        offered.into_iter().filter_map(|(mode, supported)| supported.then_some(mode)).collect()
+        offered
+            .into_iter()
+            .filter_map(|(mode, supported)| supported.then_some(mode))
+            .collect()
     }
 
     /// The order a table falls back to: the first resource column it has,
     /// else the PID.
     pub fn default_sort(&self) -> ProcSortMode {
-        [ProcSortMode::Cpu, ProcSortMode::Mem, ProcSortMode::Rss, ProcSortMode::Read, ProcSortMode::Write]
-            .into_iter()
-            .find(|mode| self.sorts().contains(mode))
-            .unwrap_or(ProcSortMode::Pid)
+        [
+            ProcSortMode::Cpu,
+            ProcSortMode::Mem,
+            ProcSortMode::Rss,
+            ProcSortMode::Read,
+            ProcSortMode::Write,
+        ]
+        .into_iter()
+        .find(|mode| self.sorts().contains(mode))
+        .unwrap_or(ProcSortMode::Pid)
     }
 
     /// `sort` where this table can answer it, else [`Self::default_sort`];
     /// `ascending` where given, else that order's own default.
-    pub fn resolve(&self, sort: Option<ProcSortMode>, ascending: Option<bool>) -> (ProcSortMode, bool) {
-        let mode = sort.filter(|mode| self.sorts().contains(mode)).unwrap_or_else(|| self.default_sort());
+    pub fn resolve(
+        &self,
+        sort: Option<ProcSortMode>,
+        ascending: Option<bool>,
+    ) -> (ProcSortMode, bool) {
+        let mode = sort
+            .filter(|mode| self.sorts().contains(mode))
+            .unwrap_or_else(|| self.default_sort());
         let ascending = if sort == Some(mode) { ascending } else { None };
         (mode, ascending.unwrap_or_else(|| mode.default_ascending()))
     }
@@ -1108,12 +1119,21 @@ pub struct PsView {
 impl PsView {
     /// `result` ordered by `sort`, or the order it falls back to
     /// ([`ProcColumns::resolve`]).
-    pub fn of(result: &PsResult, system: SystemType, sort: Option<ProcSortMode>, ascending: Option<bool>) -> Self {
+    pub fn of(
+        result: &PsResult,
+        system: SystemType,
+        sort: Option<ProcSortMode>,
+        ascending: Option<bool>,
+    ) -> Self {
         let columns = ProcColumns::of(&result.procs);
         let (sort, ascending) = columns.resolve(sort, ascending);
         let sorted = result.sorted_by(sort, Some(ascending));
         Self {
-            procs: sorted.procs.iter().map(|proc| ProcRow::of(proc, system)).collect(),
+            procs: sorted
+                .procs
+                .iter()
+                .map(|proc| ProcRow::of(proc, system))
+                .collect(),
             issue: sorted.issue,
             load: sorted.load,
             sampled_at_millis: sorted.sampled_at_millis,
@@ -1164,7 +1184,10 @@ mod tests {
             "systemd-journald"
         );
         assert_eq!(proc(9, "dockerd -H fd://").name(), "dockerd");
-        assert_eq!(proc(9, "[kworker/0:1-events]").name(), "[kworker/0:1-events]");
+        assert_eq!(
+            proc(9, "[kworker/0:1-events]").name(),
+            "[kworker/0:1-events]"
+        );
         assert_eq!(proc(9, "(sd-pam)").name(), "(sd-pam)");
         // A Windows command line begins with a path this cannot split on
         // whitespace, which is why the image name travels beside it.
@@ -1180,10 +1203,7 @@ mod tests {
         assert_eq!(tabbed.args(), "--job  one");
         // Repeated whitespace inside the arguments is the command's, not a
         // column separator: this is what `ps` printed.
-        assert_eq!(
-            proc(1, "/bin/tool  --name 'a  b'").args(),
-            "--name 'a  b'"
-        );
+        assert_eq!(proc(1, "/bin/tool  --name 'a  b'").args(), "--name 'a  b'");
         assert_eq!(proc(1, "").binary(), "");
         assert_eq!(proc(1, "").args(), "");
         assert_eq!(proc(1, "   ").name(), "");
@@ -1216,19 +1236,21 @@ mod tests {
 
     #[test]
     fn an_absent_key_sorts_last_whichever_way_the_sort_runs() {
-        let mut rows = vec![
-            proc(1, "/a"),
-            proc(2, "/b"),
-            proc(3, "/c"),
-        ];
+        let mut rows = vec![proc(1, "/a"), proc(2, "/b"), proc(3, "/c")];
         rows[0].cpu = Some(9.0);
         rows[1].cpu = None;
         rows[2].cpu = Some(1.0);
 
         sort_procs(&mut rows, ProcSortMode::Cpu, None);
-        assert_eq!(rows.iter().map(|row| row.pid).collect::<Vec<_>>(), [1, 3, 2]);
+        assert_eq!(
+            rows.iter().map(|row| row.pid).collect::<Vec<_>>(),
+            [1, 3, 2]
+        );
         sort_procs(&mut rows, ProcSortMode::Cpu, Some(true));
-        assert_eq!(rows.iter().map(|row| row.pid).collect::<Vec<_>>(), [3, 1, 2]);
+        assert_eq!(
+            rows.iter().map(|row| row.pid).collect::<Vec<_>>(),
+            [3, 1, 2]
+        );
     }
 
     #[test]
@@ -1278,7 +1300,10 @@ mod tests {
 
     #[test]
     fn outcome_reads_the_marker_and_anything_else_is_a_failure() {
-        assert_eq!(kill_outcome("SrvBoxKill.Succeeded\n"), ProcKillOutcome::Succeeded);
+        assert_eq!(
+            kill_outcome("SrvBoxKill.Succeeded\n"),
+            ProcKillOutcome::Succeeded
+        );
         assert_eq!(
             kill_outcome("noise\nSrvBoxKill.TargetChanged\n"),
             ProcKillOutcome::TargetChanged

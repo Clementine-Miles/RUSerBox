@@ -40,7 +40,10 @@ pub fn uptime_seconds(formatted: &str) -> Option<u64> {
     let (days, rest) = match rest.split_once(' ') {
         Some((n, after)) if n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty() => {
             let after = after.trim_start();
-            match after.strip_prefix("days").or_else(|| after.strip_prefix("day")) {
+            match after
+                .strip_prefix("days")
+                .or_else(|| after.strip_prefix("day"))
+            {
                 Some("") => return n.parse::<u64>().ok().map(|d| d * DAY),
                 // A day count followed by anything but `, <time>` is not read.
                 Some(tail) => (n.parse::<u64>().ok()?, tail.strip_prefix(',')?.trim_start()),
@@ -176,7 +179,12 @@ pub fn parse_os_id(raw: &str) -> Option<String> {
 /// mark is a better answer than none.
 pub fn parse_os_id_like(raw: &str) -> Vec<String> {
     os_release_value(raw, "ID_LIKE")
-        .map(|v| v.to_ascii_lowercase().split_whitespace().map(str::to_string).collect())
+        .map(|v| {
+            v.to_ascii_lowercase()
+                .split_whitespace()
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -257,9 +265,7 @@ mod ip_tests {
 
     #[test]
     fn iproute2_with_prefixes() {
-        let out = parse_ips(
-            "2: eth0    inet 45.32.10.20/23 brd 45.32.11.255 scope global eth0",
-        );
+        let out = parse_ips("2: eth0    inet 45.32.10.20/23 brd 45.32.11.255 scope global eth0");
         // The prefix is not an address, and the broadcast is - discarding it
         // is the caller's job, and it answers the same place anyway.
         assert_eq!(out, vec!["45.32.10.20", "45.32.11.255"]);
@@ -291,19 +297,26 @@ mod ip_tests {
 
     #[test]
     fn powershell_one_per_line() {
-        let out = parse_ips("127.0.0.1
+        let out = parse_ips(
+            "127.0.0.1
 ::1
 fe80::9c1f%12
 10.0.0.7
 45.32.10.20
-");
-        assert_eq!(out, vec!["127.0.0.1", "::1", "fe80::9c1f", "10.0.0.7", "45.32.10.20"]);
+",
+        );
+        assert_eq!(
+            out,
+            vec!["127.0.0.1", "::1", "fe80::9c1f", "10.0.0.7", "45.32.10.20"]
+        );
     }
 
     #[test]
     fn the_same_address_twice_is_one() {
-        let out = parse_ips("inet 45.32.10.20/23 eth0
-inet 45.32.10.20/23 eth0:1");
+        let out = parse_ips(
+            "inet 45.32.10.20/23 eth0
+inet 45.32.10.20/23 eth0:1",
+        );
         assert_eq!(out, vec!["45.32.10.20"]);
     }
 
@@ -325,36 +338,69 @@ mod uptime_tests {
     #[test]
     fn uptime_seconds_reads_every_shape_parse_uptime_keeps() {
         let (day, hour, minute) = (86_400, 3600, 60);
-        assert_eq!(uptime_seconds("61 days, 18:16"), Some(61 * day + 18 * hour + 16 * minute));
-        assert_eq!(uptime_seconds("1 day, 2:34"), Some(day + 2 * hour + 34 * minute));
+        assert_eq!(
+            uptime_seconds("61 days, 18:16"),
+            Some(61 * day + 18 * hour + 16 * minute)
+        );
+        assert_eq!(
+            uptime_seconds("1 day, 2:34"),
+            Some(day + 2 * hour + 34 * minute)
+        );
         assert_eq!(uptime_seconds("5 days"), Some(5 * day));
         assert_eq!(uptime_seconds("2:34"), Some(2 * hour + 34 * minute));
         assert_eq!(uptime_seconds("34 min"), Some(34 * minute));
         // A zero hour or minute prints a unit instead of H:MM: procps and
         // busybox `min`, BSD and macOS `hr[s]`, `min[s]` and `sec[s]`.
-        assert_eq!(uptime_seconds("5 days, 10 min"), Some(5 * day + 10 * minute));
+        assert_eq!(
+            uptime_seconds("5 days, 10 min"),
+            Some(5 * day + 10 * minute)
+        );
         assert_eq!(uptime_seconds("2 days, 3 hrs"), Some(2 * day + 3 * hour));
         assert_eq!(uptime_seconds("1 day, 1 hr"), Some(day + hour));
-        assert_eq!(uptime_seconds("3 days, 14 mins"), Some(3 * day + 14 * minute));
+        assert_eq!(
+            uptime_seconds("3 days, 14 mins"),
+            Some(3 * day + 14 * minute)
+        );
         assert_eq!(uptime_seconds("14 mins"), Some(14 * minute));
         assert_eq!(uptime_seconds("30 secs"), Some(30));
         assert_eq!(uptime_seconds("1 sec"), Some(1));
         // The monitor agent's `format_uptime`, which pluralises every count.
         assert_eq!(uptime_seconds("1 days, 1:00"), Some(day + hour));
         // What `parse_uptime` gives for real lines.
-        assert_eq!(uptime_seconds(&parse_uptime(" 10:00:00 up 61 days, 18:16,  1 user,  load average: 0.1").unwrap()), Some(61 * day + 18 * hour + 16 * minute));
+        assert_eq!(
+            uptime_seconds(
+                &parse_uptime(" 10:00:00 up 61 days, 18:16,  1 user,  load average: 0.1").unwrap()
+            ),
+            Some(61 * day + 18 * hour + 16 * minute)
+        );
     }
 
     #[test]
     fn uptime_seconds_refuses_what_it_cannot_read() {
-        for raw in ["invalid uptime format", "", "   ", "18:16:30", "5 days, garbled", "5 days, 3 weeks", "2:3", "days"] {
+        for raw in [
+            "invalid uptime format",
+            "",
+            "   ",
+            "18:16:30",
+            "5 days, garbled",
+            "5 days, 3 weeks",
+            "2:3",
+            "days",
+        ] {
             assert_eq!(uptime_seconds(raw), None, "{raw}");
         }
     }
 }
 
 /// Unix milliseconds of a UTC civil time (proleptic Gregorian calendar).
-pub(crate) fn utc_millis(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> i64 {
+pub(crate) fn utc_millis(
+    year: i32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+) -> i64 {
     // Howard Hinnant's days_from_civil.
     let y = i64::from(year) - i64::from(month <= 2);
     let era = if y >= 0 { y } else { y - 399 } / 400;
@@ -363,7 +409,10 @@ pub(crate) fn utc_millis(year: i32, month: u32, day: u32, hour: u32, minute: u32
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i64::from(day) - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
-    days * 86_400_000 + i64::from(hour) * 3_600_000 + i64::from(minute) * 60_000 + i64::from(second) * 1_000
+    days * 86_400_000
+        + i64::from(hour) * 3_600_000
+        + i64::from(minute) * 60_000
+        + i64::from(second) * 1_000
 }
 
 #[cfg(test)]

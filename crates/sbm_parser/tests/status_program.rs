@@ -11,7 +11,10 @@ use sbm_parser::{
 #[test]
 fn status_program_runs_without_installation_and_parses() {
     let program = status_program(SystemType::Linux);
-    assert!(!program.contains(CUSTOM_CMD_SEPARATOR), "no custom commands");
+    assert!(
+        !program.contains(CUSTOM_CMD_SEPARATOR),
+        "no custom commands"
+    );
     assert!(!program.contains("custom_cmds"));
     assert_eq!(status_program(SystemType::Windows), "");
 
