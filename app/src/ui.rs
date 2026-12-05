@@ -25,6 +25,7 @@ use crate::{
 mod backup;
 mod files;
 mod keyboard;
+mod lock;
 mod monitor;
 pub(crate) mod pointer;
 mod workspace;
@@ -61,6 +62,7 @@ pub(crate) struct AppUi {
     monitor: MonitorUi,
     keyboard: keyboard::Keyboard,
     editor: Editor,
+    app_lock: lock::Lock,
     edit_target: Option<EditorTarget>,
     selection: [usize; 2],
     composing: bool,
@@ -103,6 +105,7 @@ impl AppUi {
             monitor,
             keyboard: keyboard::Keyboard::default(),
             editor: Editor::default(),
+            app_lock: lock::Lock::default(),
             edit_target: None,
             selection: [0; 2],
             composing: false,
@@ -117,6 +120,7 @@ impl AppUi {
 
     pub(crate) fn retain_for_recreation(mut self, app: &AndroidApp) {
         self.suspend(app);
+        self.app_lock.cancel(app);
         self.workspace.client.retain_for_recreation();
     }
 
@@ -136,9 +140,26 @@ impl AppUi {
         }
     }
 
-    pub fn refresh(&mut self, visible: bool) -> bool {
+    pub fn refresh(&mut self, app: &AndroidApp, visible: bool) -> bool {
+        let was_blocked = self.app_lock.blocks(&self.workspace.client);
         let edited = self.drain_editor();
-        let mut updated = self.workspace.refresh(visible && self.pane.is_none()) || edited;
+        let mut updated = self
+            .workspace
+            .refresh(visible && self.pane.is_none() && !was_blocked)
+            || edited;
+        updated |= self
+            .app_lock
+            .refresh(app, &mut self.workspace.client, visible);
+        let blocked = self.app_lock.blocks(&self.workspace.client);
+        if blocked != was_blocked {
+            self.workspace.client.observe(
+                visible
+                    && !blocked
+                    && self.pane.is_none()
+                    && self.workspace.page == Page::Workspace,
+            );
+            updated = true;
+        }
         updated |= self.backup.refresh();
         updated |= self.monitor.refresh();
         updated |= self.files.as_mut().is_some_and(FilesPane::refresh);
@@ -188,6 +209,7 @@ impl AppUi {
 
     pub fn suspend(&mut self, app: &AndroidApp) {
         self.hide_editor(app);
+        self.app_lock.suspend();
         self.workspace.clear_password(&self.context);
         self.backup.clear_secrets(&self.context);
         self.monitor.clear_secrets(&self.context);
@@ -208,7 +230,10 @@ impl AppUi {
     }
 
     fn sync_editor(&mut self, app: &AndroidApp) {
-        let target = if !self.focused || self.workspace.client.prompt.is_some() {
+        let target = if !self.focused
+            || self.app_lock.blocks(&self.workspace.client)
+            || self.workspace.client.prompt.is_some()
+        {
             None
         } else {
             match self.pane {
@@ -288,6 +313,9 @@ impl AppUi {
 
     pub fn key(&mut self, app: &AndroidApp, event: &android_activity::input::KeyEvent<'_>) -> bool {
         use android_activity::input::{KeyAction, Keycode};
+        if self.app_lock.blocks(&self.workspace.client) {
+            return self.keyboard.event(app, event, false, &mut self.workspace);
+        }
         if self.pane.is_some() && event.key_code() == Keycode::Back {
             if event.action() == KeyAction::Down {
                 self.close_pane(app);
@@ -397,7 +425,13 @@ impl AppUi {
                 .native_pixels_per_point = Some(density(app));
             let previous = self.theme;
             let previous_pane = self.pane;
+            let blocked = self.app_lock.blocks(&self.workspace.client);
             let output = self.context.run_ui(input, |ui| {
+                if blocked {
+                    self.app_lock
+                        .show_blocked(ui, app, &mut self.workspace.client);
+                    return;
+                }
                 egui::Panel::top("application")
                     .resizable(false)
                     .frame(
@@ -473,6 +507,8 @@ impl AppUi {
                                 appearance(ui, app, &mut self.theme, &mut self.workspace.client);
                                 ui.separator();
                                 terminal_font(ui, &mut self.font_draft, &mut self.workspace.client);
+                                ui.separator();
+                                self.app_lock.show_settings(ui, app, &self.workspace.client);
                             });
                         }
                     },
@@ -524,9 +560,7 @@ impl AppUi {
                     .and_then(|root| now.checked_add(root.repaint_delay))
             };
             let gui = self.textures.frame(&self.context, output)?;
-            let terminal = self
-                .pane
-                .is_none()
+            let terminal = (!blocked && self.pane.is_none())
                 .then(|| self.workspace.render_terminal(palette))
                 .flatten();
             self.frame = Some(Arc::new(Paint {

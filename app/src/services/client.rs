@@ -66,6 +66,8 @@ pub(crate) struct Client {
     pub updated_host: Option<SavedHost>,
     pub persisted_theme: Option<Result<Theme, String>>,
     pub persisted_font: Option<Result<FontProfile, String>>,
+    pub app_lock_policy: Option<Result<bool, String>>,
+    app_lock_write: Option<Result<(), String>>,
     restored_theme: Option<Theme>,
     workspace: Option<Workspace>,
     tabs: BTreeMap<TabId, Tab>,
@@ -156,6 +158,8 @@ impl Client {
             updated_host: None,
             persisted_theme: None,
             persisted_font: None,
+            app_lock_policy: None,
+            app_lock_write: None,
             restored_theme: None,
             workspace: None,
             tabs: BTreeMap::new(),
@@ -214,6 +218,15 @@ impl Client {
         self.submit(Work::SaveTerminalFont(font));
     }
 
+    pub fn save_app_lock(&mut self, enabled: bool) -> Result<(), String> {
+        self.app_lock_write = None;
+        self.repository.submit(Work::SetAppLock(enabled))
+    }
+
+    pub fn take_app_lock_write(&mut self) -> Option<Result<(), String>> {
+        self.app_lock_write.take()
+    }
+
     pub fn connect_saved(
         &mut self,
         host: SavedHost,
@@ -236,11 +249,12 @@ impl Client {
 
         if let Some(result) = self.repository.take() {
             match result {
-                Ok(Update::Opened(store, appearance, font)) => {
+                Ok(Update::Opened(store, appearance, font, app_lock)) => {
                     let (factory, prompts) = super::connection_factory(store.clone());
                     self.repository.store = Some(store);
                     self.persisted_theme = Some(appearance);
                     self.persisted_font = Some(font);
+                    self.app_lock_policy = Some(app_lock);
                     self.start_workspace(factory, prompts);
                     self.load_hosts(None);
                 }
@@ -256,6 +270,11 @@ impl Client {
                 }
                 Ok(Update::AppearanceSaved(theme)) => self.persisted_theme = Some(Ok(theme)),
                 Ok(Update::TerminalFontSaved(font)) => self.persisted_font = Some(Ok(font)),
+                Ok(Update::AppLockSaved(result)) => {
+                    self.app_lock_write = Some(result.map(|enabled| {
+                        self.app_lock_policy = Some(Ok(enabled));
+                    }));
+                }
                 Ok(Update::Reloaded(page, appearance)) => {
                     self.hosts = page;
                     if self.persisted_theme.as_ref() != Some(&appearance) {

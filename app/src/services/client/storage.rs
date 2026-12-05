@@ -31,6 +31,7 @@ pub(super) enum Work {
     Connect(SavedHost, Option<Zeroizing<String>>, Program),
     SaveAppearance(Theme),
     SaveTerminalFont(FontProfile),
+    SetAppLock(bool),
     ReloadAfterRestore,
 }
 
@@ -39,12 +40,14 @@ pub(super) enum Update {
         Arc<ClientStore>,
         Result<Theme, String>,
         Result<FontProfile, String>,
+        Result<bool, String>,
     ),
     List(HostPage),
     HostUpdated(SavedHost),
     Connect(String, Box<ResolvedLogin>, Program),
     AppearanceSaved(Theme),
     TerminalFontSaved(FontProfile),
+    AppLockSaved(Result<bool, String>),
     Reloaded(HostPage, Result<Theme, String>),
 }
 
@@ -98,7 +101,8 @@ impl Repository {
                 .map(|store| {
                     let appearance = preferences::load(&store);
                     let font = preferences::terminal_font::load(&store);
-                    Update::Opened(Arc::new(store), appearance, font)
+                    let app_lock = preferences::app_lock::load(&store);
+                    Update::Opened(Arc::new(store), appearance, font, app_lock)
                 })
                 .map_err(|error| format!("Client storage unavailable: {error}"))
         });
@@ -124,6 +128,9 @@ impl Repository {
             }
             Work::SaveTerminalFont(font) => preferences::terminal_font::save(&store, font)
                 .map(|()| Update::TerminalFontSaved(font)),
+            Work::SetAppLock(enabled) => Ok(Update::AppLockSaved(
+                preferences::app_lock::save(&store, enabled).map(|()| enabled),
+            )),
             Work::ReloadAfterRestore => hosts::page(&store, None)
                 .map(|page| Update::Reloaded(page, preferences::load(&store))),
         });

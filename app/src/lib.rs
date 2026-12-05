@@ -8,6 +8,8 @@ mod ui;
 #[cfg(any(target_os = "android", test))]
 mod platform {
     #[cfg(target_os = "android")]
+    pub mod app_lock;
+    #[cfg(target_os = "android")]
     pub mod display;
     #[cfg(target_os = "android")]
     pub mod fonts;
@@ -106,7 +108,7 @@ fn android_main(app: android_activity::AndroidApp) {
             _ => {}
         });
         if running {
-            if ui.refresh(state.can_render()) {
+            if ui.refresh(&app, state.can_render()) {
                 state.redraw();
             }
             timeout = presentation.step(&app, &mut state, &mut ui);

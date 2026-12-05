@@ -6,6 +6,8 @@ use toml_edit::{Document, Item, Table};
 use crate::theme::{Accent, Contrast, Family, Mode, Theme};
 
 #[cfg(target_os = "android")]
+pub(super) mod app_lock;
+#[cfg(target_os = "android")]
 pub(super) mod terminal_font;
 
 const APPEARANCE: &str = "appearance";

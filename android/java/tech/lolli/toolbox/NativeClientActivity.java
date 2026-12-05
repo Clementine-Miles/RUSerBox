@@ -7,19 +7,46 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import java.util.Arrays;
 
 /** Android framework callbacks for the native client. */
 public final class NativeClientActivity extends NativeActivity {
     private final SafDocuments documents = new SafDocuments(this);
+    private final AppLockPrompt appLockPrompt = new AppLockPrompt(this);
     private NativeInput input;
     private boolean resumed;
 
     @Override
     protected void onCreate(Bundle state) {
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         super.onCreate(state);
         input = new NativeInput(this);
         getWindow().addContentView(input, new ViewGroup.LayoutParams(1, 1));
+    }
+
+    public void requestAppUnlock(long id) {
+        runOnUiThread(() -> {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            appLockPrompt.request(id);
+        });
+    }
+
+    public void cancelAppUnlock(long id) {
+        appLockPrompt.cancel(id);
+    }
+
+    public void setNativeContentProtected(boolean protect) {
+        runOnUiThread(() -> {
+            if (isDestroyed()) {
+                return;
+            }
+            if (protect) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            }
+        });
     }
 
     public void openNativeEditor(long id, int mode, int limit, char[] text, int start, int end) {
@@ -102,6 +129,7 @@ public final class NativeClientActivity extends NativeActivity {
             input = null;
         }
         documents.destroy();
+        appLockPrompt.destroy();
         super.onDestroy();
     }
 

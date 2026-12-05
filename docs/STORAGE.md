@@ -41,6 +41,19 @@ provider-generated IV. Authentication binds the envelope to its database ID
 and key ID. Problems with missing, invalidated or unauthenticated keys surface
 as storage errors. Android Auto Backup is disabled for this device-bound store.
 
+## Android app lock
+
+Settings stores the opt-in `app_lock` policy as encrypted TOML. Android
+authenticates policy changes and access to a locked workspace with a strong
+biometric or the device screen-lock credential. Leaving the foreground
+relocks the workspace. Android's `FLAG_SECURE` protects window contents from
+system screenshots and the Recents preview while the policy is enabled.
+
+The workspace stays hidden while the client reads its policy or if that read
+fails. An unavailable or cancelled authentication prompt leaves it locked.
+The app lock gates application access independently of the Android Keystore
+wrapping key and database encryption.
+
 ## Settings, hosts and credentials
 
 `toml_settings` maps a UTF-8 setting name to the exact TOML document text and

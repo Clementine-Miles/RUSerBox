@@ -37,6 +37,7 @@ def verify(apk):
     require(package and int(package[1]) > 192503, "Unexpected ID or non-increasing baseline versionCode")
     require("native-code: 'arm64-v8a'" in badging, "Expected arm64-v8a")
     require("launchable-activity: name='tech.lolli.toolbox.NativeClientActivity'" in badging, "Unexpected launcher")
+    require("uses-permission: name='android.permission.USE_BIOMETRIC'" in badging, "Missing app-lock permission")
     manifest = output(aapt, "dump", "xmltree", "--file", "AndroidManifest.xml", apk)
     for field, value in [("minSdkVersion", pins["min_sdk"]), ("targetSdkVersion", pins["target_sdk"]), ("allowBackup", "false")]:
         require(re.search(rf"android:{field}\(0x[\da-f]+\)={value}$", manifest, re.M), f"Incorrect {field}")
@@ -60,7 +61,7 @@ def verify(apk):
         dex = Path(temp) / "classes.dex"
         dex.write_bytes(archive.read("classes.dex"))
         dex_dump = output(build_tools / "dexdump", dex)
-        classes = ["NativeClientActivity", "ClientKeystore"]
+        classes = ["NativeClientActivity", "ClientKeystore", "AppLockPrompt"]
         if has_saf:
             classes.append("SafDocuments")
         if has_editor:
@@ -83,7 +84,11 @@ def verify(apk):
                 require(alignment >= 16384 and (vaddr - offset) % 16384 == 0, f"ELF segment fails 16 KiB alignment in {name}")
             if name == entry:
                 symbols = output(readelf, "--dyn-syms", "-W", lib)
-                required = ["ANativeActivity_onCreate", "android_main"]
+                required = [
+                    "ANativeActivity_onCreate",
+                    "android_main",
+                    "Java_tech_lolli_toolbox_AppLockPrompt_deliver",
+                ]
                 if has_saf:
                     required.append("Java_tech_lolli_toolbox_SafDocuments_deliver")
                 if has_editor:
