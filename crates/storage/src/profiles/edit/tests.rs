@@ -400,3 +400,46 @@ fn zellij_associations_are_bounded_ordered_and_keep_creation_time() {
 }
 
 use crate::MAX_ZELLIJ_SESSIONS_PER_HOST;
+
+#[test]
+fn forward_rules_are_listed_per_host_and_revision_checked() {
+    let (_dir, _path, store) = store(38);
+    store.create_host_profile(&profile("a", "a.test"), None).unwrap();
+    store.create_host_profile(&profile("b", "b.test"), None).unwrap();
+    let rule = |id: &str, host: &str| PortForward {
+        id: id.into(),
+        host_id: host.into(),
+        name: "db".into(),
+        kind: "local".into(),
+        local_host: Some("127.0.0.1".into()),
+        local_port: 15432,
+        remote_host: Some("127.0.0.1".into()),
+        remote_port: Some(5432),
+        updated_at: 0,
+        rev: 0,
+    };
+    let first = store.save_port_forward(&rule("f1", "a"), None, 10).unwrap();
+    assert_eq!((first.rev, first.updated_at), (1, 10));
+    store.save_port_forward(&rule("f2", "b"), None, 11).unwrap();
+    assert!(matches!(
+        store.save_port_forward(&rule("f1", "a"), None, 12),
+        Err(Error::CredentialAlreadyExists)
+    ));
+    let mut changed = rule("f1", "a");
+    changed.remote_port = Some(5433);
+    assert!(matches!(
+        store.save_port_forward(&changed, Some(7), 13),
+        Err(Error::HostRevisionChanged)
+    ));
+    let updated = store.save_port_forward(&changed, Some(1), 14).unwrap();
+    assert_eq!((updated.rev, updated.remote_port), (2, Some(5433)));
+    assert!(matches!(
+        store.save_port_forward(&rule("f3", "missing"), None, 15),
+        Err(Error::PortForwardHost)
+    ));
+    assert_eq!(store.port_forwards("a").unwrap(), [updated]);
+    assert!(store.delete_port_forward("f1").unwrap());
+    assert!(!store.delete_port_forward("f1").unwrap());
+    assert!(store.port_forwards("a").unwrap().is_empty());
+    assert_eq!(store.port_forwards("b").unwrap().len(), 1);
+}

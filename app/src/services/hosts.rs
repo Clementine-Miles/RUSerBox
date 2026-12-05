@@ -339,7 +339,7 @@ pub(crate) fn forget_password(
         .map_err(storage_error)
 }
 
-fn random_id(prefix: &str) -> Result<String, String> {
+pub(crate) fn random_id(prefix: &str) -> Result<String, String> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| "Could not generate a stable ID")?;
     let mut id = String::with_capacity(prefix.len() + 1 + bytes.len() * 2);

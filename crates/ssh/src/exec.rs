@@ -79,7 +79,7 @@ pub(super) fn validate_command(command: &str) -> Result<(), Error> {
     Ok(())
 }
 
-async fn collect(
+pub(super) async fn collect(
     channel: &mut Channel<client::Msg>,
     command: &str,
 ) -> Result<ExecOutput, ExecError> {

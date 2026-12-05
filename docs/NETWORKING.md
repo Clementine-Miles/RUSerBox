@@ -16,6 +16,12 @@ The same connection factory starts a remote shell, PTY command, short exec or SF
 
 Short exec uses a fresh verified connection, separate stdout and stderr, a shared 256 KiB output limit and a confirmed exit status. The connection deadline covers command execution. Losing the connection or cancelling after submission can leave the outcome unknown. The factory never repeats a command.
 
+## Connection reuse
+
+`ConnectionFactory::connect` returns an authenticated `Connection` that carries up to eight independent channels. Each command opens its own channel, so finishing or failing one command does not close another. The application's `ConnectionPool` keeps up to four such connections, keyed by `RouteIdentity`: every hop's stable profile ID, canonical endpoint and user, plus the SOCKS5 endpoint and username. Credentials are not part of the key, and a cached connection never serves another account or route. Connections close after five idle minutes, when the pool is cleared, or when their transport ends.
+
+Remote operations on a saved machine, such as Zellij discovery, listing and termination, use the pool. The deadline covers connecting and execution. If a reused transport ended before the command's channel opened, the command was never sent, and the pool runs it once on a fresh connection. A transport lost after submission returns an unconfirmed outcome that is never repeated. Terminals, file transfers and port forwards keep dedicated connections with their own lifetimes.
+
 ## Android background operations
 
 Use **Keep this SSH connection in background** for a connected tab, or **Continue transfer in background** while moving data through a granted Android document descriptor. Android notification permission and the Background remote operations channel must be enabled. After accepting the notification permission dialog, choose the operation again.
@@ -26,7 +32,7 @@ A download selects its Android destination when staging finishes. The background
 
 ## Remote Zellij
 
-The Zellij service reuses the existing CLI command generators for discovery, listing, named creation and termination. An attach-only request checks the exact live name in its remote launcher before handing off to the CLI. A concurrent remote session change can still race the CLI's own name lookup. The Android connection form selects named attachment or creation and can set the remote working directory for creation. Dropping the terminal control closes the attachment. Explicit termination uses a separate verified command.
+The Zellij service reuses the existing CLI command generators for discovery, listing, named creation and termination. A saved machine's **Remote Zellij** section finds the executable through the remote login PATH, lists live sessions, fills in an attach request and ends a session after explicit confirmation. An attach-only request checks the exact live name in its remote launcher before handing off to the CLI. A concurrent remote session change can still race the CLI's own name lookup. The Android connection form selects named attachment or creation and can set the remote working directory for creation. Dropping the terminal control closes the attachment. Explicit termination uses a separate verified command.
 
 When a saved machine's Zellij program starts, the client remembers the session name and creation directory for that machine in the encrypted repository. Machines lists remembered sessions; **Use** fills in an attach-only request, which always opens a new verified SSH connection. Failed or cancelled attempts are not remembered, and no command is replayed. Forgetting an association or deleting the machine leaves the remote session running.
 
@@ -64,7 +70,9 @@ The Unix agent credential takes an explicit absolute socket path that the applic
 
 ## Routes
 
-The local-forward service owns one verified route, one loopback listener and up to eight channels to the explicitly configured destination. The caller supplies a bind address and capacity. Closing the service cancels active relays and releases the listening socket. A channel-open deadline closes the underlying route so a late server acceptance cannot leave an orphaned channel. Processes with access to the loopback port can use the listener. The app has yet to expose the listener controls.
+The local-forward service owns one verified route, one loopback listener and up to eight channels to the explicitly configured destination. The caller supplies a bind address and capacity. Closing the service cancels active relays and releases the listening socket. A channel-open deadline closes the underlying route so a late server acceptance cannot leave an orphaned channel. Processes with access to the loopback port can use the listener.
+
+A saved machine's **Port forwarding** section stores local rules and starts or stops their listeners on `127.0.0.1`. A rule's local port is 1024–65535 or automatic. Up to four listeners run at once across machines, and each has its own verified connection. A listener whose transport ends is reported and removed. Stored remote and dynamic rules are preserved but do not run on Android. An OpenSSH `ProxyCommand` profile is not dialed: the client never runs a local shell command, and such machines report that they need a different connection policy.
 
 `ConnectionFactory::open_route` accepts an ordered list of jump logins and an optional upstream SOCKS5 proxy. The factory rejects a repeated stable profile ID or canonical address/port before dialing. Each hop completes host verification and authentication before it opens a `direct-tcpip` channel to the next configured endpoint. The final host also goes through the full trust path. Closing the owning session shuts the physical socket and waits for the authenticated drivers.
 
@@ -72,4 +80,4 @@ SOCKS5 supports IPv4, IPv6 and proxy-resolved hostnames. A username/password con
 
 The factory can also open an explicitly addressed `direct-tcpip` channel on a new verified route. The owner relays a caller-provided stream with bounded buffers and independent half-closes. Cancellation ends the SSH attempt. After both EOFs, the relay waits for the peer's channel close within the connection policy deadline so that queued data can drain.
 
-Connection reuse, multiple authentication methods per login, listener controls, remote forwarding and Monitor fallback remain open.
+Multiple authentication methods per login, remote and dynamic forwarding, keeping listeners alive in the Android background service, and Monitor fallback remain open.
